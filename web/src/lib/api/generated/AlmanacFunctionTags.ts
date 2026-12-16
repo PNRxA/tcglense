@@ -13,8 +13,9 @@ import type { AlmanacYearCount } from "./AlmanacYearCount";
  */
 export type AlmanacFunctionTags = { method: AlmanacMethod, 
 /**
- * `false` when no function tags have been imported: every list below is then empty
- * and every count 0 — unknown, not "no card does anything".
+ * `false` when no function tags have been imported: `total_tags` and `tagged_cards` are
+ * then 0 and `top` / `trends` empty — unknown, not "no card does anything" — while `cards`,
+ * `years`, `rarities` and `types` still describe the counted cards.
  */
 available: boolean, 
 /**

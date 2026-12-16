@@ -2,7 +2,7 @@
 import type { AlmanacExcluded } from "./AlmanacExcluded";
 
 /**
- * How the almanac counted, shared by all three endpoints: one eligibility rule decides
+ * How the almanac counted, shared by all four endpoints: one eligibility rule decides
  * which printings count (`excluded_*` and `excluded`), and one further set-type rule which
  * of them count as a card's *design* (`design_excluded_set_types`).
  */

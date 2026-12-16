@@ -307,7 +307,10 @@ pub(super) async fn fold_taggings(
             .column(cols.target)
             .filter(cols.game.eq(game));
         if let Some((slug, target)) = &after {
-            query = query.filter(
+            // The standalone `tag_slug >= s` is the range bound the index seek starts from;
+            // the OR alone gives the planner none, and every page would re-walk the game's
+            // rows from the start.
+            query = query.filter(cols.tag_slug.gte(slug.as_str())).filter(
                 Condition::any().add(cols.tag_slug.gt(slug.as_str())).add(
                     Condition::all()
                         .add(cols.tag_slug.eq(slug.as_str()))

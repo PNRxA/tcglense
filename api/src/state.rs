@@ -87,7 +87,7 @@ pub struct AppState {
     /// Process-local memo of the catalog-wide market trends: one computation per game and
     /// window, keyed on the game's price epoch. See `crate::handlers::catalog::trends`.
     pub market_trends: Arc<MarketTrendsCache>,
-    /// Process-local memo of the catalog almanac's three bodies: one computation per game,
+    /// Process-local memo of the catalog almanac's four bodies: one computation per game,
     /// keyed on the game's price epoch. See `crate::handlers::catalog::almanac`.
     pub almanac: Arc<AlmanacCache>,
     /// The live **play tables**: every online room with a socket on it, plus the state the

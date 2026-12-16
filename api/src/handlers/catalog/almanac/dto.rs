@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::handlers::shared::CardResponse;
 
-/// How the almanac counted, shared by all three endpoints: one eligibility rule decides
+/// How the almanac counted, shared by all four endpoints: one eligibility rule decides
 /// which printings count (`excluded_*` and `excluded`), and one further set-type rule which
 /// of them count as a card's *design* (`design_excluded_set_types`).
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -234,8 +234,9 @@ pub struct AlmanacPieTag {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct AlmanacFunctionTags {
     pub method: AlmanacMethod,
-    /// `false` when no function tags have been imported: every list below is then empty
-    /// and every count 0 — unknown, not "no card does anything".
+    /// `false` when no function tags have been imported: `total_tags` and `tagged_cards` are
+    /// then 0 and `top` / `trends` empty — unknown, not "no card does anything" — while `cards`,
+    /// `years`, `rarities` and `types` still describe the counted cards.
     pub available: bool,
     /// How many tags the imported vocabulary has (whether or not a counted card carries
     /// them).

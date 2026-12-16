@@ -46,8 +46,8 @@ pub(super) enum CardKey {
 }
 
 /// One distinct card's facts, over its counted design printings. The design facts are read
-/// off its representative printing (the newest; a `★` collector number only when nothing
-/// else) — the printing its record entries link to.
+/// off its representative printing (the newest; a `reversible_card` printing, then a `★`
+/// collector number, only when nothing else) — the printing its record entries link to.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct CardFacts {
     /// Its first counted printing's release date: the year it is attributed to.
@@ -56,7 +56,7 @@ pub(super) struct CardFacts {
     pub printings: u32,
     /// The representative printing's id, and the order it won by.
     pub rep_id: i32,
-    rep_rank: (bool, NaiveDate, i32),
+    rep_rank: (bool, bool, NaiveDate, i32),
     /// The front face's name and its length in characters.
     pub name: String,
     pub name_chars: u32,
@@ -81,7 +81,28 @@ pub(super) struct CardFacts {
 impl CardFacts {
     fn read(row: &CardRow, released: NaiveDate) -> Self {
         let cost = facts::mana_cost(row.mana_cost.as_deref(), row.card_faces.as_deref());
-        let (land, creature) = facts::land_and_creature(row.type_line.as_deref());
+        // A `reversible_card` printing (the same card on both sides) is stored without a
+        // top-level type line, mana value or cost, and with both identical faces' text joined:
+        // read those off its front face instead (`rep_rank` keeps it from representing a card
+        // that has any other printing, so this matters for reversible-only cards).
+        let reversible = row.layout.as_deref() == Some(REVERSIBLE);
+        let face = if reversible || row.type_line.is_none() {
+            facts::front_face(row.card_faces.as_deref())
+        } else {
+            None
+        };
+        let face = face.unwrap_or_default();
+        let type_line = row.type_line.as_deref().or(face.type_line.as_deref());
+        let text = if reversible {
+            face.oracle_text.as_deref().or(row.oracle_text.as_deref())
+        } else {
+            row.oracle_text.as_deref()
+        };
+        let mana_value = row
+            .cmc
+            .filter(|v| v.is_finite())
+            .or_else(|| facts::mana_value_of(face.mana_cost.as_deref()));
+        let (land, creature) = facts::land_and_creature(type_line);
         let name = facts::front_name(&row.name).to_string();
         Self {
             first: released,
@@ -90,8 +111,8 @@ impl CardFacts {
             rep_rank: rep_rank(row, released),
             name_chars: name.chars().count() as u32,
             name,
-            text_chars: facts::rules_text_chars(row.oracle_text.as_deref()),
-            mana_value: row.cmc.filter(|v| v.is_finite()),
+            text_chars: facts::rules_text_chars(text),
+            mana_value,
             land,
             creature,
             power: facts::integer_stat(row.power.as_deref()),
@@ -103,7 +124,7 @@ impl CardFacts {
                 cost.as_deref(),
             ),
             pips: facts::colored_pips(cost.as_deref()),
-            types: facts::card_types(row.type_line.as_deref()),
+            types: facts::card_types(type_line),
             first_rarity: row.rarity.clone(),
         }
     }
@@ -115,10 +136,19 @@ impl CardFacts {
     }
 }
 
-/// The representative order: a non-`★` printing, then the newest, then the higher id.
-fn rep_rank(row: &CardRow, released: NaiveDate) -> (bool, NaiveDate, i32) {
-    (!row.collector_number.ends_with('★'), released, row.id)
+/// The representative order: a non-reversible printing (its stored facts are partial), then a
+/// non-`★` one, then the newest, then the higher id.
+fn rep_rank(row: &CardRow, released: NaiveDate) -> (bool, bool, NaiveDate, i32) {
+    (
+        row.layout.as_deref() != Some(REVERSIBLE),
+        !row.collector_number.ends_with('★'),
+        released,
+        row.id,
+    )
 }
+
+/// The layout of a printing with the same card on both sides (a Secret Lair reversible).
+const REVERSIBLE: &str = "reversible_card";
 
 /// Printings released in one year.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -349,6 +379,69 @@ pub(super) mod tests {
         let card = &fold.cards[&CardKey::Oracle("x".into())];
         assert_eq!(card.rep_id, 3, "an older plain printing beats a newer star");
         assert_eq!(card.printings, 2);
+    }
+
+    /// A Secret Lair reversible printing as `map_card` stores it: no top-level type line, mana
+    /// value or cost, both identical faces' text joined.
+    fn reversible(id: i32, oracle: &str, released: &str) -> CardRow {
+        CardRow {
+            name: "Sol Ring // Sol Ring".into(),
+            layout: Some("reversible_card".into()),
+            collector_number: "1512".into(),
+            type_line: None,
+            cmc: None,
+            mana_cost: None,
+            colors: None,
+            power: None,
+            toughness: None,
+            keywords: None,
+            oracle_text: Some("{T}: Add {C}{C}.\n//\n{T}: Add {C}{C}.".into()),
+            card_faces: Some(
+                r#"[{"name":"Sol Ring","mana_cost":"{1}","type_line":"Artifact","oracle_text":"{T}: Add {C}{C}."},{"name":"Sol Ring","mana_cost":"{1}","type_line":"Artifact","oracle_text":"{T}: Add {C}{C}."}]"#
+                    .into(),
+            ),
+            ..row(id, Some(oracle), released)
+        }
+    }
+
+    #[test]
+    fn a_reversible_printing_never_represents_a_card_with_another_printing() {
+        let mut fold = Fold::default();
+        let original = CardRow {
+            name: "Sol Ring".into(),
+            type_line: Some("Artifact".into()),
+            mana_cost: Some("{1}".into()),
+            cmc: Some(1.0),
+            colors: None,
+            power: None,
+            toughness: None,
+            keywords: None,
+            oracle_text: Some("{T}: Add {C}{C}.".into()),
+            ..row(1, Some("sol"), "1993-08-05")
+        };
+        fold.push(&original, None, None);
+        fold.push(&reversible(2, "sol", "2024-01-22"), None, None);
+        let card = &fold.cards[&CardKey::Oracle("sol".into())];
+        assert_eq!(card.rep_id, 1, "the older normal printing represents it");
+        assert_eq!(card.printings, 2);
+        assert_eq!(card.mana_value, Some(1.0));
+        assert_eq!(card.types, 1 << 3, "Artifact");
+        assert_eq!(card.text_chars, 16, "one face's text, not doubled");
+        assert_eq!(card.name, "Sol Ring");
+    }
+
+    #[test]
+    fn a_reversible_only_card_reads_its_front_face() {
+        let mut fold = Fold::default();
+        fold.push(&reversible(2, "sol", "2024-01-22"), None, None);
+        let card = &fold.cards[&CardKey::Oracle("sol".into())];
+        assert_eq!(card.rep_id, 2);
+        assert_eq!(card.mana_value, Some(1.0));
+        assert_eq!(card.types, 1 << 3);
+        assert!(!card.land && !card.creature);
+        assert_eq!(card.text_chars, 16);
+        assert_eq!((card.name.as_str(), card.name_chars), ("Sol Ring", 8));
+        assert_eq!(card.bucket, Bucket::Colorless);
     }
 
     #[test]

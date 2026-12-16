@@ -44,16 +44,52 @@ impl Bucket {
 }
 
 /// The slice of a stored `card_faces` entry the almanac reads.
-#[derive(Deserialize)]
-struct FaceCost {
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct FrontFace {
     #[serde(default)]
-    mana_cost: Option<String>,
+    pub mana_cost: Option<String>,
+    #[serde(default)]
+    pub type_line: Option<String>,
+    #[serde(default)]
+    pub oracle_text: Option<String>,
+}
+
+/// The front face from the stored `card_faces` JSON, when it parses.
+pub(super) fn front_face(card_faces: Option<&str>) -> Option<FrontFace> {
+    let faces: Vec<FrontFace> = serde_json::from_str(card_faces?).ok()?;
+    faces.into_iter().next()
 }
 
 /// The front face's mana cost from the stored `card_faces` JSON, when it parses.
 fn front_face_cost(card_faces: Option<&str>) -> Option<String> {
-    let faces: Vec<FaceCost> = serde_json::from_str(card_faces?).ok()?;
-    faces.into_iter().next()?.mana_cost
+    front_face(card_faces)?.mana_cost
+}
+
+/// The mana value of a mana cost — for a printing stored without one (a `reversible_card`,
+/// whose cost lives on its faces): a number counts its value, `X`/`Y`/`Z` 0, a half symbol
+/// (`{HW}`) ½, a two-generic hybrid (`{2/W}`) 2, every other symbol 1. `None` for no cost.
+pub(super) fn mana_value_of(cost: Option<&str>) -> Option<f64> {
+    let cost = cost?.trim();
+    if cost.is_empty() {
+        return None;
+    }
+    let mut total = 0.0;
+    for symbol in cost
+        .split('{')
+        .filter_map(|s| s.split_once('}').map(|(inner, _)| inner))
+    {
+        let first = symbol.split('/').next().unwrap_or(symbol);
+        total += if let Ok(n) = first.parse::<f64>() {
+            n
+        } else if matches!(symbol, "X" | "Y" | "Z") {
+            0.0
+        } else if symbol.len() == 2 && symbol.starts_with('H') {
+            0.5
+        } else {
+            1.0
+        };
+    }
+    Some(total)
 }
 
 /// The mana cost the card is judged by: the stored top-level cost, else (a double-faced card,
@@ -185,6 +221,17 @@ mod tests {
             Some("{1}{U}")
         );
         assert_eq!(mana_cost(None, Some("not json")), None);
+    }
+
+    #[test]
+    fn mana_value_reads_a_cost() {
+        assert_eq!(mana_value_of(Some("{1}")), Some(1.0));
+        assert_eq!(mana_value_of(Some("{X}{2}{G}{G}")), Some(4.0));
+        assert_eq!(mana_value_of(Some("{2/W}{2/W}{B/P}")), Some(5.0));
+        assert_eq!(mana_value_of(Some("{HW}")), Some(0.5));
+        assert_eq!(mana_value_of(Some("{15}")), Some(15.0));
+        assert_eq!(mana_value_of(Some("")), None);
+        assert_eq!(mana_value_of(None), None);
     }
 
     #[test]

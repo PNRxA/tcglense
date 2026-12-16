@@ -17,7 +17,7 @@
 //! **Computed once per catalog epoch, never per request** ([`cache`]): the first read of a
 //! game after a sync tick runs one keyset-paged pass over the listed printings ([`load`]),
 //! folds it in Rust ([`fold`], [`timeline`], [`records`], [`pie`] — pure and unit-tested),
-//! hydrates only the record holders' card payloads, and memoises all three serialized bodies
+//! hydrates only the record holders' card payloads, and memoises all four serialized bodies
 //! for every visitor. No clock beyond stored dates (the card sync's own finish time is the
 //! `as_of` future-dated printings are judged against), so CDN + `ETag` caching in the public
 //! catalog group holds. No query parameters, so nothing to validate beyond the game.
