@@ -260,6 +260,9 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 **[Commander landscape](./docs/invariants.md#commander-landscape)**
 - `/api/games/{game}/stats/commander` counts a card iff `decks::can_lead_commander_deck` (the deck rules' own `can_lead`, never a type-line guess — its SQL `could_lead` is a sound prefilter that must widen with any new arm) accepts it and it is Commander-`legal` (banned / not-legal / unknown are side counts), once per `identity_key` over `catalog_cards`, all 32 identities in one order; unloaded EDHREC / Game Changers / combos are `available: false`, never zeros; one body per game per price epoch (+ `BODY_TTL`), single-flight, same for every visitor.
 
+**[Reprint statistics](./docs/invariants.md#reprint-statistics)**
+- `/api/games/{game}/stats/reprints`: a printing is a `catalog_cards` row (no folded ★) that isn't digital/oversized/token/emblem/art-series or in a token/memorabilia/minigame set, a card an `oracle_id` (none = its own sole printing), basic lands ranked apart; priced at the cheaper of regular/foil, unpriced counted apart (never $0); one keyset pass folded in Rust per price epoch (+ `BODY_TTL`), single-flight memo, same answer for every visitor.
+
 **[Comprehensive Rules](./docs/invariants.md#comprehensive-rules)**
 - The vendored CR is Wizards' file byte-for-byte (BOM + CRLF, `.gitattributes`), never hand-edited — replaced only by `scripts/update-comprehensive-rules.sh` + the `VENDORED_EFFECTIVE_DATE` bump + `cargo test`; read only through `catalog::rules` (`lookup`/`search`/`contents` — REST, MCP and the keyword `rule` link, no second parser or matcher); every surface carries `effective_date` + `source`; lookups bounded (32 KiB subtree rule, 64 KiB cap test); same answer for every visitor.
 
