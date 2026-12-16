@@ -2248,6 +2248,18 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   through the owner's `binder_detail` with `BinderViewer::Public`, which **reads no collection
   data** — `missing_from_collection` and `missing_count` are `null` — and a public binder lets
   the profile resolve (`user_has_public_binder`), shape unchanged.
+- **The "you own" overlay on a public binder is the viewer's own collection, never the payload.**
+  A signed-in visitor on someone else's public binder (`web/src/views/PublicBinderView.vue`;
+  never on their own, never signed out) sees which printings their collection holds through a
+  **separate authed read** of their own collection — the batched counts seam
+  (`useOwnedCounts` → `POST /api/collection/{game}/owned`, chunked under its id cap) via
+  `composables/useBinderOwnership.ts` + the pure `lib/binderOwnership.ts`. It matches the
+  **exact printing** (a slot is a physical copy, like the containing lookup), splits the two
+  finishes (etched is held as foil), caps the "you own N of M" count per printing at the copies
+  held, and renders nothing until the counts have loaded. It is **never a field on the public
+  binder payload**, which stays the same for every visitor (shared-cacheable); it rides the
+  collection's own query key, so collection writes and the identity-change reset already cover
+  it.
 - **The containing lookup** (`…/containing/{id}`) matches the **exact printing** (a slot is a
   physical copy), not gameplay identity as the deck lookup does.
 - **The SPA never adds to the collection on its own** (`web/src/composables/useBinderPlacement.ts`):
