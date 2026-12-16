@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
-import { LayoutGrid } from '@lucide/vue'
+import { ChartColumn, LayoutGrid } from '@lucide/vue'
 import { buttonVariants } from '@/components/ui/button'
 import CardSearchBox from '@/components/cards/CardSearchBox.vue'
 import SetGridSkeleton from '@/components/cards/SetGridSkeleton.vue'
@@ -13,6 +13,7 @@ import { useGameName, useSetsQuery } from '@/composables/useCatalog'
 import { usePreconFacetsQuery } from '@/composables/usePrecons'
 import { useSetTileSections } from '@/composables/useSetTileSections'
 import { groupPreconSets, preconGroupMatchesRelated } from '@/lib/preconSetGroups'
+import { preconStatsPath } from '@/lib/precons'
 import { usePageMeta } from '@/lib/seo'
 
 // The preconstructed-deck landing: the sets that published precons, as set tiles that click
@@ -118,6 +119,14 @@ const sectionHasGroup = (section: { sets: { children: unknown[] }[] }) =>
       >
         <LayoutGrid />
         All decks
+      </RouterLink>
+      <RouterLink
+        :to="preconStatsPath(game)"
+        :class="buttonVariants({ variant: 'outline' })"
+        class="shrink-0"
+      >
+        <ChartColumn />
+        Stats
       </RouterLink>
     </StickySearchBar>
 

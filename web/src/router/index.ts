@@ -547,6 +547,15 @@ const router = createRouter({
       component: () => import('@/views/ReprintStatsView.vue'),
       props: true,
     },
+    // The stats hub's `precons` page: catalog-wide precon stats (`GET
+    // /api/games/{game}/stats/precons`). Unlike its shell-only siblings, the API serves its head
+    // (`Page::PreconStats`) from `preconStatsPageMeta`.
+    {
+      path: '/stats/:game/precons',
+      name: 'stats-precons',
+      component: () => import('@/views/PreconStatsView.vue'),
+      props: true,
+    },
     // The commander landscape (a `STATS_PAGES` entry like its siblings above): commanders per
     // colour identity and by year, combos, Game Changers and popular commanders. Public,
     // indexable, no view state in the URL; its head is also served by the API (`spa/`).

@@ -6,6 +6,7 @@ import {
   getCardPrecons,
   getPrecon,
   getPreconFacets,
+  getPreconCatalogStats,
   listPreconGroups,
   listPrecons,
 } from '@/lib/api'
@@ -15,6 +16,7 @@ import type {
   CollectionAddSummary,
   DeckDetail,
   Page,
+  PreconCatalogStats,
   PreconDeckDetail,
   PreconFacets,
   PreconGrouping,
@@ -141,6 +143,17 @@ export function usePreconFacetsQuery(game: Ref<string>) {
   return useQuery<{ data: PreconFacets }, ApiError>({
     queryKey: ['precon-facets', game],
     queryFn: ({ signal }) => getPreconFacets(game.value, signal),
+    staleTime: PRICED_CATALOG_STALE_MS,
+  })
+}
+
+/** The catalog-wide precon stats page's one read, keyed on `['precon-stats', game]` with the
+ * game as a ref so a game change refetches. Priced stale time, like the trends page: the value
+ * figures move with each price capture. */
+export function usePreconCatalogStatsQuery(game: Ref<string>) {
+  return useQuery<PreconCatalogStats, ApiError>({
+    queryKey: ['precon-stats', game],
+    queryFn: ({ signal }) => getPreconCatalogStats(game.value, signal),
     staleTime: PRICED_CATALOG_STALE_MS,
   })
 }

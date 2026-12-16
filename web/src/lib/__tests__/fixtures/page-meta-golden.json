@@ -1956,6 +1956,35 @@
       }
     },
     {
+      "name": "precon stats",
+      "page": "preconStats",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering"
+      },
+      "expected": {
+        "title": "Preconstructed decks · Magic: The Gathering statistics",
+        "description": "Stats across every Magic: The Gathering preconstructed deck — the cards printed in the most precons, decks released per year by type, colour-identity coverage, and estimated value against MSRP, on TCGLense.",
+        "canonicalPath": "/stats/mtg/precons",
+        "noindex": false,
+        "documentTitle": "Preconstructed decks · Magic: The Gathering statistics · TCGLense"
+      }
+    },
+    {
+      "name": "precon stats: unknown game (404)",
+      "page": "preconStats",
+      "args": {
+        "game": "nosuchgame",
+        "gameName": "NOSUCHGAME",
+        "notFound": true
+      },
+      "expected": {
+        "title": "Preconstructed decks · NOSUCHGAME statistics",
+        "noindex": true,
+        "documentTitle": "Preconstructed decks · NOSUCHGAME statistics · TCGLense"
+      }
+    },
+    {
       "name": "commander landscape",
       "page": "commanderStats",
       "args": {
