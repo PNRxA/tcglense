@@ -62,6 +62,15 @@ pub(super) fn split_credit(credit: &str, artist_ids: usize) -> Vec<&str> {
     names
 }
 
+/// Whether a printing of this `layout` stores the **front face's** artwork only: the
+/// double-sided layouts, each face its own painting, to which Scryfall gives no top-level
+/// `illustration_id` (only `card_faces[].illustration_id`), so `scryfall::map::map_card` falls
+/// back to the first face's. Placeholder: unimplemented until the test above is seen failing.
+pub(super) fn front_face_artwork(layout: Option<&str>) -> bool {
+    let _ = layout;
+    false
+}
+
 /// How many artist ids a stored `cards.artist_ids` value lists (comma-joined; blanks skipped).
 pub(super) fn artist_id_count(artist_ids: Option<&str>) -> usize {
     artist_ids.map_or(0, |ids| {
@@ -88,6 +97,9 @@ pub(super) struct Printing<'a> {
     pub illustration: Option<&'a str>,
     /// The printing's release date, else its set's.
     pub released: Option<NaiveDate>,
+    /// Scryfall's `layout` (`cards.layout`): whether `illustration` is the front face's
+    /// alone ([`front_face_artwork`]).
+    pub layout: Option<&'a str>,
 }
 
 /// The printing an artwork is shown through: the earliest dated (undated last), then the
@@ -325,6 +337,7 @@ pub(super) mod tests {
             artist_ids: 0,
             illustration,
             released: date(released),
+            layout: None,
         }
     }
 
@@ -521,5 +534,116 @@ pub(super) mod tests {
             ["Bo", "cy", "Ann"]
         );
         assert_eq!(names(catalog.ranked(ArtistSort::Illustrations, 1)), ["Bo"]);
+    }
+
+    /// A double-sided printing whose faces have different painters, exactly as Scryfall ships
+    /// one (Archangel Avacyn // Avacyn, the Purifier, `transform`): the top-level credit is
+    /// the faces' artists joined in face order (`"Nana Qi & GodMachine"`, two ids), there is
+    /// no top-level `illustration_id`, and `map_card` stores the front face's. The front
+    /// painting is the front artist's alone; the back artist keeps the printing.
+    #[test]
+    fn a_double_sided_printings_front_artwork_is_the_front_artists_alone() {
+        let mut catalog = Catalog::default();
+        catalog.push(Printing {
+            artist_ids: 2,
+            layout: Some("transform"),
+            ..printing(
+                1,
+                "Archangel Avacyn // Avacyn, the Purifier",
+                Some("Nana Qi & GodMachine"),
+                Some("front-art"),
+                "2016-04-08",
+            )
+        });
+        // GodMachine's own (single-faced) painting.
+        catalog.push(printing(
+            2,
+            "Solo",
+            Some("GodMachine"),
+            Some("god-art"),
+            "2017-01-01",
+        ));
+
+        assert_eq!(catalog.multi_artist_printings, 1, "two credited artists");
+        let front = catalog.artwork_index["front-art"] as usize;
+        let credited: Vec<&str> = catalog.artworks[front]
+            .artists
+            .iter()
+            .map(|&i| catalog.artists[i as usize].name.as_str())
+            .collect();
+        assert_eq!(credited, ["Nana Qi"], "the back artist didn't paint it");
+
+        let nana = artist(&catalog, "Nana Qi");
+        assert_eq!((nana.printings, nana.illustrations()), (1, 1));
+        let god = artist(&catalog, "GodMachine");
+        assert_eq!(god.printings, 2, "the back face is on the printing");
+        assert_eq!(god.illustrations(), 1, "only their own painting");
+        assert_eq!(year(god.first), Some(2016));
+        let (top, count) = god.top_artwork(&catalog.artworks).unwrap();
+        assert_eq!(
+            (catalog.artworks[top as usize].illustration_id.as_str(), count),
+            ("god-art", 1)
+        );
+        // Every double-sided layout Scryfall gives no top-level artwork reads the same way.
+        for layout in [
+            "modal_dfc",
+            "reversible_card",
+            "double_faced_token",
+            "art_series",
+        ] {
+            let mut catalog = Catalog::default();
+            catalog.push(Printing {
+                artist_ids: 2,
+                layout: Some(layout),
+                ..printing(1, "x", Some("Ann & Bo"), Some("a"), "2020-01-01")
+            });
+            assert_eq!(artist(&catalog, "Bo").illustrations(), 0, "{layout}");
+            assert_eq!(artist(&catalog, "Bo").printings, 1, "{layout}");
+        }
+    }
+
+    /// One image, one `illustration_id` for the whole card (a split card's two halves, an
+    /// adventure, a flip card, any single-faced co-painting): every credited artist painted
+    /// it, so every one is credited with the artwork.
+    #[test]
+    fn a_single_image_co_credit_credits_the_artwork_to_every_artist() {
+        for layout in [None, Some("normal"), Some("split"), Some("adventure")] {
+            let mut catalog = Catalog::default();
+            // Fire // Ice: "David Martin & Franz Vohwinkel", two ids, one top-level artwork.
+            catalog.push(Printing {
+                artist_ids: 2,
+                layout,
+                ..printing(
+                    1,
+                    "Fire // Ice",
+                    Some("David Martin & Franz Vohwinkel"),
+                    Some("fire-ice"),
+                    "2001-06-04",
+                )
+            });
+            assert_eq!(catalog.artworks[0].artists.len(), 2, "{layout:?}");
+            assert_eq!(
+                artist(&catalog, "Franz Vohwinkel").illustrations(),
+                1,
+                "{layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_layouts_without_a_top_level_artwork_take_the_front_faces() {
+        for layout in [
+            "transform",
+            "modal_dfc",
+            "reversible_card",
+            "double_faced_token",
+            "art_series",
+        ] {
+            assert!(front_face_artwork(Some(layout)), "{layout}");
+        }
+        for layout in ["normal", "split", "flip", "adventure", "meld", "saga", ""] {
+            assert!(!front_face_artwork(Some(layout)), "{layout}");
+        }
+        assert!(!front_face_artwork(None));
     }
 }

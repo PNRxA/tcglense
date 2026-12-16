@@ -6,9 +6,11 @@
 //! its filter family: [`text`] (name/type/oracle), [`color`] (colours & colour
 //! identity), [`mana`] (mana cost), [`numeric`] (mana value, power/toughness/
 //! loyalty, prices, collector number), [`date`], [`rarity`], [`sets`],
-//! [`enums`] (language/layout/game/oracle id), [`tags`] (Tagger art + oracle tags), and
-//! [`predicates`] (`is:`/`not:`). Shared low-level helpers live in [`common`].
+//! [`enums`] (language/layout/game/oracle id), [`tags`] (Tagger art + oracle tags), [`artist`]
+//! (`a:` substring, `a=` one whole credited artist), and [`predicates`] (`is:`/`not:`).
+//! Shared low-level helpers live in [`common`].
 
+mod artist;
 mod color;
 mod common;
 mod date;
@@ -28,6 +30,7 @@ use super::lexer::Op;
 use super::parser::{Leaf, Node};
 use crate::db::Dialect;
 
+use artist::artist;
 use color::color;
 use common::{artists_count, cond_one, frame, has_predicate, keyword, legality, str_eq};
 use date::{date, year};
@@ -117,7 +120,8 @@ fn compile_filter(
         "banned" => legality(dialect, op, value, &["banned"]),
         "restricted" => legality(dialect, op, value, &["restricted"]),
         "kw" | "keyword" => keyword(dialect, op, value),
-        "a" | "artist" => text_field(dialect, "artist", "artist", op, value),
+        // `a:` a substring of the credit; `a=` one whole credited artist (`artist.rs`).
+        "a" | "artist" => artist(dialect, op, value),
         "artists" => artists_count(dialect, op, value),
         "ft" | "flavor" | "flavour" | "flavortext" => {
             text_field(dialect, "flavor_text", "flavor", op, value)

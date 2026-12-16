@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { swatchStyle } from '@/lib/holdingBreakdown'
 import { countOf, formatShare, type StatBar } from '@/lib/setStats'
 
 // One distribution of the set stats panel as labelled rows: a bar per bucket whose length is
 // its share of the stat's denominator (the set's cards or printings — `noun` names which), with
 // the exact count and the percent beside it. The fill is a design-token class, or for the
-// colour stat the mana swatch `lib/setStats` hands over (the holdings breakdown's own).
+// colour stat the mana swatch + edge `lib/setStats` hands over (the holdings breakdown's own).
 defineProps<{
   title: string
   bars: StatBar[]
@@ -33,7 +34,7 @@ defineProps<{
             :class="[bar.fillClass, bar.share > 0 ? 'min-w-0.5' : '']"
             :style="{
               width: `${bar.share * 100}%`,
-              ...(bar.fillColor ? { backgroundColor: bar.fillColor } : {}),
+              ...(bar.fillColor ? swatchStyle(bar.fillColor, bar.fillEdge) : {}),
             }"
             role="img"
             :aria-label="`${bar.label}: ${countOf(bar.count, noun)}, ${formatShare(bar.share)}`"

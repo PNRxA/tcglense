@@ -1491,3 +1491,35 @@ fn pg_multi_placeholder_fragment_binds_all_values_in_order() {
         "no bare `?` left on PG: {rendered}"
     );
 }
+
+// ----- The exact-artist leaf (`a=`, `compile/artist.rs`) -----
+
+#[test]
+fn artist_exact_renders_one_delimited_like_on_both_backends() {
+    let expr = "(' & ' || REPLACE(LOWER(COALESCE(artist, '')), ' // ', ' & ') || ' & ') LIKE";
+    let lite = sql(r#"a="Ann Lee""#);
+    assert!(lite.contains(expr), "{lite}");
+    assert!(lite.contains(r"'% & ann lee & %'"), "{lite}");
+    let pg = pg_sql(r#"artist="Ann Lee""#);
+    assert!(pg.contains(expr), "{pg}");
+    assert!(pg.contains(r"'% & ann lee & %'"), "{pg}");
+    // The needle's own ` // ` is read as ` & `, its LIKE metacharacters escaped.
+    assert!(sql(r#"a="A_1 // 50%""#).contains(r"'% & a\_1 & 50\% & %'"));
+    // `a:` stays the substring leaf, and a regex stays a regex under `=`.
+    assert!(sql(r#"a:"Ann Lee""#).contains("LOWER(COALESCE(artist, '')) LIKE '%ann lee%'"));
+    assert!(sql("a=/guay/").contains("COALESCE(artist, '') REGEXP"));
+    assert!(pg_sql("a=/guay/").contains("COALESCE(artist, '') ~* "));
+}
+
+#[test]
+fn artist_exact_reads_only_the_artist_column() {
+    // On Postgres `artist` rides `m..089`'s `idx_cards_listing` INCLUDE list (full at the
+    // 32-column cap) and `artist_ids` does not: a leaf reading it would take every `a=`
+    // listing off the index-only path. No subquery, no join either.
+    for s in [sql(r#"a="Ann Lee""#), pg_sql(r#"a="Ann Lee""#)] {
+        let lowered = s.to_lowercase();
+        assert!(!lowered.contains("artist_ids"), "{s}");
+        assert!(!lowered.contains("(select") && !lowered.contains("join"), "{s}");
+        assert_eq!(lowered.matches("artist").count(), 1, "{s}");
+    }
+}

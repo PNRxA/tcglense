@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BreakdownBucket } from '@/lib/api'
-import { breakdownBars, type BreakdownFacet } from '@/lib/holdingBreakdown'
+import { breakdownBars, swatchStyle, type BreakdownFacet } from '@/lib/holdingBreakdown'
 import type { CountNoun } from '@/lib/ownership'
 
 // One facet of the holdings breakdown (issue #680) as labelled rows: a bar per bucket
@@ -46,7 +46,7 @@ function barLabel(bar: (typeof bars.value)[number]): string {
         <div
           class="h-full rounded-full transition-[width]"
           :class="bar.share > 0 ? 'min-w-0.5' : ''"
-          :style="{ width: `${bar.share * 100}%`, backgroundColor: bar.color }"
+          :style="{ width: `${bar.share * 100}%`, ...swatchStyle(bar.color, bar.edge) }"
           role="img"
           :aria-label="barLabel(bar)"
         />

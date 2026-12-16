@@ -17,17 +17,32 @@ export const BREAKDOWN_FACETS: { key: BreakdownFacet; label: string }[] = [
 ]
 
 /** The seven colour-identity buckets, in the server's order, with their wording and the
- * mana swatch each bar takes. The hexes are the same literal MTG mana colours the deck
- * composition bars draw (server-supplied there) — domain data, not a state colour, which
- * is why they're not design-system tokens. Multicolour is the gold of a gold card. */
-const COLOR_BUCKETS: Record<string, { label: string; color: string }> = {
-  white: { label: 'White', color: '#e5e7eb' },
-  blue: { label: 'Blue', color: '#3b82f6' },
-  black: { label: 'Black', color: '#374151' },
-  red: { label: 'Red', color: '#ef4444' },
-  green: { label: 'Green', color: '#22c55e' },
-  multicolor: { label: 'Multicolour', color: '#eab308' },
-  colorless: { label: 'Colourless', color: '#a1a1aa' },
+ * mana swatch each bar takes. The swatches are the design system's `--mana-*` tokens
+ * (`assets/main.css`, receipts in `docs/design-system.md`): a light/dark pair each, so
+ * every fill clears 3:1 against the surface it sits on — except the two poles, white in
+ * light mode and black in dark, whose fill keeps its identity and leans on its
+ * `--mana-*-edge` hairline (`bucketEdge`) for the contrast. Multicolour is the gold of a
+ * gold card. */
+const COLOR_BUCKETS: Record<string, { label: string; color: string; edge?: string }> = {
+  white: { label: 'White', color: 'var(--mana-white)', edge: 'var(--mana-white-edge)' },
+  blue: { label: 'Blue', color: 'var(--mana-blue)' },
+  black: { label: 'Black', color: 'var(--mana-black)', edge: 'var(--mana-black-edge)' },
+  red: { label: 'Red', color: 'var(--mana-red)' },
+  green: { label: 'Green', color: 'var(--mana-green)' },
+  multicolor: { label: 'Multicolour', color: 'var(--mana-multicolor)' },
+  colorless: { label: 'Colourless', color: 'var(--mana-colorless)' },
+}
+
+/** The deck composition's one-letter colour keys (`handlers/decks/analysis/stats.rs`
+ * `COLORS`) onto the bucket keys above. The server ships a literal hex beside each — a
+ * theme-less swatch for API consumers; the SPA paints the token instead. */
+const MANA_CODES: Record<string, string> = {
+  W: 'white',
+  U: 'blue',
+  B: 'black',
+  R: 'red',
+  G: 'green',
+  C: 'colorless',
 }
 
 /** Rarity bars take the design system's rarity tokens; common stays the muted ink, and
@@ -78,12 +93,37 @@ export function bucketColor(facet: BreakdownFacet, key: string): string {
   }
 }
 
+/** The hairline a bucket's bar draws around its fill (a CSS colour), or null for none. Only
+ * the two mana poles have one; its token is `transparent` in the theme that doesn't need it. */
+export function bucketEdge(facet: BreakdownFacet, key: string): string | null {
+  return facet === 'color' ? (COLOR_BUCKETS[key]?.edge ?? null) : null
+}
+
+/** The inline style that paints a swatch: its fill, plus the inset hairline when it has an
+ * edge (inset, so the bar's length and rounding stay exactly the fill's). */
+export function swatchStyle(color: string, edge: string | null): Record<string, string> {
+  return edge
+    ? { backgroundColor: color, boxShadow: `inset 0 0 0 1px ${edge}` }
+    : { backgroundColor: color }
+}
+
+/** A deck composition bar's swatch style: a colour bucket (one-letter key, server colour
+ * present) takes its mana token and edge; any other bucket keeps the server's colour, or
+ * the accent when it has none. */
+export function deckStatSwatch(item: { key: string; color: string | null }): Record<string, string> {
+  const bucket = item.color ? MANA_CODES[item.key] : undefined
+  if (bucket) return swatchStyle(bucketColor('color', bucket), bucketEdge('color', bucket))
+  return swatchStyle(item.color ?? 'var(--primary)', null)
+}
+
 /** One bar the panel draws: the bucket dressed with its label, colour and its share of
  * the facet's priced value (0–1; every bar 0 when nothing in the facet is priced). */
 export interface BreakdownBar {
   key: string
   label: string
   color: string
+  /** The hairline around the fill (`bucketEdge`), or null. */
+  edge: string | null
   cards: number
   copies: number
   /** The bucket's raw USD value string (for the money formatter), null when unpriced. */
@@ -109,6 +149,7 @@ export function breakdownBars(facet: BreakdownFacet, buckets: BreakdownBucket[])
     key: bucket.key,
     label: bucketLabel(facet, bucket.key),
     color: bucketColor(facet, bucket.key),
+    edge: bucketEdge(facet, bucket.key),
     cards: bucket.cards,
     copies: bucket.copies,
     valueUsd: bucket.value_usd,

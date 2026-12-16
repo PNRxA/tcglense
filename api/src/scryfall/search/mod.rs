@@ -40,6 +40,9 @@ mod parser;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) mod artist_exact_tests;
+
 use sea_orm::Condition;
 
 use crate::db::Dialect;

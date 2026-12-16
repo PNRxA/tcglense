@@ -1,5 +1,5 @@
 import type { SetCost, SetReprints, SetStatBucket, SetStats } from '@/lib/api'
-import { bucketColor, bucketLabel } from '@/lib/holdingBreakdown'
+import { bucketColor, bucketEdge, bucketLabel } from '@/lib/holdingBreakdown'
 import { setArtist } from '@/lib/searchBuilder'
 
 // The set page's stats panel (`GET …/sets/{code}/stats`): how each stat's buckets read, what
@@ -13,7 +13,7 @@ import { setArtist } from '@/lib/searchBuilder'
 
 /** One bar the panel draws: the bucket dressed with its wording, its share of the stat's
  * denominator (0–1) and its fill — a design-token class, or (for the colour stat only) the
- * literal mana swatch the holdings breakdown already draws (`lib/holdingBreakdown.ts`). */
+ * mana-token swatch and hairline edge the holdings breakdown draws (`lib/holdingBreakdown.ts`). */
 export interface StatBar {
   key: string
   label: string
@@ -21,6 +21,8 @@ export interface StatBar {
   share: number
   fillClass: string
   fillColor: string | null
+  /** The hairline around a mana swatch (`bucketEdge`), or null. */
+  fillEdge: string | null
 }
 
 /** The stats whose buckets the panel draws as labelled bars. */
@@ -51,13 +53,18 @@ export function statLabel(stat: BarStat, key: string): string {
   }
 }
 
-function fill(stat: BarStat, key: string): Pick<StatBar, 'fillClass' | 'fillColor'> {
+function fill(stat: BarStat, key: string): Pick<StatBar, 'fillClass' | 'fillColor' | 'fillEdge'> {
   if (stat === 'color' && key !== 'land') {
-    return { fillClass: '', fillColor: bucketColor('color', key) }
+    return {
+      fillClass: '',
+      fillColor: bucketColor('color', key),
+      fillEdge: bucketEdge('color', key),
+    }
   }
-  if (stat === 'color') return { fillClass: 'bg-muted-foreground', fillColor: null }
-  if (stat === 'rarity') return { fillClass: RARITY_FILL[key] ?? 'bg-primary', fillColor: null }
-  return { fillClass: 'bg-primary', fillColor: null }
+  const none = { fillColor: null, fillEdge: null }
+  if (stat === 'color') return { fillClass: 'bg-muted-foreground', ...none }
+  if (stat === 'rarity') return { fillClass: RARITY_FILL[key] ?? 'bg-primary', ...none }
+  return { fillClass: 'bg-primary', ...none }
 }
 
 /** A bucket's share of `denominator` (0 when there is nothing to divide by). */
