@@ -2444,15 +2444,22 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   and prices it at the finish shipped — `catalog::precon_values`' convention.
 - **Unknown is never zero.** A deck with no release date, colour identity, linked product,
   MSRP or estimated value lands in an explicit unknown bucket (`year: null`,
-  `color_identity_unknown`, `no_product` / `no_msrp` / `unpriced` — every deck in exactly one
-  value bucket, judged in that order); an amount or ratio that cannot be known is `null`. The
-  value is `precon_decks.price_cents`, an estimate from today's singles prices (priced at $0 ≠
-  unpriced), and MSRP is the curated `products.msrp` — worded as such on the wire.
+  `color_identity_unknown`, `no_product` / `shared_product` / `no_msrp` / `unpriced` — every
+  deck in exactly one value bucket, judged in that order); an amount or ratio that cannot be
+  known is `null`. The value is `precon_decks.price_cents`, an estimate from today's singles
+  prices (priced at $0 ≠ unpriced), and MSRP is the curated `products.msrp` — worded as such on
+  the wire. **A product is compared only against a deck that is its sole link:** `product_id`
+  is the first sealed product upstream lists for the deck, which can be a multi-deck box or kit,
+  so a product linked by more than one deck of the population is never compared (its decks are
+  `shared_product`); the remaining caveat — the one linked product may be a premium/collector's
+  SKU — is stated on the wire and on the page.
 - **Computed once per price epoch and precon catalog version, the same for every visitor.**
   One body per game, memoised in-process (`stats/cache.rs`, `AppState::precon_stats`) under the
   game's analytics price epoch + `precons::precon_catalog_version` (`MAX(precon_decks.id)`),
-  `BODY_TTL` as the backstop, single-flight per game, a body whose fold saw the version move
-  served but not kept. No auth extractor, no parameter, public catalog cache group (CDN +
+  `BODY_TTL` as the backstop, single-flight per game. The fold's reads are separate statements,
+  so it re-reads the version after them: unmoved = kept (when it is the key's); moved = folded
+  once more; moved again = a torn body, served to its own request with `Cache-Control:
+  no-store` (no `ETag`) and never kept (`stats::compute_consistent`, `cache::Snapshot`). No auth extractor, no parameter, public catalog cache group (CDN +
   `ETag`), per-IP `PublicCatalog`. The reads stay bounded (header rows, products by id, the
   deck-proper rows a chunk of decks at a time); never a per-row subplan. Not an MCP tool.
 

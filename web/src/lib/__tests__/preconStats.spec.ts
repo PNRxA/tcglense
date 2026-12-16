@@ -26,6 +26,7 @@ function value(overrides: Partial<PreconValueStats> = {}): PreconValueStats {
     below_msrp: 1,
     at_msrp: 0,
     no_product: 3,
+    shared_product: 0,
     no_msrp: 0,
     unpriced: 0,
     median_ratio: 0.7378,
@@ -177,6 +178,7 @@ describe('value wording', () => {
     expect(coverageLine(value(), 5)).toBe('2 of 5 decks can be compared')
     expect(coverageBuckets(value()).map((b) => [b.key, b.count])).toEqual([
       ['no_product', 3],
+      ['shared_product', 0],
       ['no_msrp', 0],
       ['unpriced', 0],
     ])

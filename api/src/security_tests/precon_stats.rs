@@ -73,10 +73,16 @@ async fn precon_stats_are_public_shared_cacheable_and_agree_with_the_browse_over
 
     let value = &body["value"];
     assert_eq!(
-        ["compared", "no_product", "no_msrp", "unpriced"]
-            .iter()
-            .map(|k| value[*k].as_u64().unwrap())
-            .sum::<u64>(),
+        [
+            "compared",
+            "no_product",
+            "shared_product",
+            "no_msrp",
+            "unpriced"
+        ]
+        .iter()
+        .map(|k| value[*k].as_u64().unwrap())
+        .sum::<u64>(),
         deck_count,
         "{value}"
     );
@@ -133,14 +139,21 @@ async fn precon_stats_are_public_shared_cacheable_and_agree_with_the_browse_over
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// Link the fixture's precon `slug` to a fresh product (with `msrp` when given).
-async fn link_product(app: &TestApp, slug: &str, external_id: &str, msrp: Option<&str>) {
+/// Link the fixture's precon `slug` to a fresh product (with `msrp` when given); its row id.
+async fn link_product(app: &TestApp, slug: &str, external_id: &str, msrp: Option<&str>) -> i32 {
     let db = &app.state.db;
     let product_id =
         insert_product(db, external_id, &format!("{slug} box"), "bld", "deck", None).await;
     if let Some(msrp) = msrp {
         set_product_msrp(db, external_id, msrp).await;
     }
+    link_deck(app, slug, product_id).await;
+    product_id
+}
+
+/// Point the fixture's precon `slug` at the product row `product_id`.
+async fn link_deck(app: &TestApp, slug: &str, product_id: i32) {
+    let db = &app.state.db;
     let deck = precon_deck::Entity::find()
         .filter(precon_deck::Column::Slug.eq(slug))
         .one(db)
@@ -248,6 +261,7 @@ async fn exact_values_fold_by_card_leave_out_basics_and_the_sideboard_and_count_
     assert_eq!(value["above_msrp"], 1);
     assert_eq!(value["no_msrp"], 1, "Bravo's product has none");
     assert_eq!(value["no_product"], 1, "Charlie links none");
+    assert_eq!(value["shared_product"], 0);
     assert_eq!(
         value["unpriced"], 1,
         "Delta has no value — unknown, never $0"
@@ -265,6 +279,41 @@ async fn exact_values_fold_by_card_leave_out_basics_and_the_sideboard_and_count_
     // The fixture's decks are all 2026 Commander/Starter/Jumpstart decks.
     assert_eq!(body["by_year"][0]["year"], 2026);
     assert_eq!(body["by_year"][0]["priced"], 3);
+}
+
+#[tokio::test]
+async fn a_product_two_decks_share_is_compared_for_neither() {
+    let app = test_app().await;
+    let db = &app.state.db;
+    seed_buildable(db).await;
+    // One box shipping two decks: its MSRP is the whole box's, not either deck's.
+    let product = link_product(&app, ALPHA, "910001", Some("149.99")).await;
+    link_deck(&app, BRAVO, product).await;
+    crate::catalog::precon_values::refresh_precon_values(db)
+        .await
+        .expect("price the decks");
+
+    let (status, _, body) = send(&app, get(URL)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let value = &body["value"];
+    assert_eq!(value["shared_product"], 2, "{value}");
+    assert_eq!(value["compared"], 0);
+    assert_eq!(value["median_ratio"], Value::Null);
+    assert!(value["top_above"].as_array().unwrap().is_empty());
+    assert!(value["top_below"].as_array().unwrap().is_empty());
+    assert_eq!(
+        [
+            "compared",
+            "no_product",
+            "shared_product",
+            "no_msrp",
+            "unpriced"
+        ]
+        .iter()
+        .map(|k| value[*k].as_u64().unwrap())
+        .sum::<u64>(),
+        body["deck_count"].as_u64().unwrap()
+    );
 }
 
 #[tokio::test]

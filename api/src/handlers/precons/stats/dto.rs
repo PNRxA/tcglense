@@ -90,11 +90,15 @@ pub struct PreconColorIdentityCount {
 /// at the finish it ships in), the browse tile's `price_usd` — not what the sealed product
 /// sells for. A deck some of whose cards have no price is still valued on the rest (a floor).
 /// MSRPs are curated by hand for a subset of products, so most decks land in an unknown bucket.
-/// Every deck is counted once: `compared + no_product + no_msrp + unpriced = deck_count`.
+/// A product several decks link (a multi-deck box or kit) is never compared — its MSRP is the
+/// whole product's. The linked product is the first one upstream lists for the deck, so a
+/// compared deck's product may still be a premium or collector's edition of it.
+/// Every deck is counted once:
+/// `compared + no_product + shared_product + no_msrp + unpriced = deck_count`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PreconValueStats {
-    /// Decks with a value, a linked product and its MSRP.
+    /// Decks with a value and a linked product of their own with an MSRP.
     pub compared: u32,
     /// Compared decks whose value is above / below / equal to the MSRP.
     pub above_msrp: u32,
@@ -102,6 +106,9 @@ pub struct PreconValueStats {
     pub at_msrp: u32,
     /// Unknown: no sealed product linked (or the linked product is gone).
     pub no_product: u32,
+    /// Unknown: the linked product is shared with other decks (a multi-deck box or kit), so its
+    /// MSRP is not this deck's.
+    pub shared_product: u32,
     /// Unknown: the linked product has no MSRP on record.
     pub no_msrp: u32,
     /// Unknown: an MSRP, but none of the deck's cards is priced.

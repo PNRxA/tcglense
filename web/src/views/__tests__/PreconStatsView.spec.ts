@@ -67,7 +67,8 @@ function stats(overrides: Partial<PreconCatalogStats> = {}): PreconCatalogStats 
       above_msrp: 1,
       below_msrp: 1,
       at_msrp: 0,
-      no_product: 2,
+      no_product: 1,
+      shared_product: 1,
       no_msrp: 1,
       unpriced: 0,
       median_ratio: 0.7378,
@@ -162,7 +163,9 @@ describe('PreconStatsView', () => {
     expect(text).toContain('is an estimate')
     expect(text).toContain('not what the sealed product sells for')
     expect(text).toContain('2 of 5 decks can be compared.')
-    expect(text).toContain('2 with no linked sealed product')
+    expect(text).toContain('1 with no linked sealed product')
+    expect(text).toContain('1 sold in a multi-deck product')
+    expect(text).toContain('first product listed for it')
     expect(text).toContain('1 with no MSRP on record')
     expect(text).toContain('0 with no priced cards')
     expect(text).toContain('0.74×')
@@ -198,7 +201,8 @@ describe('PreconStatsView', () => {
             median_ratio: null,
             top_above: [],
             top_below: [],
-            no_product: 5,
+            no_product: 3,
+            shared_product: 1,
           },
           staples: [],
           valuable_cards: [],

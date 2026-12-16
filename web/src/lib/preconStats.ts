@@ -24,8 +24,9 @@ export const CHART_COLORS = [
 ] as const
 
 /** The neutral the "Other" fold paints with — not a categorical hue, so it never reads as one
- * more deck type. */
-export const OTHER_COLOR = 'color-mix(in oklab, var(--muted-foreground) 45%, transparent)'
+ * more deck type. Full-strength muted foreground (as `holdingBreakdown.ts` paints its neutral),
+ * so the bar keeps ≥ 3:1 against the card in both themes. */
+export const OTHER_COLOR = 'var(--muted-foreground)'
 
 /** The key of the folded "Other" series (never a real deck type: upstream types have no `__`). */
 export const OTHER_KEY = '__other'
@@ -283,7 +284,7 @@ export function ratioText(ratio: number): string {
 }
 
 export interface CoverageBucket {
-  key: 'no_product' | 'no_msrp' | 'unpriced'
+  key: 'no_product' | 'shared_product' | 'no_msrp' | 'unpriced'
   label: string
   count: number
 }
@@ -293,6 +294,11 @@ export interface CoverageBucket {
 export function coverageBuckets(value: PreconValueStats): CoverageBucket[] {
   return [
     { key: 'no_product', label: 'with no linked sealed product', count: value.no_product },
+    {
+      key: 'shared_product',
+      label: 'sold in a multi-deck product',
+      count: value.shared_product,
+    },
     { key: 'no_msrp', label: 'with no MSRP on record', count: value.no_msrp },
     { key: 'unpriced', label: 'with no priced cards', count: value.unpriced },
   ]

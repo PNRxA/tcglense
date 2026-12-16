@@ -205,7 +205,7 @@ pub(super) fn round4(value: f64) -> f64 {
 }
 
 /// The value-vs-MSRP fold's outcome. Every deck lands in exactly one of `compared`,
-/// `no_product`, `no_msrp`, `unpriced`, judged in that order.
+/// `no_product`, `shared_product`, `no_msrp`, `unpriced`, judged in that order.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(super) struct ValueOutcome {
     pub compared: Vec<Compared>,
@@ -214,6 +214,9 @@ pub(super) struct ValueOutcome {
     pub at: u32,
     /// No linked product (`product_id` NULL, or the product row is gone).
     pub no_product: u32,
+    /// A linked product that more than one deck of the population links (a multi-deck box or
+    /// kit): its MSRP is the whole product's, not this one deck's, so it is never compared.
+    pub shared_product: u32,
     /// A linked product with no MSRP.
     pub no_msrp: u32,
     /// A product with an MSRP, but the deck has no estimated value (none of its cards priced).
@@ -253,12 +256,22 @@ impl ValueOutcome {
 }
 
 /// Each deck's estimated value (`price_cents`) against its linked product's MSRP. A deck is
-/// compared only when all three are known; otherwise it is counted under the first thing
-/// missing — never compared as $0.
+/// compared only when all three are known **and** the product is this deck's alone; otherwise
+/// it is counted under the first thing missing — never compared as $0.
+///
+/// `precon_decks.product_id` is the first sealed product upstream lists that resolved, which
+/// can be a multi-deck box or kit several decks share; one deck's value against the whole
+/// box's MSRP compares two different things, so a product linked by more than one deck of the
+/// population is not compared (`shared_product`). A product linked by one deck may still be a
+/// premium / collector's SKU of it — the caveat the wire wording carries.
 pub(super) fn value_vs_msrp(
     decks: &[precon_deck::Model],
     products: &HashMap<i32, ProductMsrp>,
 ) -> ValueOutcome {
+    let mut links: HashMap<i32, u32> = HashMap::new();
+    for id in decks.iter().filter_map(|d| d.product_id) {
+        *links.entry(id).or_default() += 1;
+    }
     let mut out = ValueOutcome::default();
     for (index, deck) in decks.iter().enumerate() {
         let Some((product_id, product)) = deck
@@ -268,6 +281,10 @@ pub(super) fn value_vs_msrp(
             out.no_product += 1;
             continue;
         };
+        if links.get(&product_id).copied().unwrap_or(0) > 1 {
+            out.shared_product += 1;
+            continue;
+        }
         let Some(msrp_cents) = product.msrp_cents.filter(|&cents| cents > 0) else {
             out.no_msrp += 1;
             continue;
@@ -643,93 +660,35 @@ mod tests {
 
     #[test]
     fn value_vs_msrp_counts_every_unknown_and_never_compares_a_zero_it_lacks() {
+        let priced = |id: i32, slug: &str, product: Option<i32>, price: Option<i64>| {
+            deck(id, slug, "Commander Deck", None, None, product, price)
+        };
         let decks = [
-            deck(
-                1,
-                "above",
-                "Commander Deck",
-                None,
-                None,
-                Some(10),
-                Some(6000),
-            ),
-            deck(
-                2,
-                "below",
-                "Commander Deck",
-                None,
-                None,
-                Some(11),
-                Some(2000),
-            ),
-            deck(3, "at", "Commander Deck", None, None, Some(12), Some(4000)),
-            deck(
-                4,
-                "no-product",
-                "Commander Deck",
-                None,
-                None,
-                None,
-                Some(9000),
-            ),
-            deck(
-                5,
-                "gone-product",
-                "Commander Deck",
-                None,
-                None,
-                Some(99),
-                Some(9000),
-            ),
-            deck(
-                6,
-                "no-msrp",
-                "Commander Deck",
-                None,
-                None,
-                Some(13),
-                Some(9000),
-            ),
-            deck(7, "unpriced", "Commander Deck", None, None, Some(10), None),
-            deck(
-                8,
-                "worthless",
-                "Commander Deck",
-                None,
-                None,
-                Some(12),
-                Some(0),
-            ),
-            deck(
-                9,
-                "above-2",
-                "Commander Deck",
-                None,
-                None,
-                Some(11),
-                Some(5000),
-            ),
+            priced(1, "above", Some(10), Some(6000)),
+            priced(2, "below", Some(11), Some(2000)),
+            priced(3, "at", Some(12), Some(4000)),
+            priced(4, "no-product", None, Some(9000)),
+            priced(5, "gone-product", Some(99), Some(9000)),
+            priced(6, "no-msrp", Some(13), Some(9000)),
+            priced(7, "unpriced", Some(14), None),
+            priced(8, "worthless", Some(15), Some(0)),
+            priced(9, "above-2", Some(16), Some(5000)),
+            // Two decks of one box: the box's MSRP is neither deck's.
+            priced(10, "box-a", Some(17), Some(9000)),
+            priced(11, "box-b", Some(17), Some(100)),
+            // A shared product with no MSRP is still shared (judged first).
+            priced(12, "kit-a", Some(13), Some(100)),
         ];
+        let msrp = |cents: Option<i64>| ProductMsrp { msrp_cents: cents };
         let products = HashMap::from([
-            (
-                10,
-                ProductMsrp {
-                    msrp_cents: Some(4000),
-                },
-            ),
-            (
-                11,
-                ProductMsrp {
-                    msrp_cents: Some(4000),
-                },
-            ),
-            (
-                12,
-                ProductMsrp {
-                    msrp_cents: Some(4000),
-                },
-            ),
-            (13, ProductMsrp { msrp_cents: None }),
+            (10, msrp(Some(4000))),
+            (11, msrp(Some(4000))),
+            (12, msrp(Some(4000))),
+            (13, msrp(None)),
+            (14, msrp(Some(4000))),
+            (15, msrp(Some(4000))),
+            (16, msrp(Some(4000))),
+            (17, msrp(Some(4000))),
         ]);
         let out = value_vs_msrp(&decks, &products);
         assert_eq!(out.compared.len(), 5);
@@ -738,12 +697,24 @@ mod tests {
             out.no_product, 2,
             "no link, and a link to a vanished product"
         );
-        assert_eq!(out.no_msrp, 1);
+        assert_eq!(
+            out.shared_product, 4,
+            "both box decks, and both decks of the MSRP-less kit"
+        );
+        assert_eq!(out.no_msrp, 0);
         assert_eq!(out.unpriced, 1, "a NULL value is unknown, never $0");
         assert_eq!(
-            out.compared.len() as u32 + out.no_product + out.no_msrp + out.unpriced,
+            out.compared.len() as u32
+                + out.no_product
+                + out.shared_product
+                + out.no_msrp
+                + out.unpriced,
             decks.len() as u32,
             "every deck in exactly one bucket"
+        );
+        assert!(
+            out.compared.iter().all(|c| c.product_id != 17),
+            "neither deck sharing a product is compared"
         );
         // Ratios 1.5, 0.5, 1.0, 0.0, 1.25 → median 1.0.
         assert_eq!(out.median_ratio, Some(1.0));
@@ -766,17 +737,45 @@ mod tests {
     }
 
     #[test]
+    fn a_product_only_one_deck_links_is_compared_and_no_msrp_follows_shared() {
+        let decks = [
+            deck(1, "solo", "X", None, None, Some(1), Some(5000)),
+            deck(2, "bare", "X", None, None, Some(2), Some(5000)),
+        ];
+        let products = HashMap::from([
+            (
+                1,
+                ProductMsrp {
+                    msrp_cents: Some(1000),
+                },
+            ),
+            (2, ProductMsrp { msrp_cents: None }),
+        ]);
+        let out = value_vs_msrp(&decks, &products);
+        assert_eq!(out.compared.len(), 1);
+        assert_eq!((out.shared_product, out.no_msrp), (0, 1));
+    }
+
+    #[test]
     fn value_ties_break_by_name_then_slug() {
         let decks = [
             deck(1, "b", "X", None, None, Some(1), Some(5000)),
-            deck(2, "a", "X", None, None, Some(1), Some(5000)),
+            deck(2, "a", "X", None, None, Some(2), Some(5000)),
         ];
-        let products = HashMap::from([(
-            1,
-            ProductMsrp {
-                msrp_cents: Some(1000),
-            },
-        )]);
+        let products = HashMap::from([
+            (
+                1,
+                ProductMsrp {
+                    msrp_cents: Some(1000),
+                },
+            ),
+            (
+                2,
+                ProductMsrp {
+                    msrp_cents: Some(1000),
+                },
+            ),
+        ]);
         let out = value_vs_msrp(&decks, &products);
         let above: Vec<&str> = out
             .top_above(&decks, 10)

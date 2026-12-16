@@ -15,9 +15,11 @@
 //!
 //! **Single-flight per game**: a miss takes the game's async gate and re-checks under it, so a
 //! cold burst computes once; a hit never touches the gate; a cancelled leader drops it; an
-//! error is returned and never memoised. A body whose computation saw the catalog version move
-//! under it is served to its own request but not kept (`Computed::keep`), so a fold of a
-//! rebuild the key does not name is never memoised under it.
+//! error is returned and never memoised. Only a [`Snapshot::Keyed`] body — one whose fold saw
+//! the catalog version the key names before and after it — is kept. A body consistent with a
+//! later version ([`Snapshot::Moved`]) is served but not kept under a key it doesn't answer; a
+//! torn one ([`Snapshot::Torn`]: the version moved under the fold itself) is served to its own
+//! request only, and the caller marks it `no-store` ([`Served::shareable`] is `false`).
 //!
 //! Bounded: one body per registered game. Held per-[`crate::state::AppState`] because the test
 //! suites build many independent states in one process.
@@ -29,11 +31,40 @@ use std::time::Instant;
 use crate::analytics_cache::BODY_TTL;
 use crate::error::AppError;
 
-/// What a computation hands back: the body, and whether it may be memoised.
+/// How a computed body relates to the precon catalog version it was read under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Snapshot {
+    /// The version the key names held across the whole fold: memoised, shareable.
+    Keyed,
+    /// A later version held across the whole fold: consistent, so shareable, but not the key's,
+    /// so not memoised.
+    Moved,
+    /// The version moved while the fold read: possibly a mix of two rebuilds. Served to its own
+    /// request with no shared caching, never memoised.
+    Torn,
+}
+
+/// What a computation hands back: the body, and how consistent its reads were.
 pub(super) struct Computed {
     pub body: Vec<u8>,
-    /// `false` when the precon catalog's version moved while it was folded.
-    pub keep: bool,
+    pub snapshot: Snapshot,
+}
+
+/// A body as the cache answers it, and whether a shared cache may hold it.
+#[derive(Debug)]
+pub(super) struct Served {
+    pub body: Arc<Vec<u8>>,
+    /// `false` only for a [`Snapshot::Torn`] computation.
+    pub shareable: bool,
+}
+
+impl Served {
+    fn memo(body: Arc<Vec<u8>>) -> Self {
+        Self {
+            body,
+            shareable: true,
+        }
+    }
 }
 
 /// The memo key a read is answered under.
@@ -78,13 +109,13 @@ impl PreconStatsCache {
         game: &str,
         key: Key,
         compute: F,
-    ) -> Result<Arc<Vec<u8>>, AppError>
+    ) -> Result<Served, AppError>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Computed, AppError>>,
     {
         if let Some(body) = self.hit(game, key) {
-            return Ok(body);
+            return Ok(Served::memo(body));
         }
         let gate = {
             let mut gates = self.gates.lock().expect("precon stats gates mutex");
@@ -92,12 +123,12 @@ impl PreconStatsCache {
         };
         let _held = gate.lock().await;
         if let Some(body) = self.hit(game, key) {
-            return Ok(body);
+            return Ok(Served::memo(body));
         }
         let computed_at = Instant::now();
         let computed = compute().await?;
         let body = Arc::new(computed.body);
-        if computed.keep {
+        if computed.snapshot == Snapshot::Keyed {
             self.entries
                 .lock()
                 .expect("precon stats memo mutex")
@@ -110,7 +141,10 @@ impl PreconStatsCache {
                     },
                 );
         }
-        Ok(body)
+        Ok(Served {
+            body,
+            shareable: computed.snapshot != Snapshot::Torn,
+        })
     }
 }
 
@@ -124,11 +158,15 @@ mod tests {
         Key { epoch, version }
     }
 
-    fn computed(tag: u8, keep: bool) -> Result<Computed, AppError> {
+    fn computed(tag: u8, snapshot: Snapshot) -> Result<Computed, AppError> {
         Ok(Computed {
             body: vec![tag],
-            keep,
+            snapshot,
         })
+    }
+
+    fn body(served: Served) -> Vec<u8> {
+        served.body.to_vec()
     }
 
     #[test]
@@ -150,55 +188,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reused_within_a_key_recomputed_on_a_move_and_unkept_bodies_are_not_memoised() {
+    async fn reused_within_a_key_recomputed_on_a_move_and_only_keyed_bodies_are_memoised() {
         let cache = PreconStatsCache::default();
         let calls = AtomicUsize::new(0);
-        let run = |tag: u8, keep: bool| {
+        let run = |tag: u8, snapshot: Snapshot| {
             calls.fetch_add(1, Ordering::SeqCst);
-            async move { computed(tag, keep) }
+            async move { computed(tag, snapshot) }
         };
         let k = key(Some(1), Some(10));
-        assert_eq!(
-            *cache
-                .get_or_compute("mtg", k, || run(1, true))
-                .await
-                .unwrap(),
-            [1]
-        );
-        assert_eq!(
-            *cache
-                .get_or_compute("mtg", k, || run(2, true))
-                .await
-                .unwrap(),
-            [1]
-        );
+        let first = cache
+            .get_or_compute("mtg", k, || run(1, Snapshot::Keyed))
+            .await
+            .unwrap();
+        assert!(first.shareable);
+        assert_eq!(body(first), [1]);
+        let hit = cache
+            .get_or_compute("mtg", k, || run(2, Snapshot::Keyed))
+            .await
+            .unwrap();
+        assert!(hit.shareable, "a memo hit is always a keyed body");
+        assert_eq!(body(hit), [1]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
+        // A body consistent with a later version: shareable, but not kept under this key.
         let moved = key(Some(1), Some(11));
-        assert_eq!(
-            *cache
-                .get_or_compute("mtg", moved, || run(3, false))
-                .await
-                .unwrap(),
-            [3]
-        );
+        let later = cache
+            .get_or_compute("mtg", moved, || run(3, Snapshot::Moved))
+            .await
+            .unwrap();
+        assert!(later.shareable);
+        assert_eq!(body(later), [3]);
         // Not kept: the next read computes again.
         assert_eq!(
-            *cache
-                .get_or_compute("mtg", moved, || run(4, true))
-                .await
-                .unwrap(),
+            body(
+                cache
+                    .get_or_compute("mtg", moved, || run(4, Snapshot::Keyed))
+                    .await
+                    .unwrap()
+            ),
             [4]
         );
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert_eq!(
-            *cache
-                .get_or_compute("mtg", moved, || run(5, true))
-                .await
-                .unwrap(),
+            body(
+                cache
+                    .get_or_compute("mtg", moved, || run(5, Snapshot::Keyed))
+                    .await
+                    .unwrap()
+            ),
             [4]
         );
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_torn_body_is_served_unshareable_and_never_memoised() {
+        let cache = PreconStatsCache::default();
+        let k = key(Some(1), Some(10));
+        let torn = cache
+            .get_or_compute("mtg", k, || async { computed(7, Snapshot::Torn) })
+            .await
+            .unwrap();
+        assert!(!torn.shareable, "the caller must mark it no-store");
+        assert_eq!(body(torn), [7]);
+        assert!(cache.entries.lock().unwrap().is_empty(), "kept nothing");
+        // The next read computes afresh.
+        let next = cache
+            .get_or_compute("mtg", k, || async { computed(8, Snapshot::Keyed) })
+            .await
+            .unwrap();
+        assert!(next.shareable);
+        assert_eq!(body(next), [8]);
     }
 
     #[tokio::test]
@@ -221,14 +281,14 @@ mod tests {
                     .get_or_compute("mtg", key(None, None), || async move {
                         calls.fetch_add(1, Ordering::SeqCst);
                         tokio::task::yield_now().await;
-                        computed(9, true)
+                        computed(9, Snapshot::Keyed)
                     })
                     .await
                     .unwrap()
             }));
         }
         for handle in handles {
-            assert_eq!(*handle.await.unwrap(), [9]);
+            assert_eq!(body(handle.await.unwrap()), [9]);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "single-flight");
     }

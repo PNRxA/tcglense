@@ -20,6 +20,8 @@
 //!
 //! **Computed once per price epoch and precon catalog version** ([`cache`]), lazily on the first
 //! read, single-flight per game, with the analytics body TTL as a backstop — never per request.
+//! A fold whose reads straddled a precon rebuild is retried once, and served `no-store` (never
+//! memoised, never `ETag`ged) if the catalog moved again ([`compute_consistent`]).
 //! **The same for every visitor**: no auth extractor, no parameter, public catalog cache group
 //! (CDN + `ETag`), per-IP `PublicCatalog` limited.
 
@@ -31,6 +33,7 @@ mod load;
 use std::collections::{HashMap, HashSet};
 
 use axum::extract::State;
+use axum::http::header;
 
 use crate::analytics_cache::json_body_response;
 use crate::entities::precon_deck;
@@ -47,7 +50,7 @@ pub use dto::{
     PreconValuableCard, PreconValueRow, PreconValueStats, PreconYearStats,
 };
 
-use cache::{Computed, Key};
+use cache::{Computed, Key, Served, Snapshot};
 use fold::{
     CardFold, ProductMsrp, STAPLE_MIN_DECKS, ValueOutcome, colour_counts, deck_counts,
     mask_letters, msrp_cents, round4, value_vs_msrp, year_rows,
@@ -91,19 +94,71 @@ pub async fn precon_catalog_stats(
         epoch: state.analytics_cache.price_epoch(&game).await,
         version: precon_catalog_version(&state, &game).await?,
     };
-    let body = state
+    let served = state
         .precon_stats
         .get_or_compute(&game, key, || {
-            let (state, game) = (&state, &game);
-            async move {
-                let body = compute_body(state, game).await?;
-                // A rebuild that committed while this folded: serve it, keep nothing.
-                let keep = precon_catalog_version(state, game).await? == key.version;
-                Ok(Computed { body, keep })
-            }
+            compute_consistent(&state, &game, key.version)
         })
         .await?;
-    Ok(json_body_response(body.to_vec()))
+    Ok(stats_response(served))
+}
+
+/// Folds attempted before a body whose reads straddled a rebuild is served torn (one retry).
+const ATTEMPTS: u32 = 2;
+
+/// Fold the game's precons, checking the catalog version (`MAX(precon_decks.id)`, which every
+/// wholesale rebuild moves — it commits in one transaction) did not move under the reads.
+///
+/// [`compute_body`] reads the population, the products and the deck rows (a chunk at a time) as
+/// separate statements, so a rebuild committing between them would mix two catalogs. Rather
+/// than one long read transaction — a true snapshot on Postgres only under `REPEATABLE READ`,
+/// on SQLite a held read lock (WAL checkpoint starvation) and on both a pooled connection held
+/// for the whole fold — the fold re-reads the version after it: unmoved = consistent; moved =
+/// fold once more against the new version; moved again = [`Snapshot::Torn`], served `no-store`
+/// to this request only and never memoised (a rebuild is a daily sync's, so two in one fold are
+/// near impossible — the bound only keeps the request finite).
+async fn compute_consistent(
+    state: &AppState,
+    game: &str,
+    keyed: Option<i32>,
+) -> Result<Computed, AppError> {
+    let mut before = keyed;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let body = compute_body(state, game).await?;
+        let after = precon_catalog_version(state, game).await?;
+        match (after == before, attempts >= ATTEMPTS) {
+            (true, _) => {
+                let snapshot = if after == keyed {
+                    Snapshot::Keyed
+                } else {
+                    Snapshot::Moved
+                };
+                return Ok(Computed { body, snapshot });
+            }
+            (false, true) => {
+                return Ok(Computed {
+                    body,
+                    snapshot: Snapshot::Torn,
+                });
+            }
+            (false, false) => before = after,
+        }
+    }
+}
+
+/// The JSON response. A torn body is marked `no-store` here, so the public catalog layer keeps
+/// the header (it only fills an unset one) and the `ETag` layer skips it (`is_etaggable`).
+fn stats_response(served: Served) -> axum::response::Response {
+    let mut response = json_body_response(served.body.to_vec());
+    if !served.shareable {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static(crate::handlers::cache::NO_STORE),
+        );
+    }
+    response
 }
 
 /// Fold the game's precons into the serialized response.
@@ -244,6 +299,7 @@ async fn value_stats(
         below_msrp: value.below,
         at_msrp: value.at,
         no_product: value.no_product,
+        shared_product: value.shared_product,
         no_msrp: value.no_msrp,
         unpriced: value.unpriced,
         median_ratio: value.median_ratio,
@@ -294,4 +350,43 @@ fn valuable_cards(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::handlers::cache::{NO_STORE, is_etaggable, public_cache_value};
+
+    fn cache_control(response: &axum::response::Response) -> Option<&str> {
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+    }
+
+    #[test]
+    fn a_torn_body_is_no_store_and_never_etagged_a_shareable_one_takes_the_public_policy() {
+        let torn = stats_response(Served {
+            body: Arc::new(b"{}".to_vec()),
+            shareable: false,
+        });
+        assert_eq!(cache_control(&torn), Some(NO_STORE));
+        // The public layer leaves a pre-set header alone, and no-store earns no validator.
+        assert_eq!(public_cache_value(torn.status(), true), None);
+        assert!(!is_etaggable(torn.status(), cache_control(&torn)));
+
+        let kept = stats_response(Served {
+            body: Arc::new(b"{}".to_vec()),
+            shareable: true,
+        });
+        assert_eq!(
+            cache_control(&kept),
+            None,
+            "the public catalog layer fills it"
+        );
+        let policy = public_cache_value(kept.status(), false);
+        assert!(is_etaggable(kept.status(), policy));
+    }
 }

@@ -9,7 +9,9 @@ import { coverageBuckets, coverageLine, ratioText } from '@/lib/preconStats'
 // decks could be compared and, bucket by bucket, why the rest couldn't — because MSRPs are
 // curated for few products and an unknown must never read as a zero. The value is worded as an
 // estimate (the deck proper's singles at today's prices, a floor when some are unpriced), never
-// as what the sealed product sells for. Above/below take the status tokens plus an arrow.
+// as what the sealed product sells for. A product several decks share is its own unknown bucket,
+// and the remaining caveat (the linked product may be a premium SKU) is said. Above/below take
+// the status tokens plus an arrow.
 const props = defineProps<{ game: string; value: PreconValueStats; deckCount: number }>()
 
 const coverage = computed(() => coverageLine(props.value, props.deckCount))
@@ -26,7 +28,9 @@ const count = (n: number) => n.toLocaleString()
         A deck's value is an estimate: its deck proper's singles at today's market prices — what the
         cards would fetch one by one, not what the sealed product sells for — and only a floor when
         some of its cards have no price. MSRPs are recorded by hand for a subset of products, so
-        most decks can't be compared yet.
+        most decks can't be compared yet. A deck whose product ships several decks isn't compared
+        (that MSRP is the whole product's), and a deck is compared against the first product listed
+        for it, which can be a premium or collector's edition.
       </span>
     </p>
 
