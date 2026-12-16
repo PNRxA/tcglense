@@ -25,6 +25,7 @@ import type {
 import { ApiError, cardImageUrl, productImageUrl } from '@/lib/api'
 import { KIND_LABELS, glossaryPath, keywordPath } from '@/lib/keywords'
 import { productTypeLabel } from '@/lib/productType'
+import { commanderStatsPath } from '@/lib/commanderStats'
 import { releasesPath } from '@/lib/releases'
 import { ruleCrumbs, ruleLabel, ruleMetaDescription, rulePath, rulesPath } from '@/lib/rules'
 import { absoluteUrl, type PageMetaOptions } from '@/lib/seo'
@@ -345,6 +346,24 @@ export function releasesPageMeta(game: string, gameName: string, notFound = fals
       `preconstructed decks and sealed products, with release dates from the catalog and a ` +
       `day-before heads-up on TCGLense.`,
     canonicalPath: releasesPath(game),
+    noindex: false,
+  }
+}
+
+// ---------- Commander landscape ----------
+
+/** A game's commander landscape. `notFound` = the game isn't in the loaded games registry (the
+ * API answers that URL a real 404): `noindex`, with no canonical. */
+export function commanderStatsPageMeta(game: string, gameName: string, notFound = false): PageMeta {
+  const title = `${gameName} commander landscape`
+  if (notFound) return { title, noindex: true }
+  return {
+    title,
+    description:
+      `How many ${gameName} cards can lead a Commander deck in each of the 32 colour ` +
+      `identities and how that has grown by year — with the most popular commanders, the ` +
+      `combo database by colour and bracket, and the Game Changers list.`,
+    canonicalPath: commanderStatsPath(game),
     noindex: false,
   }
 }

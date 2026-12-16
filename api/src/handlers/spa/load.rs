@@ -120,6 +120,15 @@ pub(crate) async fn resolve(
                 page(meta, summary)
             }
         },
+        Page::CommanderStats => match game() {
+            None => Outcome::NotFound,
+            Some(g) => {
+                let meta = pages::commander_stats(g.id, g.name);
+                let summary = Summary::new(format!("{} commander landscape", g.name))
+                    .para(meta.description.clone().unwrap_or_default());
+                page(meta, summary)
+            }
+        },
         Page::KeywordIndex => match game() {
             None => Outcome::NotFound,
             Some(g) => keyword_index(origin, g),

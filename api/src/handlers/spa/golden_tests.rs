@@ -109,6 +109,12 @@ fn build(page: &str, args: &Value, origin: &str, name: &str) -> Option<PageMeta>
             pages::releases(s(args, "game"), s(args, "gameName"))
         }
         "releasesHub" => pages::releases_hub(),
+        "commanderStats" => {
+            if args["notFound"] == Value::Bool(true) {
+                return None;
+            }
+            pages::commander_stats(s(args, "game"), s(args, "gameName"))
+        }
         other => panic!("{name}: unknown golden page kind {other:?}"),
     })
 }
@@ -158,6 +164,7 @@ fn page_meta_matches_the_shared_golden_fixture() {
         "rulesHub",
         "releases",
         "releasesHub",
+        "commanderStats",
     ] {
         assert!(compared.contains(kind), "no golden case renders {kind}");
     }

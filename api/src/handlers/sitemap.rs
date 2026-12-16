@@ -304,6 +304,14 @@ fn pages_body(base: &str) -> String {
     for game in catalog::GAMES {
         push_url(&mut body, &format!("{base}/trends/{}", game.id), None);
     }
+    // Each game's commander landscape: a public, canonical page with no view state.
+    for game in catalog::GAMES {
+        push_url(
+            &mut body,
+            &format!("{base}/stats/{}/commander", game.id),
+            None,
+        );
+    }
     push_url(&mut body, &format!("{base}/terms"), None);
     push_url(&mut body, &format!("{base}/privacy"), None);
     body
@@ -956,6 +964,21 @@ mod tests {
             assert!(
                 body.contains(&format!("<loc>https://x.test/releases/{}</loc>", game.id)),
                 "missing release calendar for {}",
+                game.id
+            );
+        }
+    }
+
+    #[test]
+    fn pages_body_covers_the_commander_landscape() {
+        let body = pages_body("https://x.test");
+        for game in catalog::GAMES {
+            assert!(
+                body.contains(&format!(
+                    "<loc>https://x.test/stats/{}/commander</loc>",
+                    game.id
+                )),
+                "missing the commander landscape for {}",
                 game.id
             );
         }
