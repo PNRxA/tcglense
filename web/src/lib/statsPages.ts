@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { ChartPie, History, Tags, TextSearch, Trophy } from '@lucide/vue'
+import { ChartPie, History, Palette, Tags, TextSearch, Trophy } from '@lucide/vue'
 
 // The catalog-statistics section's registry: where its pages live and the one list of them.
 // A registry rather than hand-written tiles, for the same reason `lib/tools.ts` is one — each
@@ -77,6 +77,15 @@ export const STATS_PAGES: readonly StatsPage[] = [
       'carry it and a link to them.',
     icon: TextSearch,
     to: (game) => statsPagePath(game, 'tags/function'),
+  },
+  {
+    key: 'artists',
+    title: 'Artists & art',
+    description:
+      'Who illustrated the catalog — the most prolific artists by printings and artworks, ' +
+      'their active years and signature subjects — and what the art depicts.',
+    icon: Palette,
+    to: (game) => statsPagePath(game, 'artists'),
   },
 ]
 

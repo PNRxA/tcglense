@@ -539,11 +539,9 @@ const router = createRouter({
       component: () => import('@/views/StatsTagsView.vue'),
       props: (route) => ({ game: route.params.game, kind: 'art' }),
     },
-    // Catalog statistics: who illustrated the game's cards and what the art depicts. Public
-    // catalog data, served shell-only (`spa/routes.rs`).
     {
       path: '/stats/:game/artists',
-      name: 'game-artist-stats',
+      name: 'stats-artists',
       component: () => import('@/views/ArtistStatsView.vue'),
       props: true,
     },

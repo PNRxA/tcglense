@@ -37,8 +37,7 @@ function stats(withTags: boolean): ArtistStats {
 
 async function mountView(withTags: boolean) {
   h.withTags = withTags
-  // A catch-all route only: the tag-browse page isn't routed on this branch, and the link
-  // must render by path regardless.
+  // A catch-all route only: the links render by path, so no sibling view needs routing here.
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
@@ -62,7 +61,14 @@ async function mountView(withTags: boolean) {
 }
 
 describe('ArtistStatsView', () => {
-  it('links every art tag by path when the tag data is loaded', async () => {
+  it('opens with the stats pages’ shared heading and a trail back to the hub', async () => {
+    const wrapper = await mountView(true)
+    expect(wrapper.find('h1').text()).toBe('Artists & art')
+    expect(wrapper.find('a[href="/stats"]').exists()).toBe(true)
+    expect(wrapper.find('a[href="/stats/mtg"]').exists()).toBe(true)
+  })
+
+  it('links the art-tag browser when the tag data is loaded', async () => {
     const wrapper = await mountView(true)
     const link = wrapper.findAll('a').find((a) => a.text() === 'View all art tags')
     expect(link?.attributes('href')).toBe('/stats/mtg/tags/art')

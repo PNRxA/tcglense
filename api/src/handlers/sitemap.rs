@@ -322,13 +322,14 @@ fn pages_body(base: &str) -> String {
 /// `web/src/lib/statsPages.ts` plus the tag browser's second vocabulary (each also a `ROUTES`
 /// row in `spa/routes.rs`). The tag browser's search, sort and later pages ride the query
 /// string and share the bare path's canonical, so only the bare paths are listed.
-const STATS_PAGES: [&str; 6] = [
+const STATS_PAGES: [&str; 7] = [
     "timeline",
     "records",
     "color-pie",
     "function-tags",
     "tags/function",
     "tags/art",
+    "artists",
 ];
 
 /// Every card set's detail page, across all games, plus every sealed-catalog set that
@@ -1012,6 +1013,7 @@ mod tests {
                 "function-tags",
                 "tags/function",
                 "tags/art",
+                "artists",
             ] {
                 assert!(
                     body.contains(&format!(

@@ -1,50 +1,39 @@
 <script setup lang="ts">
-import { toRef } from 'vue'
+import { computed, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Tags } from '@lucide/vue'
 import { buttonVariants } from '@/components/ui/button'
-import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ArtistLeaderboard from '@/components/stats/ArtistLeaderboard.vue'
 import ArtistStatsSkeleton from '@/components/stats/ArtistStatsSkeleton.vue'
 import ArtistStatsSummary from '@/components/stats/ArtistStatsSummary.vue'
 import ArtTagList from '@/components/stats/ArtTagList.vue'
+import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
+import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { useArtistStats } from '@/composables/useArtistStats'
-import { useGameName } from '@/composables/useCatalog'
-import { artTagsBrowsePath, artistStatsPath } from '@/lib/artistStats'
-import { usePageMeta } from '@/lib/seo'
+import { useStatsSubpage } from '@/composables/useStatsSubpage'
+import { isNotFound } from '@/lib/pageMeta'
+import { tagBrowsePagePath } from '@/lib/tagBrowse'
 
 // The artists & art-tags page: who illustrated the game's cards (a leaderboard by printings
 // or by distinct artworks, with active years, each artist's most-printed artwork and their
 // signature art tags) and what the art depicts (the most common subjects and the broad
 // categories, from Scryfall Tagger art tags). Public and the same for every visitor; the
 // ordering lives in the URL (`useArtistStats`). Without the art-tag data the tag sections say
-// so rather than showing zeros.
+// so rather than showing zeros. Heading, breadcrumbs and head tags are the stats pages' shared
+// ones, worded by its `artists` entry in `lib/statsPages.ts`.
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
-const gameName = useGameName(game)
 const { sort, query, data, rows, hiddenRows, expanded } = useArtistStats(game)
-
-usePageMeta({
-  title: () => `${gameName.value} artists & art`,
-  description: () =>
-    `Who illustrated ${gameName.value} cards — the most prolific artists by printings and ` +
-    `distinct artworks, their active years and most-printed art — and what the art depicts.`,
-  canonicalPath: () => artistStatsPath(game.value),
-})
+const notFound = computed(() => isNotFound(query.error.value))
+const { page, gameName, unknownGame } = useStatsSubpage(game, 'artists', notFound)
 </script>
 
 <template>
   <div class="mx-auto max-w-6xl px-4 py-10">
-    <PageBreadcrumbs :items="[{ label: 'Stats' }, { label: gameName }, { label: 'Artists' }]" />
+    <StatsSubpageHeader :game="game" :game-name="gameName" :page="page" />
 
-    <header class="mb-6">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} artists &amp; art</h1>
-      <p class="text-muted-foreground mt-2 text-sm">
-        Who illustrated the catalog's printings, and what the art depicts.
-      </p>
-    </header>
-
-    <ArtistStatsSkeleton v-if="query.isPending.value" />
+    <StatsUnknownGame v-if="unknownGame" :game="game" />
+    <ArtistStatsSkeleton v-else-if="query.isPending.value" />
     <p v-else-if="query.isError.value || !data" class="text-destructive py-12">
       Couldn't load the artist statistics. Please retry.
     </p>
@@ -71,9 +60,8 @@ usePageMeta({
             <h2 id="art-tags-heading" class="text-lg font-semibold">What the art depicts</h2>
             <p class="text-muted-foreground mt-0.5 text-xs">From Scryfall Tagger's art tags.</p>
           </div>
-          <!-- By path, not route name: the tag-browse page ships with the stats hub. -->
           <RouterLink
-            :to="artTagsBrowsePath(game)"
+            :to="tagBrowsePagePath(game, 'art')"
             :class="buttonVariants({ variant: 'outline', size: 'sm' })"
             class="shrink-0"
           >

@@ -1,24 +1,16 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router'
 import type { ArtistSort } from '@/lib/api'
 import { addTag, setArtist } from '@/lib/searchBuilder'
+import { statsPagePath } from '@/lib/statsPages'
 
 // The artist-stats page's pure half: where the page lives, its one URL parameter (the
 // leaderboard ordering), the card-search links its rows open, and the wording of its figures.
 // Nothing here is reactive (`composables/useArtistStats.ts` marries it to the route and the
 // query) and nothing re-derives a figure the API already computed.
 
-/** Where a game's artist statistics live. */
+/** Where a game's artist statistics live (its `artists` entry in `lib/statsPages.ts`). */
 export function artistStatsPath(game: string): string {
-  return `/stats/${encodeURIComponent(game)}/artists`
-}
-
-/**
- * Where a game's full art-tag browse lives. That page is the stats hub's shared tag-browse
- * page and ships with the hub's PR — until it lands this path is the app's not-found page —
- * so it is linked by path, never by route name (an unknown name throws at render).
- */
-export function artTagsBrowsePath(game: string): string {
-  return `/stats/${encodeURIComponent(game)}/tags/art`
+  return statsPagePath(game, 'artists')
 }
 
 export const ARTIST_SORT_OPTIONS: readonly { value: ArtistSort; label: string }[] = [
