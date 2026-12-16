@@ -485,6 +485,15 @@ const router = createRouter({
       component: () => import('@/views/TrendsView.vue'),
       props: true,
     },
+    // The commander landscape: each game's commanders per colour identity and by year, combos,
+    // Game Changers and popular commanders. Public catalog data, indexable, no view state in
+    // the URL.
+    {
+      path: '/stats/:game/commander',
+      name: 'commander-stats',
+      component: () => import('@/views/CommanderStatsView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and

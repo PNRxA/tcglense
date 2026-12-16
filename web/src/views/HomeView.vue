@@ -11,6 +11,7 @@ import {
   ChartPie,
   ChevronRight,
   CircleCheck,
+  Crown,
   Code,
   Dices,
   ExternalLink,
@@ -159,6 +160,14 @@ const otherFeatures: FeatureLink[] = [
       "What's moving across every card and sealed product — biggest gainers and losers, " +
       'market breadth, and trends by rarity, price tier and set.',
     to: '/trends',
+  },
+  {
+    icon: Crown,
+    title: 'Commander landscape',
+    description:
+      'Every card that can lead a Commander deck, by colour identity and year — plus the most ' +
+      'popular commanders, the combo database and the Game Changers list.',
+    to: '/stats/mtg/commander',
   },
   {
     icon: CalendarDays,
