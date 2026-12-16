@@ -3524,6 +3524,53 @@ interesting decisions are the ones *not* taken:
   read of a few thousand narrow rows at most; the CDN group already absorbs repeat traffic, so
   a per-process cache would add invalidation (prices move each tick) for no measured gain.
 
+## Catalog statistics (almanac)
+
+- **Joke sets are printings, not designs.** Un-sets and the like (`funny`) really were printed,
+  so they count in a year's printings — but Gleemax (mana value 1,000,000) would own every
+  average and record, and Un-card names/stats are deliberately absurd. Excluding them only from
+  the per-card figures keeps both honest; the payload names the set type so a page can say so.
+- **Planes, schemes and vanguards are excluded with tokens.** They are real printed cards, but
+  never in a deck, and every one is a colourless mana value 0 that would drag the averages and
+  the colourless share of the years Planechase/Archenemy shipped.
+- **Lands sit out the mana value and colour figures.** Nearly every land is colourless and
+  mana value 0; counting them would make "colourless" the biggest colour and the mana curve a
+  land-count artefact. They stay in `new_cards` and are reported as `lands`.
+- **`as_of` is the sync's finish time, not today.** Upcoming sets are in the catalog with
+  future release dates; judging them against the wall clock would make the body a function of
+  the request time (bad for CDN/`ETag`, and a memo could straddle midnight). The card sync's
+  stored finish time moves exactly when the data does. The cost: a catalog that stops syncing
+  keeps judging against its last sync (a set released since stays "future") — the honest
+  reading of stale data.
+- **Keyed on the price epoch.** The catalog has no epoch of its own; the price epoch is bumped
+  at the end of every sync tick, which is also what rewrites cards, rulings and tags, so it
+  turns the memo over at the right moments (and a little more often, after a backfill — one
+  pass over ~110k narrow rows, cheap). The dummy seed bumps it too when it finishes: it runs
+  after `/api/ready`, and a read landing mid-seed once memoised a tag-less, undated answer. The
+  `BODY_TTL` backstop covers instances that never see
+  a bump, as for the trends. The memo is a copy of the trends' small pattern rather than a
+  shared extraction: its key and reference sharing are trends-specific.
+- **Colour by the card's own colours, a DFC by its front-face cost.** Colour identity would
+  file every card with an off-colour activation in another bucket; Scryfall stores a
+  double-faced card's colours per face only, so the front face's cost stands in.
+- **Rulings and tags are joined in Rust, not SQL.** A grouped count and per-slug index walks
+  folded against the pass's own card map avoid a `cards ⋈ card_oracle_tags` join (and its
+  dialect-specific plan) and guarantee the colour pie counts exactly the timeline's cards.
+- **Function tags count lands; the colour pie doesn't.** The pie asks what each *colour* does,
+  and almost every land is colourless, so lands would swamp that bucket; the function-tag stats
+  ask how common a *function* is, and fetches, dual lands and utility lands really are ramp,
+  fixing and card draw. Rarity is the first printing's (a later reprint's is often a special
+  treatment's), card type the front face's.
+- **Tag browse is a mode of the existing listing, not a new route.** Any of `sort`/`dir`/
+  `page`/`page_size` switches `/{art,oracle}-tags` to a `Page`; without them the legacy
+  `{ data }` body (web autocomplete, CLI) is untouched, and the MCP tools call the `q` core
+  directly, so their output can't move. The count order sorts a game's few thousand tag rows
+  without an index of its own (the name order and the filter ride `(game, slug)`) — bounded,
+  so no migration.
+- **Dropped:** "most artists" (artist ids are per printing, and the honest per-card figure needs
+  another fold for little reader value) and a per-year "most colours" (boring: five-colour cards
+  are rare and constant).
+
 ## Images & assets
 
 - **Image caching:** the proxy mechanics (lazy first-view download to
