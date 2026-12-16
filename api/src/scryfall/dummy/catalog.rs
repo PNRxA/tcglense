@@ -867,9 +867,9 @@ fn stamp_set_stats_facts(cards: &mut [ScryfallCard]) {
                 .as_deref()
                 .is_some_and(|line| line.starts_with("Creature"));
         let n: usize = card.collector_number.parse().unwrap_or_default();
-        if creature && n % 4 != 0 {
+        if creature && !n.is_multiple_of(4) {
             let mut keywords = vec![SEED_KEYWORDS[n % SEED_KEYWORDS.len()].to_string()];
-            if n % 5 == 0 {
+            if n.is_multiple_of(5) {
                 keywords.push(SEED_KEYWORDS[(n + 2) % SEED_KEYWORDS.len()].to_string());
             }
             card.keywords = Some(keywords);
