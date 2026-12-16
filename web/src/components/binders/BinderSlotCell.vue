@@ -13,13 +13,21 @@ import {
 import CardImage from '@/components/cards/CardImage.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderSlot } from '@/lib/api'
+import {
+  ownershipChipText,
+  ownershipSplitText,
+  ownershipTooltip,
+  type SlotOwnership,
+} from '@/lib/binderOwnership'
 
 // One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
 // dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil sheen, its price, and for the owner a menu — view,
 // move (pick it up, then click where it goes; or drag it there), remove. While a card is
 // picked up, every other pocket is a drop target and a click lands it there (swapping with a
 // card already in it). `missing_from_collection` (owner's linked binder only) gets the warning
-// badge. Public binders pass `readonly`: a filled pocket is just a link to the card.
+// badge. Public binders pass `readonly`: a filled pocket is just a link to the card — and, for
+// a signed-in visitor, `owned` (the visitor's own collection, `useBinderOwnership`) adds the
+// `success` "You own N" chip when they hold the printing.
 const props = defineProps<{
   game: string
   position: number
@@ -28,6 +36,8 @@ const props = defineProps<{
   /** The position of the card currently picked up to move, if any. */
   moving?: number | null
   busy?: boolean
+  /** The viewer's copies of this slot's printing (someone else's public binder only). */
+  owned?: SlotOwnership
 }>()
 const emit = defineEmits<{
   add: [position: number]
@@ -48,6 +58,15 @@ const isSource = computed(() => props.moving != null && props.moving === props.p
 const isTarget = computed(() => props.moving != null && props.moving !== props.position)
 const cardPath = computed(() => (card.value ? `/cards/${props.game}/cards/${card.value.id}` : ''))
 const label = computed(() => `Slot ${props.position + 1}`)
+const ownedChip = computed(() => {
+  const own = props.owned
+  if (!own || own.owned < 1) return null
+  return {
+    text: ownershipChipText(own),
+    split: ownershipSplitText(own),
+    title: ownershipTooltip(own),
+  }
+})
 
 function onDragStart(event: DragEvent) {
   if (props.readonly || !props.pocket) return
@@ -180,6 +199,13 @@ function onDrop(event: DragEvent) {
             class="bg-warning text-warning-foreground rounded px-1 text-[0.6rem] font-semibold shadow-sm"
             title="Your collection doesn't hold this copy — your linked binders have more copies than you own."
             >Not in collection</span
+          >
+          <span
+            v-if="ownedChip"
+            class="bg-success text-success-foreground pointer-events-auto cursor-help rounded px-1 text-[0.6rem] font-semibold shadow-sm"
+            :title="ownedChip.title"
+            data-testid="binder-slot-owned"
+            >{{ ownedChip.text }}<span class="sr-only">: {{ ownedChip.split }}</span></span
           >
         </div>
       </div>
