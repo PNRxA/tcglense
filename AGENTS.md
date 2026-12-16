@@ -257,6 +257,9 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 **[Catalog statistics (almanac)](./docs/invariants.md#catalog-statistics-almanac)**
 - `/api/games/{game}/stats/*` count only what `almanac/eligibility.rs` `classify` admits (one seam; joke sets are printings, never designs); a printing counts in its release year, a card (`oracle_id`) once in its first printing's year; `as_of` is the card sync's stored finish time, never the clock; one keyset-paged pass per price epoch into a per-game memo, same for every visitor; no data is `available: false` / `unavailable` / `null`, never zeros; function-tag stats read every mapping through the `OracleTags` `TagKind` seam (lands in, unlike the colour pie).
 
+**[Reprint statistics](./docs/invariants.md#reprint-statistics)**
+- `/api/games/{game}/stats/reprints`: a printing is a `catalog_cards` row (no folded ★) that isn't digital/oversized/token/emblem/art-series or in a token/memorabilia/minigame set, a card an `oracle_id` (none = its own sole printing), basic lands ranked apart; priced at the cheaper of regular/foil, unpriced counted apart (never $0); one keyset pass folded in Rust per price epoch (+ `BODY_TTL`), single-flight memo, same answer for every visitor.
+
 **[Comprehensive Rules](./docs/invariants.md#comprehensive-rules)**
 - The vendored CR is Wizards' file byte-for-byte (BOM + CRLF, `.gitattributes`), never hand-edited — replaced only by `scripts/update-comprehensive-rules.sh` + the `VENDORED_EFFECTIVE_DATE` bump + `cargo test`; read only through `catalog::rules` (`lookup`/`search`/`contents` — REST, MCP and the keyword `rule` link, no second parser or matcher); every surface carries `effective_date` + `source`; lookups bounded (32 KiB subtree rule, 64 KiB cap test); same answer for every visitor.
 

@@ -83,7 +83,12 @@ async fn the_almanac_is_public_shared_cacheable_and_well_formed_over_the_seed() 
     );
     assert_eq!(rulings["entries"][0]["value"], 3.0);
     let printings = record(records, "most_printings");
-    assert_eq!(printings["entries"][0]["value"], 2.0);
+    // The reprint watch's idol: three printings across its two sets.
+    assert_eq!(
+        printings["entries"][0]["card"]["name"],
+        "Dummy Timeworn Idol"
+    );
+    assert_eq!(printings["entries"][0]["value"], 3.0);
     for record in records["records"].as_array().unwrap() {
         let entries = record["entries"].as_array().unwrap();
         assert!(!entries.is_empty() && entries.len() <= 5, "{record}");
