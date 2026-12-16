@@ -109,6 +109,7 @@ mod rules;
 mod rulings;
 mod scan;
 mod search;
+mod set_stats;
 mod sharing;
 mod signup_toggle;
 mod sitemap;
