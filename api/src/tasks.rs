@@ -220,6 +220,11 @@ fn spawn_derived_price_passes(db: DatabaseConnection, analytics: Arc<AnalyticsCa
         }
         refresh_foil_variant_folds(&db).await;
         refresh_precon_values(&db).await;
+        // The display fold rewrites `cards.folded_onto_id` — a catalog input of the
+        // memoised catalog reads (the grids' membership the trends and the almanac count
+        // over) — after the bump above, so turn them over once more now the boot passes
+        // are done. One extra recompute per boot, on the no-sync path only.
+        bump_all_price_epochs(&analytics).await;
     });
 }
 
@@ -300,6 +305,17 @@ pub(crate) async fn refresh_foil_variant_folds(db: &DatabaseConnection) {
             ),
         }
     }
+}
+
+/// The dummy-mode boot: seed the offline catalog and the dev account, then advance every
+/// game's price epoch — the seed rewrote every catalog input (cards, sets, prices and their
+/// history, rulings, tags, the ingest stamps), exactly as a sync tick does, and it runs
+/// *after* `/api/ready` is already answering, so a catalog memo filled mid-seed (the market
+/// trends, the almanac) must turn over once it is whole, like after a tick.
+pub(crate) async fn seed_dummy_catalog(state: &AppState) {
+    catalog::seed_all(&state.db).await;
+    seed_dev_user(&state.db).await;
+    bump_all_price_epochs(&state.analytics_cache).await;
 }
 
 /// Advance every game's analytics price epoch — called after any background pass
@@ -793,8 +809,7 @@ pub async fn start(state: &AppState, http: &Client) {
             "SEED_DUMMY_DATA enabled: seeding a dummy offline catalog and skipping all \
              network card-data sync. Never enable this in production."
         );
-        catalog::seed_all(&state.db).await;
-        seed_dev_user(&state.db).await;
+        seed_dummy_catalog(state).await;
     } else if state.config.sync_on_startup {
         // The historic price backfill runs only outside dummy mode (real cards must
         // exist to join against) and when enabled.

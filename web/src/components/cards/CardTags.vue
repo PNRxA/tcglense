@@ -4,8 +4,8 @@ import { RouterLink } from 'vue-router'
 import { ChevronDown, ChevronUp } from '@lucide/vue'
 import { useCardTags } from '@/composables/useTags'
 import type { TagKind } from '@/lib/api'
-import { addTag } from '@/lib/searchBuilder'
 import { TAG_KIND_COPY } from '@/lib/tagKinds'
+import { tagSearchLocation } from '@/lib/universalSearch'
 
 // A card page tag panel for one Tagger vocabulary: "Artwork tags" (`kind: 'art'`, what
 // the card's painting depicts — issue #140) or "Function tags" (`kind: 'oracle'`, what
@@ -42,13 +42,9 @@ watch(id, () => {
 const visible = computed(() => (showAll.value ? tags.value : tags.value.slice(0, VISIBLE_TAGS)))
 const hiddenCount = computed(() => Math.max(0, tags.value.length - VISIBLE_TAGS))
 
-/** The card-browse search for one tag — the same `art:` / `otag:` token the
- * advanced-search panel writes, built through the shared query builder so the key and
- * quoting stay in one place. */
-const searchFor = (slug: string) => ({
-  path: `/cards/${game.value}/cards`,
-  query: { q: addTag('', props.kind, slug) },
-})
+/** The card-browse search for one tag — the same `art:` / `otag:` token the advanced-search
+ * panel writes (`tagSearchLocation`, through the shared query builder). */
+const searchFor = (slug: string) => tagSearchLocation(game.value, props.kind, slug)
 </script>
 
 <template>
