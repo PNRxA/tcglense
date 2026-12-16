@@ -485,6 +485,14 @@ const router = createRouter({
       component: () => import('@/views/TrendsView.vue'),
       props: true,
     },
+    // Catalog statistics: who illustrated the game's cards and what the art depicts. Public
+    // catalog data, served shell-only (`spa/routes.rs`).
+    {
+      path: '/stats/:game/artists',
+      name: 'game-artist-stats',
+      component: () => import('@/views/ArtistStatsView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and

@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import type { ArtistRow } from '@/lib/api'
+import ArtistLeaderboardRow from '../ArtistLeaderboardRow.vue'
+
+function makeRow(overrides: Partial<ArtistRow> = {}): ArtistRow {
+  return {
+    name: 'Rebecca Guay',
+    printings: 120,
+    illustrations: 80,
+    first_year: 1995,
+    last_year: 2024,
+    top_artwork: {
+      illustration_id: 'ill-1',
+      name: 'Rancor',
+      printings: 6,
+      card_id: 'card-1',
+      set_code: 'ulg',
+      collector_number: '110',
+      has_image: false,
+    },
+    tagged_artworks: 40,
+    signature_tags: [
+      {
+        slug: 'fairy',
+        label: 'Fairy',
+        artworks: 9,
+        share: 0.225,
+        catalog_share: 0.02,
+        lift: 11.25,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function mountRow(artist: ArtistRow, tagsLoaded = true) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+  })
+  return mount(ArtistLeaderboardRow, {
+    props: { game: 'mtg', rank: 1, artist, minArtworks: 10, tagsLoaded },
+    global: { plugins: [router] },
+  })
+}
+
+function hrefOf(wrapper: ReturnType<typeof mountRow>, text: string): string {
+  const link = wrapper.findAll('a').find((a) => a.text().startsWith(text))
+  expect(link, `a link starting "${text}"`).toBeTruthy()
+  return link!.attributes('href') ?? ''
+}
+
+const q = (href: string) => new URLSearchParams(href.slice(href.indexOf('?'))).get('q')
+
+describe('ArtistLeaderboardRow', () => {
+  it('links the artist, their most-printed artwork and their signature tags', () => {
+    const wrapper = mountRow(makeRow())
+    expect(q(hrefOf(wrapper, 'Rebecca Guay'))).toBe('a:"Rebecca Guay"')
+    expect(hrefOf(wrapper, 'Rancor')).toBe('/cards/mtg/cards/card-1')
+    expect(q(hrefOf(wrapper, 'Fairy'))).toBe('art:fairy')
+    expect(wrapper.text()).toContain('1995–2024')
+    expect(wrapper.text()).toContain('11×')
+  })
+
+  it('says when there is too little tagged work, or nothing stands out', () => {
+    const few = mountRow(makeRow({ tagged_artworks: 3, signature_tags: null }))
+    expect(few.text()).toContain('Too few tagged artworks (3 of the 10 needed)')
+    const none = mountRow(makeRow({ signature_tags: [] }))
+    expect(none.text()).toContain('No art tag stands out.')
+  })
+
+  it('shows no tag line at all when the art tags are not loaded', () => {
+    const wrapper = mountRow(makeRow({ tagged_artworks: null, signature_tags: null }), false)
+    expect(wrapper.text()).not.toContain('tagged')
+    expect(wrapper.text()).not.toContain('stands out')
+  })
+})

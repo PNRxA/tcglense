@@ -3902,6 +3902,37 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 
 Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
 
+## Artist and art-tag statistics
+
+- **Off the grids' fold, keyed by split name.** `GET /api/games/{game}/stats/artists`
+  (`handlers::catalog::artist_stats`) counts the listed printings of `catalog_cards` only (a
+  folded foil-★ variant is never a printing, year or artwork of its own). A credit is split on
+  ` & ` / ` // ` (`aggregate::split_credit`) and each co-artist is credited with the **whole**
+  printing; artists are keyed by the case-folded name, never paired with `cards.artist_ids`
+  (opaque, unordered, not reliably pairable). An artwork is an `illustration_id` — a reprint
+  of the same painting is one artwork; a printing without one counts as a printing only.
+  The leaderboard's artist link is the card search's `a:` substring filter on that split
+  name, so it finds the co-credited printings the count includes.
+- **Bounded reads, folded in Rust, once per catalog epoch.** One `catalog_cards` keyset walk
+  by id and one `card_art_tags` keyset walk on the unique `(game, tag_slug, illustration_id)`
+  index (rows mapped straight to artwork indexes), no `GROUP BY`/per-row subplan; the folds
+  (`aggregate.rs`, `tags.rs`) are pure and unit-tested. Memoised per game (`cache.rs`,
+  `AppState::artist_stats`), single-flight, keyed on the game's `default_cards` + `art_tags`
+  `ingest_state` rows (status, version, finish time — read per request, a two-row point read)
+  with a 6 h TTL backstop for what moves the listed catalog without an ingest row (the
+  per-tick ★ fold); every `sort`'s body comes from the one pass. `sort` is a closed set
+  (`printings`/`illustrations`, else `422`) because it is the memo and CDN key. Public catalog
+  cache group, the same for every visitor; not an MCP tool.
+- **Tags absent is `null`, never zero.** No `art_tags` metadata for the game (the Tagger
+  ingest hasn't run) → `art_tags`, every `tagged_artworks` and `signature_tags` are `null`,
+  and the SPA says the data isn't loaded. Every share is over **tagged** artworks (Tagger
+  coverage is incomplete). The mapping is hierarchy-expanded, so `common` sets aside as
+  `broad` any tag another of the 300 most-used tags nests wholly inside (equal sets: the
+  bigger ingest `taggings_count` is the ancestor). Signature tags are lift over the catalog
+  with floors (`MIN_ARTIST_ARTWORKS` 10 tagged artworks, `MIN_SUPPORT` 3, `MIN_LIFT` 1.5),
+  ranked `c·ln(lift)`, a tag covering exactly the artworks of a stronger kept one skipped;
+  below the artist floor it is `null`, nothing clearing is `[]`.
+
 ## Comprehensive Rules
 
 - **The vendored file is Wizards' text, byte-for-byte.**

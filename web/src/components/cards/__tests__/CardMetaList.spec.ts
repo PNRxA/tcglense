@@ -201,6 +201,13 @@ describe('CardMetaList print details (issue #673)', () => {
     expect(q).toBe('a:"Rebecca Guay"')
   })
 
+  it('links the artist credit on to the game\u2019s artist statistics', () => {
+    const wrapper = mountMeta(makeDetail({ artist: 'Rebecca Guay' }))
+    const link = wrapper.findAll('a').find((a) => a.text() === 'Artist stats')
+    expect(link, 'the stats link should render beside the credit').toBeTruthy()
+    expect(link!.attributes('href')).toBe('/stats/mtg/artists')
+  })
+
   it('shows a Battle\u2019s defense even though it is a two-faced card', () => {
     const battle = makeDetail({
       name: 'Invasion of Alara',
