@@ -11,11 +11,10 @@ import { clampPage, pageCount, pageFromQuery, pagePositions, spreadStart } from 
 export interface BinderPagesInput {
   rows: Ref<number>
   cols: Ref<number>
-  /** Every filled slot's position. */
+  /** Every filled slot's position. Mount only once the binder has loaded: the `?page=` deep
+   * link is read at setup and clamped against this count (the views render the spread only
+   * after their query resolves, so it is never a placeholder). */
   positions: Ref<number[]>
-  /** Whether the binder has loaded — until then the page count is a placeholder, and a deep
-   * link's `?page=` must not be clamped away. */
-  ready: Ref<boolean>
 }
 
 /** Wide enough for two pages of cards side by side. */
@@ -72,8 +71,7 @@ export function useBinderPages(input: BinderPagesInput) {
 
   // Keep the link in step (replace — page turns aren't history entries), and follow a
   // `?page=` the router hands us (a card-page link while this binder is already open).
-  watch([start, input.ready], ([s, ready]) => {
-    if (!ready) return
+  watch(start, (s) => {
     const human = s + 1
     if (pageFromQuery(route.query.page) === s) return
     void router.replace({

@@ -366,6 +366,14 @@ pub(crate) async fn reconcile_in(
 /// deletes) and remove the planned deletions. All-or-nothing so a mid-import failure
 /// can't leave a half-synced collection.
 ///
+/// **Lock order.** Every row is written in one pass in **ascending card id** — upserts and
+/// Replace-mode deletes interleaved, one statement per row — the order every multi-row
+/// `collection_items` writer takes its row locks in (`holdings_move`'s lower id first, the
+/// binder placement's `lock_collection_rows`). The plan is built from `HashMap`s, so without
+/// the sort an import and a placement touching the same two cards could lock them in
+/// opposite orders and deadlock on Postgres (40P01). Upserts and deletes are disjoint card
+/// sets, so the order changes no result.
+///
 /// Upserts go through `INSERT ... ON CONFLICT DO UPDATE` on the unique
 /// `(user, game, card)` index, so a concurrent writer (another sync, or a single-card
 /// `PUT`) inserting the same holding can't abort the whole import on a unique violation
@@ -379,13 +387,24 @@ async fn apply_plan(
     let txn = db.begin().await?;
     let now = Utc::now();
 
-    for (card_id, quantity, foil_quantity) in plan.upserts {
-        // Owning zero of both is "not in the collection": drop the row if present.
-        // (Aggregation drops all-zero cards, so this is defensive.)
-        if quantity == 0 && foil_quantity == 0 {
+    // `None` = delete the row. Owning zero of both is "not in the collection" too
+    // (aggregation drops all-zero cards, so that arm is defensive).
+    let mut ops: Vec<(i32, Option<(i32, i32)>)> = plan
+        .upserts
+        .into_iter()
+        .map(|(card_id, quantity, foil_quantity)| {
+            let counts = (quantity != 0 || foil_quantity != 0).then_some((quantity, foil_quantity));
+            (card_id, counts)
+        })
+        .chain(plan.deletes.into_iter().map(|card_id| (card_id, None)))
+        .collect();
+    ops.sort_unstable_by_key(|(card_id, _)| *card_id);
+
+    for (card_id, counts) in ops {
+        let Some((quantity, foil_quantity)) = counts else {
             delete_holding(&txn, user_id, game, &[card_id]).await?;
             continue;
-        }
+        };
         let active = collection_item::ActiveModel {
             user_id: Set(user_id),
             game: Set(game.to_string()),
@@ -412,11 +431,6 @@ async fn apply_plan(
             )
             .exec(&txn)
             .await?;
-    }
-
-    // Mirror deletions, chunked to stay under SQLite's bind-variable limit.
-    for chunk in plan.deletes.chunks(IN_CHUNK) {
-        delete_holding(&txn, user_id, game, chunk).await?;
     }
 
     txn.commit().await

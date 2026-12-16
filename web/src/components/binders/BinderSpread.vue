@@ -21,6 +21,8 @@ const emit = defineEmits<{
   add: [position: number]
   remove: [position: number]
   pickUp: [position: number]
+  dragStart: [position: number]
+  dragEnd: []
   drop: [position: number]
 }>()
 
@@ -33,9 +35,7 @@ const pages = useBinderPages({
   rows: computed(() => props.binder.rows),
   cols: computed(() => props.binder.cols),
   positions: computed(() => props.binder.slots.map((s) => s.position)),
-  ready: computed(() => true),
 })
-defineExpose({ goTo: pages.goTo })
 
 // A page's width follows its column count (few columns would otherwise make huge cards), and
 // the frame hugs the pages on show, so a narrow binder doesn't float in a sea of cover.
@@ -82,6 +82,8 @@ const gridStyle = computed(() => ({
             @add="emit('add', $event)"
             @remove="emit('remove', $event)"
             @pick-up="emit('pickUp', $event)"
+            @drag-start="emit('dragStart', $event)"
+            @drag-end="emit('dragEnd')"
             @drop="emit('drop', $event)"
           />
         </div>

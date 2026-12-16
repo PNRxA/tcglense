@@ -4,7 +4,7 @@ import { Globe, Library, Link2, TriangleAlert } from '@lucide/vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderDetail } from '@/lib/api'
 import { binderInk, normalizeBinderColor } from '@/lib/binderColor'
-import { pageCount } from '@/lib/binderPages'
+import { filledPageCount } from '@/lib/binderPages'
 
 // A binder page's header facts: the colour swatch and kind/public chips, then the counts and
 // value — and, on the owner's linked binder, how many copies the collection no longer covers,
@@ -13,15 +13,12 @@ import { pageCount } from '@/lib/binderPages'
 const props = defineProps<{ binder: BinderDetail; readonly?: boolean }>()
 const money = useCurrency()
 const value = computed(() => money.formatUsd(props.binder.summary.value_usd))
+// The pages that hold cards (the spread may offer one more, empty).
 const pages = computed(() =>
-  // The pages that hold cards (the spread offers one more, empty).
-  Math.max(
-    1,
-    pageCount(
-      props.binder.slots.map((s) => s.position),
-      props.binder.rows,
-      props.binder.cols,
-    ) - (props.binder.slots.length ? 1 : 0),
+  filledPageCount(
+    props.binder.slots.map((s) => s.position),
+    props.binder.rows,
+    props.binder.cols,
   ),
 )
 const swatch = computed(() => {

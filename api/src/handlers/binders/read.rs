@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use axum::{Json, extract::State};
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, JoinType, QueryFilter, QueryOrder, QuerySelect,
     RelationTrait,
@@ -102,9 +103,14 @@ pub async fn get_binder(
     ))
 }
 
-/// Shape binder rows into their list headers: copy counts, value and previews folded for the
-/// whole list in two bounded queries (every slot of the listed binders, narrow columns; then
-/// the preview cards by id). Every surface returning a `Binder` goes through here.
+/// Shape binder rows into their list headers: copy counts, value and previews, aggregated in
+/// SQL so a list never reads every slot — the counts one `GROUP BY binder_id`, the value one
+/// `GROUP BY (binder, card, finish, prices)` folded through [`Valuation`] with the group's
+/// copy count (duplicates collapse; an orphaned slot joins no card and values nothing), and
+/// the preview the lowest [`BINDER_PREVIEW_CARDS`] catalog-resolved positions per non-empty
+/// binder (`ORDER BY position LIMIT n` on the `(binder_id, position)` index — orphans skipped,
+/// as the detail's `card: null` slots are never previewed). Every surface returning a
+/// `Binder` goes through here.
 pub(crate) async fn binder_headers<C: ConnectionTrait>(
     db: &C,
     binders: &[binder::Model],
@@ -113,111 +119,97 @@ pub(crate) async fn binder_headers<C: ConnectionTrait>(
         return Ok(Vec::new());
     }
     let ids: Vec<i32> = binders.iter().map(|b| b.id).collect();
-    // `(binder_id, position, foil, card_id, catalog id or NULL, usd, usd_foil)` — the catalog
-    // side LEFT-joined so an orphaned slot still counts as a copy (and values nothing).
-    type SlotRow = (
-        i32,
-        i32,
-        bool,
-        i32,
-        Option<i32>,
-        Option<String>,
-        Option<String>,
-    );
-    let rows: Vec<SlotRow> = BinderCard::find()
+
+    // Copies per binder — every slot, an orphaned one included.
+    let counts: HashMap<i32, i64> = BinderCard::find()
         .select_only()
         .column(binder_card::Column::BinderId)
-        .column(binder_card::Column::Position)
+        .column_as(Expr::cust("COUNT(*)"), "copies")
+        .filter(binder_card::Column::BinderId.is_in(ids.iter().copied()))
+        .group_by(binder_card::Column::BinderId)
+        .into_tuple::<(i32, i64)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect();
+
+    // Value: one row per `(binder, card, finish)` with its copy count and the card's prices
+    // (grouped on too, so the select is valid on Postgres). Inner join: an orphan values
+    // nothing, exactly as the detail.
+    type ValueRow = (i32, bool, i64, Option<String>, Option<String>);
+    let value_rows: Vec<ValueRow> = BinderCard::find()
+        .select_only()
+        .column(binder_card::Column::BinderId)
         .column(binder_card::Column::Foil)
-        .column(binder_card::Column::CardId)
-        .column_as(card::Column::Id, "catalog_id")
+        .column_as(Expr::cust("COUNT(*)"), "copies")
         .column(card::Column::PriceUsd)
         .column(card::Column::PriceUsdFoil)
-        .join(JoinType::LeftJoin, binder_card::Relation::Card.def())
-        .filter(binder_card::Column::BinderId.is_in(ids))
+        .join(JoinType::InnerJoin, binder_card::Relation::Card.def())
+        .filter(binder_card::Column::BinderId.is_in(ids.iter().copied()))
+        .group_by(binder_card::Column::BinderId)
+        .group_by(binder_card::Column::CardId)
+        .group_by(binder_card::Column::Foil)
+        .group_by(card::Column::PriceUsd)
+        .group_by(card::Column::PriceUsdFoil)
         .into_tuple()
         .all(db)
         .await?;
-
-    struct Fold {
-        count: i64,
-        value: Valuation,
-        // The lowest positions seen, with their card ids, kept sorted and capped.
-        preview: Vec<(i32, bool, i32)>,
-    }
-    let mut folds: HashMap<i32, Fold> = HashMap::new();
-    for (binder_id, position, foil, card_id, catalog_id, usd, usd_foil) in rows {
-        let fold = folds.entry(binder_id).or_insert_with(|| Fold {
-            count: 0,
-            value: Valuation::default(),
-            preview: Vec::new(),
-        });
-        fold.count += 1;
-        if catalog_id.is_some() {
-            let (regular, foiled) = if foil { (0, 1) } else { (1, 0) };
-            fold.value
-                .add(usd.as_deref(), regular, usd_foil.as_deref(), foiled);
-            fold.preview.push((position, foil, card_id));
-            fold.preview.sort_unstable_by_key(|(p, ..)| *p);
-            fold.preview.truncate(BINDER_PREVIEW_CARDS);
-        }
+    let mut values: HashMap<i32, Valuation> = HashMap::new();
+    for (binder_id, foil, copies, usd, usd_foil) in value_rows {
+        // ≤ MAX_BINDER_SLOTS copies per binder, so the narrowing never saturates.
+        let copies = i32::try_from(copies).unwrap_or(i32::MAX);
+        let (regular, foiled) = if foil { (0, copies) } else { (copies, 0) };
+        values.entry(binder_id).or_default().add(
+            usd.as_deref(),
+            regular,
+            usd_foil.as_deref(),
+            foiled,
+        );
     }
 
-    let preview_ids: Vec<i32> = folds
-        .values()
-        .flat_map(|f| f.preview.iter().map(|(_, _, id)| *id))
-        .collect::<HashSet<i32>>()
-        .into_iter()
-        .collect();
-    let cards: HashMap<i32, card::Model> = if preview_ids.is_empty() {
-        HashMap::new()
-    } else {
-        Card::find()
-            .filter(card::Column::Id.is_in(preview_ids))
+    // Preview: the lowest catalog-resolved positions, one small indexed query per non-empty
+    // binder (≤ MAX_BINDERS_PER_GAME per game).
+    let mut previews: HashMap<i32, Vec<BinderPreviewCard>> = HashMap::new();
+    for &binder_id in ids.iter().filter(|id| counts.contains_key(id)) {
+        let rows: Vec<(binder_card::Model, Option<card::Model>)> = BinderCard::find()
+            .find_also_related(Card)
+            .filter(binder_card::Column::BinderId.eq(binder_id))
+            .filter(card::Column::Id.is_not_null())
+            .order_by_asc(binder_card::Column::Position)
+            .limit(BINDER_PREVIEW_CARDS as u64)
             .all(db)
-            .await?
-            .into_iter()
-            .map(|c| (c.id, c))
-            .collect()
-    };
+            .await?;
+        previews.insert(
+            binder_id,
+            rows.into_iter()
+                .filter_map(|(slot, card)| {
+                    card.map(|c| BinderPreviewCard {
+                        position: slot.position,
+                        foil: slot.foil,
+                        card: CardResponse::from(c),
+                    })
+                })
+                .collect(),
+        );
+    }
 
     Ok(binders
         .iter()
-        .map(|b| {
-            let fold = folds.remove(&b.id);
-            let (card_count, value_usd, preview) = match fold {
-                Some(fold) => (
-                    fold.count,
-                    fold.value.total_usd(),
-                    fold.preview
-                        .into_iter()
-                        .filter_map(|(position, foil, card_id)| {
-                            cards.get(&card_id).map(|c| BinderPreviewCard {
-                                position,
-                                foil,
-                                card: CardResponse::from(c.clone()),
-                            })
-                        })
-                        .collect(),
-                ),
-                None => (0, None, Vec::new()),
-            };
-            BinderResponse {
-                id: b.id,
-                game: b.game.clone(),
-                name: b.name.clone(),
-                description: b.description.clone(),
-                color: b.color.clone(),
-                rows: b.rows,
-                cols: b.cols,
-                linked: b.linked,
-                is_public: b.is_public,
-                card_count,
-                value_usd,
-                preview,
-                created_at: b.created_at,
-                updated_at: b.updated_at,
-            }
+        .map(|b| BinderResponse {
+            id: b.id,
+            game: b.game.clone(),
+            name: b.name.clone(),
+            description: b.description.clone(),
+            color: b.color.clone(),
+            rows: b.rows,
+            cols: b.cols,
+            linked: b.linked,
+            is_public: b.is_public,
+            card_count: counts.get(&b.id).copied().unwrap_or(0),
+            value_usd: values.get(&b.id).and_then(Valuation::total_usd),
+            preview: previews.remove(&b.id).unwrap_or_default(),
+            created_at: b.created_at,
+            updated_at: b.updated_at,
         })
         .collect())
 }

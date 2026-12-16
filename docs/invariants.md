@@ -1610,6 +1610,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`bump_surface_holdings` for the surface — the wish list's too). `apply_delta` is now the
   thin begin/commit wrapper over `apply_delta_in`; a new composed holdings write reuses
   `apply_delta_in` inside its own transaction rather than opening one per delta.
+- **Every multi-row `collection_items` writer locks in ascending card id.** A transaction that
+  writes more than one holding row takes its row locks lowest `card_id` first, so any two of
+  them queue instead of deadlocking on Postgres (40P01; SQLite's single writer serialises them
+  anyway): the printing move (lower id first, above), the binder placement
+  (`binders::allocation::lock_collection_rows`, then its `apply_delta_in` adds sorted the
+  same way) and the import's `collection_import::reconcile::apply_plan` (its plan is built
+  from `HashMap`s, so it sorts — upserts and Replace-mode deletes interleaved in one ascending
+  pass, one statement per row, never a multi-row `IN (…)` delete whose lock order the planner
+  picks). A new multi-row holdings writer sorts the same way.
 - **The sealed-product `adjust` is the product twin of the card one, on the same engine.**
   `handlers::shared::adjust_product_holding` (`shared/product_holdings_adjust.rs`) moves one
   product's counts by a signed delta on either surface — one core dispatched by
@@ -2218,14 +2227,21 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   side effect (`bump_surface_holdings(Collection, …)`) after commit — never a hand-rolled
   collection write. Before reading owned/allocated, a linked placement write-locks the caller's
   collection rows for the placed cards (`lock_collection_rows`, a no-op `UPDATE`, ascending
-  card id) so two placements of one card into different linked binders queue. A **standalone**
+  card id — the order every multi-row `collection_items` writer locks in) so two placements of one card into different linked binders queue. A **standalone**
   binder takes any card of the game and never reads or writes the collection
   (`add_to_collection` there is a 422); its copies never count toward the allocation.
 - **Over-allocation is tolerated, never repaired.** Removing a slot or deleting a binder never
   touches the collection, and a collection that later shrinks deletes and refuses nothing: the
   owner's detail flags the excess per slot (`missing_from_collection`, `missing_slot_ids` — per
-  `(card, finish)` the first `owned` copies in placement order, `binder_cards.id`, are covered,
-  the rest missing) and counts it (`summary.missing_count`). Standalone: always `false` / `0`.
+  `(card, finish)` the `owned` **most recently** placed copies by `binder_cards.id` (kept
+  across moves and swaps) are covered, the older ones missing) and counts it
+  (`summary.missing_count`). Newest-first is what makes the two rules agree: with the
+  charging rule (an `add_to_collection` placement adds only its own uncovered new copies) a
+  placement's own slots always read covered and **no other slot's flag moves** — so "added to
+  your collection" is never answered with the new slot flagged (pinned exhaustively in
+  `allocation.rs`'s tests and by `security_tests::binders::adding_a_copy_to_an_over_allocated_card_covers_exactly_the_new_slot`).
+  The missing count is what matters; which older slot carries a flag is deterministic but
+  arbitrary. Standalone: always `false` / `0`.
 - **Public sharing is the deck model** (`handlers/sharing/binders.rs`): an `is_public` column
   (username-first `409`, on create and PATCH), `/api/u/{handle}/binders{,/{id}}` in the
   `public_holdings` group, every miss one `"binder not found"` 404. The public read shapes

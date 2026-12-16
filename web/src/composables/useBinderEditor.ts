@@ -30,7 +30,19 @@ export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | un
     slotError.value = ''
     moving.value = moving.value === position ? null : position
   }
+  /** A drag picks the card up outright — never the toggle, so re-dragging the card already
+   * picked up (a cancelled drag, or "Move…" then a drag) keeps move mode on. */
+  function startDrag(position: number) {
+    slotError.value = ''
+    moving.value = position
+  }
   function cancelMove() {
+    moving.value = null
+  }
+  /** `dragend` fires on the source after any drop handler: a landed drop has already cleared
+   * `moving` (and started its move); a cancelled one — released outside the binder, back on
+   * its own pocket, or Escape — ends move mode here, so no stale banner is left behind. */
+  function endDrag() {
     moving.value = null
   }
   async function drop(to: number) {
@@ -112,6 +124,8 @@ export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | un
     slotError,
     moving,
     pickUp,
+    startDrag,
+    endDrag,
     cancelMove,
     drop,
     removeAt,

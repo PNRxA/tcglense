@@ -16,13 +16,21 @@
 //! analytics bump) paid by the caller after commit.
 //!
 //! **Reads are tolerant.** Nothing here deletes or refuses because the collection shrank
-//! later: [`missing_slot_ids`] flags the excess — the most recently placed copies of a
-//! `(card, finish)` beyond what is owned, judged across every linked binder in placement
-//! order (`binder_cards.id`) — and the detail reports them per slot.
+//! later: [`missing_slot_ids`] flags the excess and the detail reports it per slot. Coverage
+//! goes by placement order (`binder_cards.id`, kept across moves and swaps), **newest
+//! first**: per `(card, finish)` the `owned` most recently placed copies across every linked
+//! binder are covered, the older ones missing. With the charging rule above that gives one
+//! simple guarantee — a placement's own copies always read covered, and a placement never
+//! changes another slot's flag (already over-allocated: the copies it adds cover exactly the
+//! new slots; otherwise everything stays covered) — so "added to your collection" is never
+//! answered with the new slot flagged. `missing_count` is the number that matters; which
+//! older slot carries a flag is a stable, arbitrary-but-deterministic choice.
 //!
 //! **Concurrency.** A placement first write-locks the binder ([`super::begin_binder_write`]),
 //! then [`lock_collection_rows`] — a no-op `UPDATE` of each placed card's collection row, in
-//! ascending card-id order (so two placements can't deadlock on each other) — **before**
+//! ascending card-id order, the order every multi-row `collection_items` writer locks in (the
+//! printing move, the import's `apply_plan`), so a placement can't deadlock against another
+//! placement, a move or an import on Postgres — **before**
 //! reading `owned` and `allocated`. Two placements into different linked binders of the same
 //! card therefore queue on that collection row (Postgres row lock; SQLite's writer lock
 //! already serialises every write transaction), and the second reads the first's slot. When
@@ -154,7 +162,8 @@ pub(crate) fn uncovered_new_copies(allocated: i64, owned: i64, placed: i64) -> i
 }
 
 /// The slots (`binder_cards.id`) not covered by the collection: per `(card, finish)`, the
-/// first `owned` copies in placement order (ascending id) are covered, the rest are missing.
+/// `owned` most recently placed copies (highest ids) are covered, the older ones missing —
+/// newest first, so a placement's own copies always read covered (module docs).
 pub(crate) fn missing_slot_ids(
     rows: &[AllocatedSlot],
     owned: &HashMap<FinishKey, i64>,
@@ -165,7 +174,8 @@ pub(crate) fn missing_slot_ids(
     }
     let mut missing = HashSet::new();
     for (key, mut ids) in by_key {
-        ids.sort_unstable();
+        // Newest first: the highest ids are the covered ones.
+        ids.sort_unstable_by(|a, b| b.cmp(a));
         let covered = usize::try_from(owned.get(&key).copied().unwrap_or(0).max(0)).unwrap_or(0);
         missing.extend(ids.into_iter().skip(covered));
     }
@@ -192,10 +202,36 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_copies_beyond_what_is_owned_are_missing() {
+    fn a_placement_never_reads_missing_and_never_moves_another_slots_flag() {
+        // Exhaustive over small shapes: `allocated` older slots (ids 1..), `owned` copies,
+        // `placed` new slots — covered by the collection or by `add_to_collection` adding
+        // exactly `uncovered_new_copies`. The new slots are never missing, and every older
+        // slot keeps the flag it had before the placement.
+        for allocated in 0..6i64 {
+            for owned in 0..6i64 {
+                for placed in 1..4i64 {
+                    let before: Vec<AllocatedSlot> =
+                        (1..=allocated).map(|id| (id as i32, 7, false)).collect();
+                    let owned_map = |n: i64| HashMap::from([((7, false), n)]);
+                    let flagged_before = missing_slot_ids(&before, &owned_map(owned));
+                    let added = uncovered_new_copies(allocated, owned, placed);
+                    let mut after = before.clone();
+                    after.extend((1..=placed).map(|i| ((allocated + i) as i32, 7, false)));
+                    let flagged_after = missing_slot_ids(&after, &owned_map(owned + added));
+                    assert_eq!(
+                        flagged_after, flagged_before,
+                        "allocated {allocated}, owned {owned}, placed {placed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_oldest_copies_beyond_what_is_owned_are_missing() {
         // Card 7 regular: four copies across binders (ids 10, 3, 25, 4), owned 2 → the two
-        // placed last (ids 10 and 25) are missing. Card 7 foil: owned 0 → its one copy is.
-        // Card 9: owned 5, one copy → covered.
+        // placed last (ids 25 and 10) are covered, the older two (3 and 4) missing. Card 7
+        // foil: owned 0 → its one copy is missing. Card 9: owned 5, one copy → covered.
         let rows = vec![
             (10, 7, false),
             (3, 7, false),
@@ -206,7 +242,7 @@ mod tests {
         ];
         let owned = HashMap::from([((7, false), 2), ((7, true), 0), ((9, false), 5)]);
         let missing = missing_slot_ids(&rows, &owned);
-        assert_eq!(missing, HashSet::from([10, 25, 11]));
+        assert_eq!(missing, HashSet::from([3, 4, 11]));
     }
 
     #[test]

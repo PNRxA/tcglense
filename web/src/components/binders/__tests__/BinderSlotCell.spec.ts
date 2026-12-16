@@ -74,6 +74,17 @@ describe('BinderSlotCell', () => {
     expect(wrapper.emitted('drop')).toEqual([[4]])
   })
 
+  it('a drag picks the card up without the toggle and reports its end', async () => {
+    const wrapper = await render({ pocket: pocket(), moving: 4 })
+    const card = wrapper.get('[draggable="true"]')
+    await card.trigger('dragstart')
+    // Never `pickUp` (which toggles move mode off for the card already picked up).
+    expect(wrapper.emitted('dragStart')).toEqual([[4]])
+    expect(wrapper.emitted('pickUp')).toBeUndefined()
+    await card.trigger('dragend')
+    expect(wrapper.emitted('dragEnd')).toEqual([[]])
+  })
+
   it('placeholders an orphaned slot', async () => {
     const wrapper = await render({ pocket: pocket({ card: null, price_usd: null }) })
     expect(wrapper.text()).toContain('No longer in the catalog')

@@ -2091,7 +2091,15 @@ page of its own). Two choices to keep:
   binders hold we flag the excess (`missing_from_collection`) rather than delete slots or block
   the collection write: the collection and the binder are edited from different pages (and by
   imports), and silently emptying a slot someone arranged is worse than a visible badge. The
-  latest-placed copies are the ones flagged, so the answer is stable and per slot.
+  answer is stable and per slot: the most recently placed copies are the covered ones and the
+  oldest are flagged. Flagging the latest instead reads naturally for a shrink ("the last one
+  in is the excess") but contradicts the charging rule: placing into an already
+  over-allocated card with `add_to_collection` adds exactly the new copy (the user consented
+  to that number, so the older shortfall is never charged), and oldest-covered would hand that
+  copy to an older slot — reporting "added to your collection" beside a freshly placed slot
+  still flagged. Newest-covered keeps every placement's own slots covered and moves no other
+  slot's flag; which older slot wears a flag after a shrink is arbitrary either way, and the
+  missing count is the same under both.
 - **`linked` is immutable.** Flipping a standalone buy list to linked would need every slot
   re-judged against the collection (refuse? add?), and flipping linked → standalone would
   silently free allocation; both are cleaner as "make a new binder".

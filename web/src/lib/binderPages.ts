@@ -10,8 +10,6 @@ export const BINDER_MAX_SLOTS = 1080
 export const BINDER_MIN_DIM = 1
 export const BINDER_MAX_DIM = 6
 export const BINDER_DEFAULT_DIM = 3
-/** Copies one placement request may carry. */
-export const BINDER_MAX_PLACE_ITEMS = 100
 export const BINDER_MAX_NAME = 200
 export const BINDER_MAX_DESCRIPTION = 2000
 
@@ -37,6 +35,13 @@ export function pageCount(positions: readonly number[], rows: number, cols: numb
   const last = positions.reduce((max, p) => Math.max(max, p), -1)
   const wanted = last < 0 ? 1 : pageOf(last, rows, cols) + 2
   return Math.min(wanted, maxPages(rows, cols))
+}
+
+/** The pages that hold cards: every page up to the last filled one (the spread's extra empty
+ * page is not counted — and, at the slot cap, may not exist). An empty binder reads one. */
+export function filledPageCount(positions: readonly number[], rows: number, cols: number): number {
+  const last = positions.reduce((max, p) => Math.max(max, p), -1)
+  return last < 0 ? 1 : pageOf(last, rows, cols) + 1
 }
 
 /** The slot positions on a page, in reading order; slots past the cap are dropped. */

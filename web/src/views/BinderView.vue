@@ -108,6 +108,8 @@ function openPicker(position?: number) {
         @add="openPicker"
         @remove="editor.removeAt"
         @pick-up="editor.pickUp"
+        @drag-start="editor.startDrag"
+        @drag-end="editor.endDrag"
         @drop="editor.drop"
       />
 

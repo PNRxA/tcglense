@@ -2943,7 +2943,8 @@ same transaction (the collection adjust's side effects included) and reports the
 `added_to_collection`. A **standalone** binder takes any card of the game and never touches the
 collection (`add_to_collection: true` there is a plain `422`). Removing a slot or deleting a
 binder never touches the collection; when the collection later holds fewer copies than your
-linked binders, the excess slots (the most recently placed) read `missing_from_collection: true`.
+linked binders, the excess slots (the oldest placed — a copy just placed always reads covered)
+read `missing_from_collection: true`.
 
 **Bounds:** name 1–200 chars (trimmed), description ≤ 2000 (blank clears), `color` `#rrggbb`
 (any case, stored lowercase; default `#64748b`), `rows`/`cols` 1–6 (default 3), position

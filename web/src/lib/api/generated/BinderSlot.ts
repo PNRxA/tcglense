@@ -20,7 +20,8 @@ price_usd: string | null,
  * Linked binders only: whether this copy is **not** covered by the owner's collection —
  * the owner's linked binders hold more copies of this printing and finish than the
  * collection does, and this slot is one of the excess (the most recently placed copies
- * are the uncovered ones). Always `false` in a standalone binder; **`null` on a public
- * read** (the owner's collection is never exposed).
+ * are the covered ones, so a copy just placed never reads missing). Always `false` in a
+ * standalone binder; **`null` on a public read** (the owner's collection is never
+ * exposed).
  */
 missing_from_collection: boolean | null, };

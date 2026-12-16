@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BINDER_MAX_SLOTS,
   clampPage,
+  filledPageCount,
   maxPages,
   nextFreeSlot,
   pageCount,
@@ -34,6 +35,15 @@ describe('binderPages', () => {
     expect(maxPages(6, 6)).toBe(30)
     expect(maxPages(3, 3)).toBe(120)
     expect(pageCount([BINDER_MAX_SLOTS - 1], 6, 6)).toBe(30)
+  })
+
+  it('counts the pages holding cards, the capped last page included', () => {
+    expect(filledPageCount([], 3, 3)).toBe(1)
+    expect(filledPageCount([0], 3, 3)).toBe(1)
+    expect(filledPageCount([0, 20], 3, 3)).toBe(3)
+    // A card on the last page the cap allows: no extra page exists, and it still counts.
+    expect(filledPageCount([BINDER_MAX_SLOTS - 1], 6, 6)).toBe(30)
+    expect(filledPageCount([BINDER_MAX_SLOTS - 1], 6, 6)).toBe(maxPages(6, 6))
   })
 
   it('lists a page positions in reading order, never past the cap', () => {

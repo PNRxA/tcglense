@@ -14,8 +14,8 @@ import CardImage from '@/components/cards/CardImage.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderSlot } from '@/lib/api'
 
-// One pocket of a binder page. Empty: a dashed pocket (the owner's opens the add-card picker
-// aimed at it). Filled: the card, a foil sheen, its price, and for the owner a menu — view,
+// One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
+// dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil sheen, its price, and for the owner a menu — view,
 // move (pick it up, then click where it goes; or drag it there), remove. While a card is
 // picked up, every other pocket is a drop target and a click lands it there (swapping with a
 // card already in it). `missing_from_collection` (owner's linked binder only) gets the warning
@@ -33,6 +33,10 @@ const emit = defineEmits<{
   add: [position: number]
   remove: [position: number]
   pickUp: [position: number]
+  /** A drag picks the card up without toggling (the menu's "Move…" toggles). */
+  dragStart: [position: number]
+  /** The drag is over — dropped (the drop has already landed it) or cancelled. */
+  dragEnd: []
   drop: [position: number]
 }>()
 
@@ -49,7 +53,11 @@ function onDragStart(event: DragEvent) {
   if (props.readonly || !props.pocket) return
   event.dataTransfer?.setData('text/plain', String(props.position))
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-  emit('pickUp', props.position)
+  emit('dragStart', props.position)
+}
+function onDragEnd() {
+  if (props.readonly || !props.pocket) return
+  emit('dragEnd')
 }
 function onDragOver(event: DragEvent) {
   if (!props.readonly && props.moving != null) event.preventDefault()
@@ -103,6 +111,7 @@ function onDrop(event: DragEvent) {
         "
         :draggable="!readonly"
         @dragstart="onDragStart"
+        @dragend="onDragEnd"
       >
         <RouterLink
           v-if="readonly && card"
@@ -174,12 +183,19 @@ function onDrop(event: DragEvent) {
           >
         </div>
       </div>
-      <p
-        class="text-muted-foreground mt-1 flex items-center justify-between gap-1 px-0.5 text-[0.7rem]"
-      >
+    </template>
+
+    <!-- The caption row — on an empty pocket too (blank), so every pocket is one height and
+         the two pages of a spread line up whatever they hold. -->
+    <p
+      class="text-muted-foreground mt-1 flex items-center justify-between gap-1 px-0.5 text-[0.7rem]"
+      :aria-hidden="pocket ? undefined : 'true'"
+    >
+      <template v-if="pocket">
         <span class="truncate" :title="card?.name">{{ card?.name ?? '—' }}</span>
         <span v-if="price" class="shrink-0 tabular-nums">{{ price }}</span>
-      </p>
-    </template>
+      </template>
+      <span v-else>&nbsp;</span>
+    </p>
   </div>
 </template>

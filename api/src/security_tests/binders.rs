@@ -593,14 +593,15 @@ async fn a_linked_binder_takes_only_owned_copies_unless_told_to_add_them() {
     assert_eq!(out["added_to_collection"], 2);
     assert_eq!(owned(&app, &access, &card).await, (2, 2));
 
-    // The collection shrinks: nothing is deleted, the latest regular copy reads missing.
+    // The collection shrinks: nothing is deleted; coverage goes newest first, so the oldest
+    // regular copy (the first binder's) reads missing.
     adjust(&app, &access, &card, -1).await;
     let a = get_binder(&app, &access, first).await;
     let b = get_binder(&app, &access, second).await;
-    assert_eq!(slot_at(&a, 0)["missing_from_collection"], false);
-    assert_eq!(slot_at(&b, 0)["missing_from_collection"], true);
-    assert_eq!(b["summary"]["missing_count"], 1);
-    assert_eq!(a["summary"]["missing_count"], 0);
+    assert_eq!(slot_at(&a, 0)["missing_from_collection"], true);
+    assert_eq!(slot_at(&b, 0)["missing_from_collection"], false);
+    assert_eq!(a["summary"]["missing_count"], 1);
+    assert_eq!(b["summary"]["missing_count"], 0);
 
     // Removing a slot never touches the collection.
     let (status, _) = bare(
@@ -612,10 +613,62 @@ async fn a_linked_binder_takes_only_owned_copies_unless_told_to_add_them() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(owned(&app, &access, &card).await, (1, 2));
+    // One regular copy owned, one allocated: everything is covered again.
+    assert_eq!(
+        get_binder(&app, &access, first).await["summary"]["missing_count"],
+        0
+    );
     assert_eq!(
         get_binder(&app, &access, second).await["summary"]["missing_count"],
         0
     );
+}
+
+#[tokio::test]
+async fn adding_a_copy_to_an_over_allocated_card_covers_exactly_the_new_slot() {
+    let app = test_app_with_catalog().await;
+    let card = sample_card_ids(&app, 1).await.remove(0);
+    let (access, _) = register(&app, "overallocated@example.com", PW).await;
+    let id = id_of(&create_binder(&app, &access, json!({ "name": "O", "linked": true })).await);
+
+    // Own three, place three (positions 0, 1, 2 in placement order).
+    adjust(&app, &access, &card, 3).await;
+    let items = json!([{ "card_id": card }, { "card_id": card }, { "card_id": card }]);
+    let (status, out) = place(&app, &access, id, items, false).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(out["positions"], json!([0, 1, 2]));
+
+    // The collection shrinks to one: the two oldest copies read missing.
+    adjust(&app, &access, &card, -2).await;
+    let detail = get_binder(&app, &access, id).await;
+    assert_eq!(detail["summary"]["missing_count"], 2);
+    let flags = |d: &Value| -> Vec<bool> {
+        (0..4)
+            .filter_map(|p| {
+                d["slots"]
+                    .as_array()
+                    .expect("slots")
+                    .iter()
+                    .find(|s| s["position"] == p)
+                    .map(|s| s["missing_from_collection"].as_bool().expect("flag"))
+            })
+            .collect()
+    };
+    assert_eq!(flags(&detail), vec![true, true, false]);
+
+    // Place one more with add_to_collection: exactly its own uncovered copy is added (the
+    // older shortfall is never charged), it reads covered, and no older slot's flag moves.
+    let (status, out) = place(&app, &access, id, json!([{ "card_id": card }]), true).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(out["positions"], json!([3]));
+    assert_eq!(out["added_to_collection"], 1);
+    assert_eq!(owned(&app, &access, &card).await, (2, 0));
+    let binder = &out["binder"];
+    assert_eq!(binder["summary"]["missing_count"], 2);
+    assert_eq!(flags(binder), vec![true, true, false, false]);
+    assert_eq!(slot_at(binder, 3)["missing_from_collection"], false);
+    // The response agrees with a fresh read.
+    assert_eq!(flags(&get_binder(&app, &access, id).await), flags(binder));
 }
 
 #[tokio::test]
@@ -838,4 +891,105 @@ async fn the_binder_list_counts_values_and_previews_its_first_slots() {
         .map(|p| p["position"].as_i64().expect("position"))
         .collect();
     assert_eq!(preview, vec![5, 6, 7, 8]);
+}
+
+/// Set a card's two USD prices directly (the seeded catalog's are arbitrary).
+async fn set_prices(app: &TestApp, external_id: &str, usd: Option<&str>, usd_foil: Option<&str>) {
+    use crate::entities::card;
+    use crate::entities::prelude::Card;
+    use sea_orm::sea_query::Expr;
+    Card::update_many()
+        .col_expr(card::Column::PriceUsd, Expr::value(usd.map(str::to_owned)))
+        .col_expr(
+            card::Column::PriceUsdFoil,
+            Expr::value(usd_foil.map(str::to_owned)),
+        )
+        .filter(card::Column::ExternalId.eq(external_id))
+        .exec(&app.state.db)
+        .await
+        .expect("set prices");
+}
+
+#[tokio::test]
+async fn the_list_header_aggregates_agree_with_the_detail_summary() {
+    use crate::entities::binder_card;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let app = test_app_with_catalog().await;
+    let cards = sample_card_ids(&app, 2).await;
+    let (priced, unpriced) = (&cards[0], &cards[1]);
+    set_prices(&app, priced, Some("1.50"), Some("4.25")).await;
+    set_prices(&app, unpriced, None, None).await;
+    let (access, _) = register(&app, "aggregates@example.com", PW).await;
+    let id = id_of(&create_binder(&app, &access, json!({ "name": "Agg", "linked": false })).await);
+
+    // Three regular copies of the priced card (duplicates), one foil, two unpriced copies.
+    let items = json!([
+        { "card_id": priced, "position": 3 },
+        { "card_id": priced, "position": 4 },
+        { "card_id": priced, "position": 9 },
+        { "card_id": priced, "foil": true, "position": 5 },
+        { "card_id": unpriced, "position": 1 },
+        { "card_id": unpriced, "foil": true, "position": 7 },
+    ]);
+    let (status, out) = place(&app, &access, id, items, false).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    // An orphaned slot at the very front: a copy, valued nothing, never previewed.
+    binder_card::ActiveModel {
+        binder_id: Set(i32::try_from(id).expect("id")),
+        position: Set(0),
+        card_id: Set(i32::MAX),
+        foil: Set(false),
+        created_at: Set(chrono::Utc::now()),
+        ..Default::default()
+    }
+    .insert(&app.state.db)
+    .await
+    .expect("orphan slot");
+
+    let detail = get_binder(&app, &access, id).await;
+    let (_, _, list) = send(&app, get_with_bearer("/api/binders/mtg", &access)).await;
+    let header = &list["data"][0];
+    assert_eq!(header["id"], id);
+    assert_eq!(header["card_count"], 7);
+    assert_eq!(header["card_count"], detail["summary"]["card_count"]);
+    // 3 × 1.50 + 4.25 = 8.75; the unpriced copies and the orphan add nothing.
+    assert_eq!(header["value_usd"], "8.75");
+    assert_eq!(header["value_usd"], detail["summary"]["value_usd"]);
+    assert_eq!(detail["summary"]["unpriced_count"], 3);
+    let preview: Vec<(i64, bool)> = header["preview"]
+        .as_array()
+        .expect("preview")
+        .iter()
+        .map(|p| {
+            (
+                p["position"].as_i64().expect("position"),
+                p["foil"].as_bool().expect("foil"),
+            )
+        })
+        .collect();
+    assert_eq!(preview, vec![(1, false), (3, false), (4, false), (5, true)]);
+
+    // Only unpriced copies: the value is null, never "0.00" — same as the detail.
+    let bare_id =
+        id_of(&create_binder(&app, &access, json!({ "name": "Bare", "linked": false })).await);
+    let (status, _) = place(
+        &app,
+        &access,
+        bare_id,
+        json!([{ "card_id": unpriced }]),
+        false,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, list) = send(&app, get_with_bearer("/api/binders/mtg", &access)).await;
+    let header = list["data"]
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|b| b["id"] == bare_id)
+        .expect("bare binder listed");
+    assert_eq!(header["card_count"], 1);
+    assert!(header["value_usd"].is_null(), "{header:?}");
+    assert!(get_binder(&app, &access, bare_id).await["summary"]["value_usd"].is_null());
 }
