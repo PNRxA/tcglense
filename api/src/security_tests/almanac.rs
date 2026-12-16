@@ -375,3 +375,29 @@ async fn the_almanac_counts_by_one_seam_and_is_memoised_per_epoch() {
     let (_, _, fresh) = send(&app, get("/api/games/mtg/stats/timeline")).await;
     assert_eq!(fresh["method"]["printings"], 5);
 }
+
+/// The dummy boot seeds *after* `/api/ready` answers, so a catalog read can land mid-seed and
+/// memoise a partial catalog (cards in, tags and the ingest stamp not yet). The seed path ends
+/// with the same epoch bump a sync tick does, so the next read recomputes over the whole seed
+/// — before the fix, the pre-seed answer was served until the TTL.
+#[tokio::test]
+async fn a_memo_filled_before_the_dummy_seed_turns_over_when_it_finishes() {
+    let app = test_app().await;
+    let (_, _, early) = send(&app, get("/api/games/mtg/stats/function-tags")).await;
+    assert_eq!(early["available"], false, "{early}");
+    assert!(early["method"]["as_of"].is_null());
+    let (_, _, trends) = send(&app, get("/api/games/mtg/trends")).await;
+    assert!(trends["singles"]["latest"].is_null());
+
+    crate::tasks::seed_dummy_catalog(&app.state).await;
+
+    let (_, _, seeded) = send(&app, get("/api/games/mtg/stats/function-tags")).await;
+    assert_eq!(seeded["available"], true, "{seeded}");
+    assert!(seeded["method"]["as_of"].is_string());
+    assert!(seeded["method"]["printings"].as_u64().unwrap() > 0);
+    let (_, _, trends) = send(&app, get("/api/games/mtg/trends")).await;
+    assert!(
+        trends["singles"]["latest"].is_string(),
+        "the trends memo turns over too"
+    );
+}

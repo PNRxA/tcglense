@@ -5,7 +5,8 @@
 //! extracted on purpose — its key and reference sharing are trends-specific, and this one has
 //! no window and no reference: **keyed on the game's analytics price epoch**
 //! ([`crate::analytics_cache::AnalyticsCache::price_epoch`]), which every sync tick bumps when
-//! it finishes — the tick is also what rewrites the card catalog, rulings and tags — plus the
+//! it finishes — the tick is also what rewrites the card catalog, rulings and tags; the dummy
+//! seed and the no-sync boot's derived passes bump it too (`crate::tasks`) — plus the
 //! [`BODY_TTL`] age-out as the backstop (a follower instance of a Redis-less multi-instance
 //! deploy never sees another instance's bump; a degraded backend's `None` epoch keys on the
 //! TTL alone, never a per-request recompute). **Single-flight per game**: a miss takes the

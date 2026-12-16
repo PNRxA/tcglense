@@ -3507,7 +3507,9 @@ interesting decisions are the ones *not* taken:
 - **Keyed on the price epoch.** The catalog has no epoch of its own; the price epoch is bumped
   at the end of every sync tick, which is also what rewrites cards, rulings and tags, so it
   turns the memo over at the right moments (and a little more often, after a backfill — one
-  pass over ~110k narrow rows, cheap). The `BODY_TTL` backstop covers instances that never see
+  pass over ~110k narrow rows, cheap). The dummy seed bumps it too when it finishes: it runs
+  after `/api/ready`, and a read landing mid-seed once memoised a tag-less, undated answer. The
+  `BODY_TTL` backstop covers instances that never see
   a bump, as for the trends. The memo is a copy of the trends' small pattern rather than a
   shared extraction: its key and reference sharing are trends-specific.
 - **Colour by the card's own colours, a DFC by its front-face cost.** Colour identity would

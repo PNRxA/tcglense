@@ -3928,8 +3928,12 @@ Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
   `(game, tag_slug, oracle_id)` index — no SQL join, no per-row subplan, no `.paginate()` —
   then pure folds in Rust; only record holders are hydrated. All four bodies come out of that
   one computation, memoised per game (`almanac/cache.rs`, `AppState::almanac`) under the
-  game's price epoch (every sync tick bumps it) + `BODY_TTL`, single-flight per game; an error
-  is never memoised.
+  game's price epoch + `BODY_TTL`, single-flight per game; an error is never memoised. **Every
+  writer of an input (cards, sets, rulings, tags, the ingest stamp) bumps that epoch when it
+  finishes**: the sync tick (after all its datasets), the dummy seed
+  (`tasks::seed_dummy_catalog` — it runs after `/api/ready` answers, so a read can land
+  mid-seed) and the no-sync boot's derived passes (after the foil fold). A new catalog writer
+  that skips the bump serves a stale almanac for up to the TTL.
 - **Function tags: the whole vocabulary, read through the tag engine's seam.**
   `stats/function-tags` keyset-walks every `card_oracle_tags` row through `OracleTags`'
   `TagKind` mapping columns (never a second listing core), keeping only rows whose oracle id
