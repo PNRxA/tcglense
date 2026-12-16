@@ -16,13 +16,14 @@ use crate::scryfall::tags::{ArtTags, OracleTags, TagKind, TagMeta};
 /// read), and the targets (artworks / gameplay identities) it hangs off, **already
 /// hierarchy-expanded** — a parent tag lists its children's targets too, exactly as the
 /// ingest's expansion would have left them.
+#[derive(Clone)]
 struct DummyTag {
     scryfall_id: &'static str,
     slug: &'static str,
     label: &'static str,
     description: Option<&'static str>,
     taggings_count: i32,
-    targets: Vec<&'static str>,
+    targets: Vec<String>,
 }
 
 fn tag(
@@ -39,7 +40,7 @@ fn tag(
         label,
         description,
         taggings_count,
-        targets,
+        targets: targets.into_iter().map(str::to_string).collect(),
     }
 }
 
@@ -196,7 +197,71 @@ pub(super) async fn seed_art_tags(db: &DatabaseConnection) -> Result<u64, Ingest
             vec![base_one],
         ),
     ];
+    let mut tags = tags.to_vec();
+    tags.extend(artist_art_tags());
     upsert_tags::<ArtTags>(db, &tags).await
+}
+
+/// Art tags over the rest of the seeded paintings, leaning by artist so the artist statistics'
+/// signature tags (and the art-tag counts) have real support offline: Ashgrove's paintings are
+/// woodlands, Corvid's storm clouds, Brightwater's lanterns (a co-credit gets both of its
+/// artists' subjects), with every fifth painting tagged `woodland` whoever painted it, so no
+/// subject is one artist's alone. `landscape` and `light-source` are their expanded ancestors
+/// (listing their children's artworks, as the ingest's expansion leaves them). The two
+/// paintings the hand-written chains above tag are left out, so those stay exactly as pinned.
+fn artist_art_tags() -> Vec<DummyTag> {
+    let reserved = [
+        catalog::REPRINT_ILLUSTRATION_ID,
+        catalog::BASE_ONE_ILLUSTRATION_ID,
+    ];
+    let (mut woodland, mut storm, mut lantern, mut landscape, mut light) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (n, card) in catalog::dummy_cards().into_iter().enumerate() {
+        let (Some(art), Some(credit)) = (card.illustration_id, card.artist) else {
+            continue;
+        };
+        if reserved.contains(&art.as_str()) {
+            continue;
+        }
+        let by = |name: &str| credit.split(" & ").any(|part| part == name);
+        let is_woodland = by(catalog::ARTISTS[0].0) || n % 5 == 0;
+        let is_storm = by(catalog::ARTISTS[1].0);
+        if is_woodland {
+            woodland.push(art.clone());
+        }
+        if is_storm {
+            storm.push(art.clone());
+        }
+        if is_woodland || is_storm {
+            landscape.push(art.clone());
+        }
+        if by(catalog::ARTISTS[2].0) {
+            lantern.push(art.clone());
+            light.push(art.clone());
+        } else if n % 7 == 0 {
+            // A light source that isn't a lantern, so the ancestor is strictly broader.
+            light.push(art);
+        }
+    }
+    let owned =
+        |id: &'static str, slug: &'static str, label: &'static str, targets: Vec<String>| {
+            DummyTag {
+                scryfall_id: id,
+                slug,
+                label,
+                description: None,
+                // Scryfall-scale counts that widen up each chain, like the hand-written tags'.
+                taggings_count: targets.len() as i32 * 41,
+                targets,
+            }
+        };
+    vec![
+        owned("dummy-art-tag-0018", "woodland", "Woodland", woodland),
+        owned("dummy-art-tag-0019", "storm-cloud", "Storm Cloud", storm),
+        owned("dummy-art-tag-0020", "lantern", "Lantern", lantern),
+        owned("dummy-art-tag-0021", "landscape", "Landscape", landscape),
+        owned("dummy-art-tag-0022", "light-source", "Light Source", light),
+    ]
 }
 
 /// Seed dummy Tagger oracle (function) tags (issue #760) over the seeded cards' gameplay

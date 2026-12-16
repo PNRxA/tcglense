@@ -76,12 +76,19 @@ const ORACLE_TEXTS: &[&str] = &[
     "When this creature enters, exile target creature an opponent controls.",
 ];
 
-/// The illustrators the seed credits (display name + Scryfall-style artist id). Two of
-/// them, alternating deterministically per card, so the card page's artist link
-/// (issue #673) filters the catalog to a *subset* rather than returning everything.
-const ARTISTS: &[(&str, &str)] = &[
-    ("Dummy Ashgrove", "dummy-artist-0001"),
-    ("Dummy Corvid", "dummy-artist-0002"),
+/// The illustrators the seed credits (display credit + Scryfall-style artist ids), picked
+/// deterministically per card, so the card page's artist link (issue #673) filters the
+/// catalog to a *subset* rather than returning everything. The last is a co-credit — one
+/// display string, two ids, exactly as Scryfall ships a two-artist card — so the artist
+/// statistics' credit split has something to split offline.
+pub(super) const ARTISTS: &[(&str, &[&str])] = &[
+    ("Dummy Ashgrove", &["dummy-artist-0001"]),
+    ("Dummy Corvid", &["dummy-artist-0002"]),
+    ("Dummy Brightwater", &["dummy-artist-0003"]),
+    (
+        "Dummy Ashgrove & Dummy Corvid",
+        &["dummy-artist-0001", "dummy-artist-0002"],
+    ),
 ];
 
 /// Static definition of a seeded set; `card_count` is derived from [`dummy_cards`].
@@ -309,7 +316,7 @@ impl SeedCard {
         // was printed in and its frame, so the card page's print-details block always has
         // something to render offline. Seeded off the same stable byte sum as the
         // legalities, so the artist split is deterministic run to run.
-        let (artist, artist_id) = ARTISTS[legality_seed % ARTISTS.len()];
+        let (artist, artist_ids) = ARTISTS[legality_seed % ARTISTS.len()];
         let id_hash = external_id_hash(&self.external_id);
         ScryfallCard {
             id: self.external_id,
@@ -339,7 +346,7 @@ impl SeedCard {
             prices: Some(self.prices),
             legalities: Some(legalities),
             artist: Some(artist.to_string()),
-            artist_ids: Some(vec![artist_id.to_string()]),
+            artist_ids: Some(artist_ids.iter().map(|id| id.to_string()).collect()),
             // Both finishes by default; the handful of exceptions (a nonfoil-only promo, a
             // foil-only card, an etched reprint) are stamped in [`dummy_cards`].
             finishes: Some(vec!["nonfoil".to_string(), "foil".to_string()]),
@@ -686,6 +693,10 @@ fn reprint_card(set: &SetDef, n: i32) -> ScryfallCard {
     // Both printings reuse the same painting, so the art-tag seed can prove `art:`
     // matches by artwork (illustration), not by printing.
     card.illustration_id = Some(REPRINT_ILLUSTRATION_ID.to_string());
+    // One painting, one painter: both printings credit the same artist (the per-card pick
+    // would split them), so the artist statistics' "most-printed artwork" counts both.
+    card.artist = Some(ARTISTS[1].0.to_string());
+    card.artist_ids = Some(ARTISTS[1].1.iter().map(|id| id.to_string()).collect());
     // A mana rock: the seed has no land, so this artifact is what carries `produced_mana`
     // for the card page's "produces" row (issue #673).
     card.produced_mana = Some(vec!["C".to_string()]);
@@ -1053,6 +1064,15 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
 
     // The reprint statistics' cases, in two sets of their own.
     cards.extend(reprint_watch_cards());
+
+    // Every other printing gets an artwork identity of its own (the reprint pair and base #1
+    // keep theirs), so the artist statistics count artworks offline and the art-tag seed has
+    // paintings to tag by artist (`seed_art_tags`).
+    for card in &mut cards {
+        if card.illustration_id.is_none() {
+            card.illustration_id = Some(format!("dummy-illustration-{}", card.id));
+        }
+    }
 
     cards
 }

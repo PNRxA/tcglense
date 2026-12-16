@@ -36,6 +36,8 @@ use crate::scryfall::search::{cust_vals, escape_like, indexed_text_expr};
 /// Visible to the crate root so [`crate::state::AppState`] can hold the almanac memo.
 pub(crate) mod almanac;
 mod art_tags;
+/// Visible to the crate root so [`crate::state::AppState`] can hold the artist-stats memo.
+pub(crate) mod artist_stats;
 mod boosters;
 mod cards;
 mod combos;
@@ -69,6 +71,7 @@ mod tests;
 
 pub(crate) use art_tags::{ArtTagEntry, search_art_tags};
 pub use art_tags::{card_art_tags, list_art_tags};
+pub use artist_stats::{__path_artist_stats, artist_stats};
 pub use boosters::{open_product, product_ev};
 #[cfg(test)]
 pub(crate) use cards::MAX_PREVIEW_ROWS;

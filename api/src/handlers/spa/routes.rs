@@ -115,6 +115,7 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/stats/:game/tags/function", Page::ShellOnly),
     ("/stats/:game/tags/art", Page::ShellOnly),
     ("/stats/:game/reprints", Page::ShellOnly),
+    ("/stats/:game/artists", Page::ShellOnly),
     // The stats hub's one page with a server head (its siblings above are shell-only).
     ("/stats/:game/precons", Page::PreconStats),
     ("/tools", Page::ShellOnly),

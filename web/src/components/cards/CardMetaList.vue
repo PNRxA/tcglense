@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ChevronDown, ChevronUp, Coins, Sparkles } from '@lucide/vue'
+import { ChevronDown, ChevronUp, Coins, Palette, Sparkles } from '@lucide/vue'
 import type { CardDetailOrTile } from '@/lib/api'
 import { colorLettersToText } from '@/lib/mana'
 import { finishLabel, frameEffectLabel, promoTypeLabel } from '@/lib/printDetails'
 import { setArtist } from '@/lib/searchBuilder'
+import { artistStatsPath } from '@/lib/artistStats'
 import ManaSymbols from '@/components/cards/ManaSymbols.vue'
 
 // The card page's "Details" list. The card is a CardDetailOrTile: the print details
@@ -188,11 +189,20 @@ const hiddenCount = computed(() => {
 
       <template v-if="card.artist">
         <dt class="text-muted-foreground">Artist</dt>
-        <dd>
+        <dd class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <!-- Every printing this illustrator painted, one click away. A multi-artist card
                credits all of them in the one string, as printed, so the link searches that
                exact credit. -->
           <RouterLink :to="artistSearch" class="hover:underline">{{ card.artist }}</RouterLink>
+          <!-- The game's artist leaderboard: where this artist ranks, and what the art
+               depicts. -->
+          <RouterLink
+            :to="artistStatsPath(game)"
+            class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs"
+          >
+            <Palette class="size-3" aria-hidden="true" />
+            Artist stats
+          </RouterLink>
         </dd>
       </template>
 

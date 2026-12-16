@@ -41,10 +41,10 @@ use crate::{
             public_holdings_cache_layer,
         },
         catalog::{
-            card_art_tags, card_combos, card_image, card_names, card_oracle_tags, card_prices,
-            card_prints, card_rulings, card_sealed, export_cards, export_set_cards, get_card,
-            get_product, get_rule, get_set, ingest_status, list_art_tags, list_cards, list_games,
-            list_keywords, list_oracle_tags, list_products, list_releases, list_rules,
+            artist_stats, card_art_tags, card_combos, card_image, card_names, card_oracle_tags,
+            card_prices, card_prints, card_rulings, card_sealed, export_cards, export_set_cards,
+            get_card, get_product, get_rule, get_set, ingest_status, list_art_tags, list_cards,
+            list_games, list_keywords, list_oracle_tags, list_products, list_releases, list_rules,
             list_set_cards, list_set_drops, list_set_subtypes, list_sets, market_trends,
             open_product, preview_cards, product_card_sections, product_cards, product_containers,
             product_contents, product_ev, product_facets, product_image, product_prices,
@@ -938,6 +938,9 @@ pub fn build_router(state: AppState) -> Router {
         // Reprint statistics (`handlers::catalog::reprints`): one fold of the listed printings
         // per price epoch, memoised; public and CDN + ETag cached like the trends.
         .route("/api/games/{game}/stats/reprints", get(reprint_stats))
+        // Catalog artist & art-tag statistics (`handlers::catalog::artist_stats`): computed
+        // once per catalog epoch and memoised in-process; the same for every visitor.
+        .route("/api/games/{game}/stats/artists", get(artist_stats))
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))

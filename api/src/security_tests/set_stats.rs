@@ -52,7 +52,7 @@ async fn stats_are_public_shared_cacheable_and_the_same_with_or_without_auth() {
     assert_eq!(body["mana_curve"].as_array().unwrap().len(), 8);
     assert!(body["average_mana_value"].is_number());
     assert!(!body["card_types"].as_array().unwrap().is_empty());
-    // The seed stamps keywords, reprint flags and two artists.
+    // The seed stamps keywords, reprint flags and three artists (plus a co-credit of two of them).
     assert!(!body["keywords"].as_array().unwrap().is_empty(), "{body}");
     assert!(body["keywords"].as_array().unwrap().len() <= 10);
     let reprints = &body["reprints"];
@@ -62,7 +62,7 @@ async fn stats_are_public_shared_cacheable_and_the_same_with_or_without_auth() {
             + reprints["unknown"].as_u64().unwrap(),
         cards
     );
-    assert_eq!(body["artist_count"], 2);
+    assert_eq!(body["artist_count"], 3);
     let cost = &body["cost"];
     assert!(cost["total_usd"].is_string(), "{body}");
     assert_eq!(
