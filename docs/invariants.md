@@ -2250,6 +2250,43 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the profile resolve (`user_has_public_binder`), shape unchanged.
 - **The containing lookup** (`…/containing/{id}`) matches the **exact printing** (a slot is a
   physical copy), not gameplay identity as the deck lookup does.
+- **Reserved slots are their own table, never copies** (`binder_reservations`,
+  `binders/reservations.rs`). A slot is **filled xor reserved xor empty**; anything that lands a
+  card on a reserved slot — an explicit-position placement of *any* card, a move/swap target —
+  deletes the reservation **in its own transaction**. A **position-less** placement item first
+  takes the lowest still-unclaimed slot reserved for its **grid identity**
+  (`COALESCE(folded_onto_id, id)` of the placed card equal to the reserved card's, so a foil-★
+  fills its base's gap), else the lowest slot neither filled nor reserved ("binder full" counts
+  reservations as taken). A reservation never reaches a copy reader — `card_count`, value, the
+  allocation, `missing_*`, the containing lookup and the list previews read `binder_cards` only.
+  The owner's detail lists them (`reserved`, `summary.reserved_count`); **the public read
+  never** (`reserved: []`, `reserved_count: null` — in a linked binder a gap says what the owner
+  lacks, which is collection-derived). Orphan-tolerant like a slot: a reservation whose card is
+  gone is left out of `reserved` but still holds its slot (and still yields to a card landing
+  there or a clear); deleting the binder cascades them.
+- **The set/product import** (`binders/import/`, `POST …/{binder_id}/import`, its dry run
+  `POST /api/binders/{game}/import/preview`, and `CreateBinderRequest.import`) reads its entries
+  through the seams that already define them — a set's printings are
+  `collection::set_grid_query` (the grid rows `collection/missing.rs` defines: a folded ★ is no
+  printing of its own; one entry per printing), a product's are
+  `ProductCardIndex::guaranteed_cards` (the `contains` section `CardSection::classify` decides —
+  one entry per distinct card, in the finish the list states; a product with none, any booster,
+  is a 422) — never a second definition. The order/fill/layout is the pure `import/plan.rs`.
+  It is **one `begin_binder_write` transaction** written through the placement's own
+  `cards::place_in` (so the linked cover, `add_to_collection` through `apply_delta_in` and the
+  reservation release are the placement's) plus the reservations; a linked import write-locks
+  the held rows of every entry's grid identity (`lock_collection_rows`, ascending) before
+  reading owned/allocated, and covers each entry from the **free** copies (owned − allocated
+  across all linked binders; a held ★ covers its base and is the copy placed; each copy used
+  once). **The real import refuses exactly what the plan reports**: nothing placed or reserved,
+  `fits: false` (never truncated to the slot cap), or `uncovered > 0` without
+  `add_to_collection` (`not_in_collection`); the dry run writes nothing and runs the same
+  planner (`apply::compute_plan`), unlocked. A **standalone** binder can only `fill: "all"`
+  (`owned` would read the collection — 422), and `add_to_collection` needs a linked binder and
+  `fill: "all"`. The import is the per-user **`Import`** class (`UserRoute::from_path`), the dry
+  run **`Analytics`**; create-with-import charges `Import` in-handler
+  (`ratelimit::charge_user_class`, `429` past it) and creates the binder on the import's
+  transaction — a refused import leaves no binder.
 - **The SPA never adds to the collection on its own** (`web/src/composables/useBinderPlacement.ts`):
   a linked placement is sent without `add_to_collection`; a `not_in_collection` refusal (read
   off `ApiError.code`, never the message) parks the request and the picker asks "add it to

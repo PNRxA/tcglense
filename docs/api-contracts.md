@@ -2955,13 +2955,17 @@ username first (`409`).
 | Method & path | Body | Returns |
 |---------------|------|---------|
 | `GET /api/binders/{game}` | — | `{ data: Binder[] }` — newest-updated first |
-| `POST /api/binders/{game}` | `CreateBinderRequest { name, description?, color?, rows?, cols?, linked, is_public? }` | `BinderDetail` (empty). `422` bounds / unknown field / cap; `409` public without a username |
+| `POST /api/binders/{game}` | `CreateBinderRequest { name, description?, color?, rows?, cols?, linked, is_public?, import?: ImportBinderRequest }` | `BinderDetail` (empty, or filled by `import` in the **same transaction** — a refused import creates nothing). `422` bounds / unknown field / cap / any import refusal (below, `not_in_collection` included); `404` the import's unknown set/product; `409` public without a username; `429` with `import` past the per-user import budget (charged in-handler) |
 | `GET /api/binders/{game}/{binder_id}` | — | `BinderDetail` |
 | `PATCH /api/binders/{game}/{binder_id}` | `UpdateBinderRequest { name?, description?, color?, rows?, cols?, is_public? }` | `BinderDetail`. Absent = unchanged; `linked` (or any unknown field) is `422`; `409` public without a username. Re-shaping moves no card |
 | `DELETE /api/binders/{game}/{binder_id}` | — | `204` |
 | `POST /api/binders/{game}/{binder_id}/cards` | `PlaceBinderCardsRequest { items: { card_id, foil?, position? }[], add_to_collection? }` | `PlaceBinderCardsResponse { positions, added_to_collection, binder: BinderDetail }` — all or nothing; `positions` in request order; an item without `position` takes the lowest free slot (after the explicit ones are claimed). `404` unknown card; `409` a filled slot; `422` empty/oversized batch, a position out of range or repeated, the binder full, `add_to_collection` on a standalone binder, `not_in_collection` |
 | `DELETE /api/binders/{game}/{binder_id}/cards/{position}` | — | `BinderDetail`. `404` empty slot |
 | `POST /api/binders/{game}/{binder_id}/cards/move` | `MoveBinderCardRequest { from, to }` | `BinderDetail` — moves the copy; a filled `to` swaps. `404` empty `from`; `422` out of range or `from == to` |
+| `POST /api/binders/{game}/{binder_id}/import` | `ImportBinderRequest { source, order?, fill?, leave_gaps?, start?, add_to_collection? }` | `ImportBinderResponse { plan: BinderImportPlan, added_to_collection, binder: BinderDetail }` — per-user **Import** class. `404` unknown set/product (or binder); `422` a product with no fixed card list, nothing to import, `fits: false` (needed vs available in the message — never truncated), `fill: "owned"` or `add_to_collection` on a standalone binder, `add_to_collection` with `fill: "owned"`, unknown field, or code `not_in_collection` |
+| `POST /api/binders/{game}/import/preview` | `PreviewBinderImportRequest { import: BinderImportSpec, binder_id?, linked?, rows?, cols? }` — exactly one of `binder_id` (an existing binder, `AuthUser`) / `linked` (a new empty binder, shape `rows`/`cols` default 3) | `BinderImportPlan` — writes nothing; per-user **Analytics** class. The import refuses exactly when this reports `placed + reserved == 0`, `fits: false`, or `uncovered > 0` without `add_to_collection`. `422` neither/both, `rows`/`cols` with `binder_id`, the option refusals above |
+| `DELETE /api/binders/{game}/{binder_id}/reservations/{position}` | — | `BinderDetail`. `404` slot not reserved |
+| `DELETE /api/binders/{game}/{binder_id}/reservations` | — | `BinderDetail` — every reservation cleared (none is fine) |
 | `GET /api/binders/{game}/containing/{id}` | — | `{ data: CardBinderRef[] }` — your binders holding this **exact printing** (external id), newest-updated first. `404` unknown card |
 | `GET /api/u/{handle}/binders` | — | `{ data: Binder[] }` — public, across games (`public_holdings` group, CDN-cached). `404` unknown handle or nothing public |
 | `GET /api/u/{handle}/binders/{binder_id}` | — | `BinderDetail` with `missing_from_collection` / `summary.missing_count` **`null`**. `404` unknown handle, private or absent |
@@ -2973,11 +2977,49 @@ priced, never `"0.00"`), `preview` the first four filled slots by position
 (`BinderPreviewCard = { position, foil, card: Card }`).
 
 `BinderDetail = { id, game, name, description, color, rows, cols, linked, is_public, handle,
-summary: BinderSummary, slots: BinderSlot[], created_at, updated_at }`;
-`BinderSummary = { card_count, value_usd, unpriced_count, missing_count }` (`missing_count`
-`0` for a standalone binder, `null` publicly); `BinderSlot = { position, foil, card: Card |
-null, price_usd, missing_from_collection }` ordered by position (`card` `null` = the catalog row
-is gone; `price_usd` at the slot's finish).
+summary: BinderSummary, slots: BinderSlot[], reserved: BinderReservedSlot[], created_at,
+updated_at }`; `BinderSummary = { card_count, value_usd, unpriced_count, missing_count,
+reserved_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
+`reserved_count` = `reserved.length`, `null` publicly); `BinderSlot = { position, foil, card:
+Card | null, price_usd, missing_from_collection }` ordered by position (`card` `null` = the
+catalog row is gone; `price_usd` at the slot's finish); `BinderReservedSlot = { position, card:
+Card }` ordered by position — **always `[]` on a public read**; a reservation whose card is gone
+is left out but still holds its slot.
+
+**Reserved slots** are the gaps an import leaves (`leave_gaps: true`) for cards the owner
+doesn't have: an empty slot that remembers its printing. Never a copy — not in `card_count`,
+the value, the linked allocation, `missing_*`, the containing lookup or the list preview. A
+slot is filled xor reserved xor empty: placing any card on it with an explicit `position`, or
+moving/swapping a card onto it, ends the reservation; a placement item **without** a
+`position` first takes the lowest slot reserved for that printing's grid row (a foil-★ takes
+its base's), else the lowest slot neither filled nor reserved — a binder whose free slots are
+all reserved is "full" for it.
+
+**Imports.** `BinderImportSource = { kind: "set", code } | { kind: "product", id }` — `code` a
+set code (any case), `id` the product's id as `/api/games/{game}/products/{id}` takes it. A
+set's entries are its printings, **one per grid row** (`catalog_cards` — a folded foil-★ is not
+a printing of its own), each in the regular finish unless the printing is foil-only (no
+`nonfoil` finish); a product's are its **guaranteed** cards (the `contains` section — one per
+distinct card, in the finish the list states, else as a set's), and a product with none (a
+booster, a box of boosters) is `422`. `BinderImportSpec = { source, order?, fill?, leave_gaps?,
+start? }`: `order` `number` (default — set, then collector number) | `name` (case-insensitive,
+ties in collector order) | `type` (primary type in the order creature, planeswalker, battle,
+instant, sorcery, artifact, enchantment, land, then other types alphabetically, then none; an
+artifact creature is an artifact — the breakdown's reading; then name); `fill` `owned` (linked
+default: an entry is placed only from a **free** copy — owned minus what all your linked
+binders hold, per printing and finish; a held foil-★ covers its base and is the copy placed;
+each copy used once; regular preferred unless the entry states foil) | `all` (standalone
+default and its only option: every entry; on a linked binder the copies not covered are
+`uncovered` → `not_in_collection` unless `add_to_collection`, which adds exactly them);
+`leave_gaps` (default `false`): entry *i* sits at `start + i` and every unplaced entry gets a
+reserved slot, else the placed entries pack from the start; `start` `next_page` (default — the
+first slot of the page after the one holding the last filled or reserved slot, pages at the
+binder's current `rows × cols`) | `next_slot` (right after it); an empty binder starts at 0.
+`ImportBinderRequest` = the spec + `add_to_collection?`. `BinderImportPlan = { source_name,
+total, placed, reserved, uncovered, start_position, slots_needed, slots_available, fits }`
+(`slots_needed` = `total` with gaps, else `placed`; `slots_available` = `1080 −
+start_position`, never negative). All or nothing in one transaction; with copies added, the
+collection's analytics bump follows as for any `add_to_collection`.
 
 `CardBinderRef = { binder_id, name, color, rows, cols, linked, is_public, quantity,
 foil_quantity, positions }` — `positions` ascending; page = `position / (rows * cols)`.

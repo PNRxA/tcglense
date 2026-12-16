@@ -183,8 +183,9 @@ export type OAuthAccessDescriptions = {
  *   decks, folders and deck analysis (incl. copying precons and public decks, saving a
  *   simulated sealed opening as a deck, adding a deck to the collection, deck visibility,
  *   and deck snapshots — taking, restoring [overwriting a deck's cards], deleting), binders
- *   (create / edit / delete, placing and moving cards, binder visibility, and placing a card
- *   in a linked binder with `add_to_collection`, which adds it to the collection), the
+ *   (create / edit / delete, placing and moving cards, importing a set or a sealed product —
+ *   also on create — clearing reserved slots, binder visibility, and placing or importing
+ *   cards into a linked binder with `add_to_collection`, which adds them to the collection), the
  *   life counter and leagues (rosters, rounds, matches — starting a match records a
  *   life-counter game), and catalog search / photo scan.
  *   A new delegated-credential route means revisiting these lists.
@@ -249,7 +250,7 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       lead: 'Make changes to your account, including:',
       items: [
         'Add, change and remove cards and sealed products in your collection and wish list — ' +
-          'including adding a card to your collection when placing it in a binder',
+          'including adding cards to your collection when placing or importing them in a binder',
         'Import into your collection, or replace it entirely',
         'Create, edit, copy and delete decks and deck folders, and save, restore and delete ' +
           'saved versions of a deck — restoring one replaces the deck’s cards — and create, ' +

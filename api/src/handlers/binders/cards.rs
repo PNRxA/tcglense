@@ -2,7 +2,7 @@
 //! Each is one transaction opened by [`begin_binder_write`] (the binder row locked by a write
 //! first); a linked placement also runs the [`allocation`](super::allocation) seam on it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use axum::{Json, extract::State};
 use sea_orm::sea_query::Expr;
@@ -14,6 +14,7 @@ use crate::entities::prelude::{BinderCard, Card};
 use crate::entities::{binder, binder_card, card, collection_item};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
+use crate::handlers::collection::grid_id;
 use crate::handlers::shared::holdings_adjust::apply_delta_in;
 use crate::handlers::shared::{HoldingDelta, require_game};
 use crate::state::AppState;
@@ -23,6 +24,7 @@ use super::allocation::{
     owned_counts, uncovered_new_copies,
 };
 use super::read::{BinderViewer, binder_detail};
+use super::reservations::{release_slots, reserved_slots};
 use super::{
     BinderDetail, MAX_BINDER_SLOTS, MAX_PLACE_ITEMS, MoveBinderCardRequest,
     PlaceBinderCardsRequest, PlaceBinderCardsResponse, begin_binder_write, now, validate_position,
@@ -31,8 +33,10 @@ use super::{
 /// Place cards in binder
 ///
 /// `POST /api/binders/{game}/{binder_id}/cards` -> place 1–100 copies, all or nothing. An
-/// item's `position` is its slot (`409` if filled); absent = the lowest free slot, in request
-/// order. In a **linked** binder each copy must be covered by the collection (the copies
+/// item's `position` is its slot (`409` if filled; a reserved slot is taken, ending its
+/// reservation); absent = the lowest slot reserved for that printing (a foil-★ takes its
+/// base's), else the lowest slot neither filled nor reserved, in request order. In a
+/// **linked** binder each copy must be covered by the collection (the copies
 /// already in the caller's linked binders count against it) — else `422` with code
 /// `not_in_collection`, unless `add_to_collection: true`, which adds exactly the uncovered
 /// copies to the collection in the same transaction (`added_to_collection`). A standalone
@@ -139,9 +143,16 @@ pub async fn place_binder_cards(
 }
 
 /// The placement's statements on the binder's write transaction: assign slots, run the
-/// linked allocation (refusing, or adding the uncovered copies to the collection), insert.
-/// Returns the filled positions in request order and the copies added to the collection.
-async fn place_in(
+/// linked allocation (refusing, or adding the uncovered copies to the collection), release
+/// the reservations the copies land on, insert. Returns the filled positions in request order
+/// and the copies added to the collection.
+///
+/// Slot assignment: an explicit position must be unfilled (`409`) and takes its slot whether
+/// reserved or not; a position-less item takes the lowest still-unclaimed slot **reserved for
+/// its grid identity** (`COALESCE(folded_onto_id, id)` of the placed card equal to the
+/// reserved card's — a foil-★ fills its base's gap), else the lowest slot neither filled nor
+/// reserved (a binder whose free slots are all reserved is full for it).
+pub(super) async fn place_in(
     txn: &DatabaseTransaction,
     binder: &binder::Model,
     placements: &[(Option<i32>, FinishKey)],
@@ -153,7 +164,7 @@ async fn place_in(
         ));
     }
 
-    // Occupancy, read under the binder lock.
+    // Occupancy and reservations, read under the binder lock.
     let occupied: BTreeSet<i32> = BinderCard::find()
         .select_only()
         .column(binder_card::Column::Position)
@@ -163,6 +174,7 @@ async fn place_in(
         .await?
         .into_iter()
         .collect();
+    let reserved: BTreeMap<i32, i32> = reserved_slots(txn, binder.id).await?.into_iter().collect();
     let mut taken: HashSet<i32> = occupied.iter().copied().collect();
     for (position, _) in placements {
         if let Some(position) = position {
@@ -174,24 +186,66 @@ async fn place_in(
             taken.insert(*position);
         }
     }
+
+    // The reserved slots per grid identity (ascending) and each placed card's grid — read
+    // only when a position-less item could claim a reservation.
+    let mut reserved_by_grid: HashMap<i32, VecDeque<i32>> = HashMap::new();
+    let mut placed_grids: HashMap<i32, i32> = HashMap::new();
+    if !reserved.is_empty() && placements.iter().any(|(position, _)| position.is_none()) {
+        let mut ids: Vec<i32> = reserved.values().copied().collect();
+        ids.extend(placements.iter().map(|(_, (card_id, _))| *card_id));
+        ids.sort_unstable();
+        ids.dedup();
+        let grids = grid_ids(txn, &ids).await?;
+        let grid = |id: i32| grids.get(&id).copied().unwrap_or(id);
+        for (&position, &card_id) in &reserved {
+            reserved_by_grid
+                .entry(grid(card_id))
+                .or_default()
+                .push_back(position);
+        }
+        placed_grids = placements
+            .iter()
+            .map(|(_, (card_id, _))| (*card_id, grid(*card_id)))
+            .collect();
+    }
+
     let mut next_free = 0;
     let mut positions = Vec::with_capacity(placements.len());
-    for (position, _) in placements {
+    for (position, (card_id, _)) in placements {
         let position = match position {
             Some(position) => *position,
             None => {
-                while taken.contains(&next_free) {
-                    next_free += 1;
+                // A slot reserved for this printing's grid row, lowest first.
+                let mut claimed = None;
+                if let Some(grid) = placed_grids.get(card_id)
+                    && let Some(queue) = reserved_by_grid.get_mut(grid)
+                {
+                    while let Some(slot) = queue.pop_front() {
+                        if !taken.contains(&slot) {
+                            claimed = Some(slot);
+                            break;
+                        }
+                    }
                 }
-                if next_free >= MAX_BINDER_SLOTS {
-                    return Err(AppError::Validation(format!(
-                        "the binder is full ({MAX_BINDER_SLOTS} slots)"
-                    )));
+                match claimed {
+                    Some(slot) => slot,
+                    None => {
+                        while taken.contains(&next_free) || reserved.contains_key(&next_free) {
+                            next_free += 1;
+                        }
+                        if next_free >= MAX_BINDER_SLOTS {
+                            return Err(AppError::Validation(format!(
+                                "the binder is full ({MAX_BINDER_SLOTS} slots, reserved slots \
+                                 included)"
+                            )));
+                        }
+                        next_free
+                    }
                 }
-                taken.insert(next_free);
-                next_free
             }
         };
+        taken.insert(position);
         positions.push(position);
     }
 
@@ -200,6 +254,14 @@ async fn place_in(
     } else {
         0
     };
+
+    // The reservations the copies land on end here.
+    let landed: Vec<i32> = positions
+        .iter()
+        .copied()
+        .filter(|p| reserved.contains_key(p))
+        .collect();
+    release_slots(txn, binder.id, &landed).await?;
 
     let created = now();
     let rows: Vec<binder_card::ActiveModel> = positions
@@ -216,8 +278,34 @@ async fn place_in(
             },
         )
         .collect();
-    BinderCard::insert_many(rows).exec(txn).await?;
+    for chunk in rows.chunks(INSERT_CHUNK) {
+        BinderCard::insert_many(chunk.to_vec()).exec(txn).await?;
+    }
     Ok((positions, added))
+}
+
+/// Rows per multi-row statement (and ids per `IN (…)` read) — under SQLite's bind limit
+/// with room to spare.
+const INSERT_CHUNK: usize = 500;
+
+/// `(card id → grid id)` for `ids` (a card whose row is gone is absent).
+async fn grid_ids(txn: &DatabaseTransaction, ids: &[i32]) -> Result<HashMap<i32, i32>, AppError> {
+    let mut grids = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(INSERT_CHUNK) {
+        let rows: Vec<(i32, Option<i32>)> = Card::find()
+            .select_only()
+            .column(card::Column::Id)
+            .column(card::Column::FoldedOntoId)
+            .filter(card::Column::Id.is_in(chunk.iter().copied()))
+            .into_tuple()
+            .all(txn)
+            .await?;
+        grids.extend(
+            rows.into_iter()
+                .map(|(id, folded)| (id, grid_id(id, folded))),
+        );
+    }
+    Ok(grids)
 }
 
 /// The linked half of a placement: lock the caller's collection rows for the placed cards,
@@ -403,7 +491,7 @@ async fn set_position(
         .rows_affected)
 }
 
-/// The move/swap on the binder's write transaction. A swap parks the source on a slot no
+/// The move/swap on the binder's write transaction (a reservation on `to` is released). A swap parks the source on a slot no
 /// real position uses (`-1`) so the unique `(binder_id, position)` index — checked per
 /// statement on both backends — never sees two rows on one slot.
 async fn move_in(
@@ -428,5 +516,7 @@ async fn move_in(
     } else if set_position(txn, binder_id, from, to).await? == 0 {
         return Err(AppError::NotFound("slot is empty".to_string()));
     }
+    // A copy now fills `to`: a reservation there ends (`from` was filled, so it had none).
+    release_slots(txn, binder_id, &[to]).await?;
     Ok(())
 }

@@ -17,9 +17,9 @@ use crate::analytics_cache::HoldingsSurface;
 use crate::entities::prelude::User;
 use crate::entities::user;
 
-const PW: &str = "correct-horse-battery-staple";
+pub(super) const PW: &str = "correct-horse-battery-staple";
 
-async fn call(
+pub(super) async fn call(
     app: &TestApp,
     method: &str,
     uri: &str,
@@ -30,7 +30,12 @@ async fn call(
     (status, out)
 }
 
-async fn bare(app: &TestApp, method: &str, uri: &str, token: &str) -> (StatusCode, Value) {
+pub(super) async fn bare(
+    app: &TestApp,
+    method: &str,
+    uri: &str,
+    token: &str,
+) -> (StatusCode, Value) {
     let (status, _, body) = send(
         app,
         Request::builder()
@@ -45,7 +50,7 @@ async fn bare(app: &TestApp, method: &str, uri: &str, token: &str) -> (StatusCod
 }
 
 /// `n` real card external ids from the seeded catalog.
-async fn sample_card_ids(app: &Router, n: usize) -> Vec<String> {
+pub(super) async fn sample_card_ids(app: &Router, n: usize) -> Vec<String> {
     let (status, _, body) = send(app, get("/api/games/mtg/cards?page_size=25")).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
     let data = body["data"].as_array().expect("cards");
@@ -56,17 +61,17 @@ async fn sample_card_ids(app: &Router, n: usize) -> Vec<String> {
         .collect()
 }
 
-async fn create_binder(app: &TestApp, token: &str, body: Value) -> Value {
+pub(super) async fn create_binder(app: &TestApp, token: &str, body: Value) -> Value {
     let (status, out) = call(app, "POST", "/api/binders/mtg", token, body).await;
     assert_eq!(status, StatusCode::OK, "create binder failed: {out:?}");
     out
 }
 
-fn id_of(binder: &Value) -> i64 {
+pub(super) fn id_of(binder: &Value) -> i64 {
     binder["id"].as_i64().expect("binder id")
 }
 
-async fn place(
+pub(super) async fn place(
     app: &TestApp,
     token: &str,
     binder: i64,
@@ -83,7 +88,7 @@ async fn place(
     .await
 }
 
-async fn get_binder(app: &TestApp, token: &str, binder: i64) -> Value {
+pub(super) async fn get_binder(app: &TestApp, token: &str, binder: i64) -> Value {
     let (status, _, out) = send(
         app,
         get_with_bearer(&format!("/api/binders/mtg/{binder}"), token),
@@ -94,7 +99,7 @@ async fn get_binder(app: &TestApp, token: &str, binder: i64) -> Value {
 }
 
 /// The collection's `(quantity, foil_quantity)` for a card.
-async fn owned(app: &TestApp, token: &str, card: &str) -> (i64, i64) {
+pub(super) async fn owned(app: &TestApp, token: &str, card: &str) -> (i64, i64) {
     let (status, _, out) = send(
         app,
         get_with_bearer(&format!("/api/collection/mtg/cards/{card}"), token),
@@ -107,7 +112,7 @@ async fn owned(app: &TestApp, token: &str, card: &str) -> (i64, i64) {
     )
 }
 
-async fn adjust(app: &TestApp, token: &str, card: &str, delta: i64) {
+pub(super) async fn adjust(app: &TestApp, token: &str, card: &str, delta: i64) {
     let (status, out) = call(
         app,
         "POST",
@@ -119,7 +124,7 @@ async fn adjust(app: &TestApp, token: &str, card: &str, delta: i64) {
     assert_eq!(status, StatusCode::OK, "{out:?}");
 }
 
-async fn user_id(app: &TestApp, email: &str) -> i32 {
+pub(super) async fn user_id(app: &TestApp, email: &str) -> i32 {
     User::find()
         .filter(user::Column::Email.eq(email))
         .one(&app.state.db)
@@ -147,7 +152,7 @@ async fn collection_version(app: &TestApp, user: i32) -> String {
     key.rsplit_once(':').expect("dated key").0.to_owned()
 }
 
-async fn create_key(app: &TestApp, access: &str, scope: &str) -> String {
+pub(super) async fn create_key(app: &TestApp, access: &str, scope: &str) -> String {
     let (status, body) = call(
         app,
         "POST",
@@ -160,7 +165,7 @@ async fn create_key(app: &TestApp, access: &str, scope: &str) -> String {
     body["key"].as_str().expect("key").to_string()
 }
 
-async fn set_username(app: &TestApp, token: &str, name: &str) -> String {
+pub(super) async fn set_username(app: &TestApp, token: &str, name: &str) -> String {
     let (status, out) = call(
         app,
         "PUT",
@@ -173,7 +178,7 @@ async fn set_username(app: &TestApp, token: &str, name: &str) -> String {
     out["handle"].as_str().expect("handle").to_string()
 }
 
-fn slot_positions(detail: &Value) -> Vec<i64> {
+pub(super) fn slot_positions(detail: &Value) -> Vec<i64> {
     detail["slots"]
         .as_array()
         .expect("slots")
@@ -182,7 +187,7 @@ fn slot_positions(detail: &Value) -> Vec<i64> {
         .collect()
 }
 
-fn slot_at(detail: &Value, position: i64) -> &Value {
+pub(super) fn slot_at(detail: &Value, position: i64) -> &Value {
     detail["slots"]
         .as_array()
         .expect("slots")

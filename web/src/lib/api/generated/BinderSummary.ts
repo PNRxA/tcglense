@@ -21,4 +21,9 @@ unpriced_count: number,
  * Slots flagged `missing_from_collection` (always `0` for a standalone binder); `null` on
  * a public read.
  */
-missing_count: number | null, };
+missing_count: number | null, 
+/**
+ * Reserved (empty) slots listed in `reserved` — never copies, so never in `card_count`
+ * or the value; `null` on a public read.
+ */
+reserved_count: number | null, };

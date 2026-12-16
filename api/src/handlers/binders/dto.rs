@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::handlers::shared::CardResponse;
 
+use super::import::ImportBinderRequest;
+
 // ---------- Response DTOs ----------
 
 /// A card in a binder's list tile: one of its first few filled slots (by position).
@@ -87,6 +89,20 @@ pub struct BinderSummary {
     /// Slots flagged `missing_from_collection` (always `0` for a standalone binder); `null` on
     /// a public read.
     pub missing_count: Option<i64>,
+    /// Reserved (empty) slots listed in `reserved` — never copies, so never in `card_count`
+    /// or the value; `null` on a public read.
+    pub reserved_count: Option<i64>,
+}
+
+/// A reserved, empty slot: a gap a set/product import left for a printing the owner doesn't
+/// have yet. Not a copy — it counts toward nothing but itself, and the first copy of that
+/// printing placed without a position (or any card placed or moved onto it) takes it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BinderReservedSlot {
+    pub position: i32,
+    /// The printing the slot waits for.
+    pub card: CardResponse,
 }
 
 /// The full single-binder view: header, the owner's handle (null until a username is set),
@@ -108,6 +124,10 @@ pub struct BinderDetail {
     pub handle: Option<String>,
     pub summary: BinderSummary,
     pub slots: Vec<BinderSlot>,
+    /// The owner's reserved (empty) slots by position — **always empty on a public read**
+    /// (in a linked binder a gap says what the owner lacks). A reservation whose catalog card
+    /// is gone is left out (it still holds its slot until cleared).
+    pub reserved: Vec<BinderReservedSlot>,
     #[schema(value_type = String, format = DateTime)]
     pub created_at: DateTimeUtc,
     #[schema(value_type = String, format = DateTime)]
@@ -150,7 +170,8 @@ pub struct CardBinderRef {
 
 /// Body of `POST /api/binders/{game}`. `linked` is required and can never be changed later.
 /// `color` defaults to a neutral grey, `rows`/`cols` to 3; making it public needs a username
-/// first (`409`).
+/// first (`409`). `import` fills the new binder from a set or a sealed product in the same
+/// transaction — a refused import creates nothing.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(deny_unknown_fields)]
@@ -175,6 +196,9 @@ pub struct CreateBinderRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub is_public: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub import: Option<ImportBinderRequest>,
 }
 
 /// Body of `PATCH /api/binders/{game}/{binder_id}`: each field optional (absent = unchanged);

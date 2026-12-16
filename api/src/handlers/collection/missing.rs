@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, JoinType, QueryFilter,
-    QuerySelect, RelationTrait,
+    QuerySelect, RelationTrait, Select,
 };
 
 use crate::entities::prelude::{Card, CardSet, CollectionItem};
@@ -116,13 +116,26 @@ async fn held_rows(
         .await?)
 }
 
-/// The grid printings of `codes` (built on [`catalog_cards`], like every card grid).
+/// **A set's printings**, the one definition: its grid rows — [`catalog_cards`] (so a folded
+/// foil-★ is not a printing of its own) narrowed by `set_code`. The missing fold below and
+/// the binder set import (`handlers::binders::import`) both start here.
+pub(crate) fn set_grid_query(game: &str, codes: &[String]) -> Select<card::Entity> {
+    catalog_cards(game).filter(card::Column::SetCode.is_in(codes.iter().map(String::as_str)))
+}
+
+/// The grid row a held printing covers: `COALESCE(folded_onto_id, id)` — a held foil-★
+/// covers the base it folds onto.
+pub(crate) fn grid_id(id: i32, folded_onto_id: Option<i32>) -> i32 {
+    folded_onto_id.unwrap_or(id)
+}
+
+/// The grid printings of `codes` ([`set_grid_query`]).
 async fn set_printings(
     db: &DatabaseConnection,
     game: &str,
     codes: &[String],
 ) -> Result<Vec<Printing>, AppError> {
-    Ok(catalog_cards(game)
+    Ok(set_grid_query(game, codes)
         .select_only()
         .column(card::Column::Id)
         .column(card::Column::SetCode)
@@ -130,7 +143,6 @@ async fn set_printings(
         .column(card::Column::CollectorNumberInt)
         .column(card::Column::PriceUsd)
         .column(card::Column::PriceUsdFoil)
-        .filter(card::Column::SetCode.is_in(codes.iter().map(String::as_str)))
         .into_model::<Printing>()
         .all(db)
         .await?)
@@ -139,7 +151,7 @@ async fn set_printings(
 /// The grid ids the held rows cover: a held foil-★ covers the base it folds onto.
 fn covered_ids(held: &[(i32, String, Option<i32>)]) -> HashSet<i32> {
     held.iter()
-        .map(|(id, _, folded_onto)| folded_onto.unwrap_or(*id))
+        .map(|(id, _, folded_onto)| grid_id(*id, *folded_onto))
         .collect()
 }
 

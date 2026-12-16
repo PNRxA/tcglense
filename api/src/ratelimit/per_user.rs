@@ -114,6 +114,22 @@ impl UserRoute {
             return Self::Analytics;
         }
 
+        // Binders: importing a set's / sealed product's contents (`{binder_id}/import`, up to
+        // the 1,080-slot cap in one transaction, a linked binder's collection reads and adds
+        // included) is a bulk write the size of an import, so the import's bucket; its dry run
+        // (`import/preview`) plans the same thing against the whole collection without
+        // writing — the analytics' shape. (Create-with-import charges `Import` in-handler.)
+        if let Some(rest) = path.strip_prefix("/api/binders/")
+            && let Some((_game, tail)) = rest.split_once('/')
+        {
+            if tail == "import/preview" {
+                return Self::Analytics;
+            }
+            if let Some((_binder, "import")) = tail.split_once('/') {
+                return Self::Import;
+            }
+        }
+
         if let Some(rest) = path.strip_prefix("/api/decks/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
@@ -600,6 +616,29 @@ mod tests {
             UserRoute::from_path("/api/u/alice-0001/decks/7/collection"),
             UserRoute::Import
         );
+        // A binder import lays a whole set into one transaction; its dry run plans it
+        // against the collection without writing. Every other binder route stays General.
+        assert_eq!(
+            UserRoute::from_path("/api/binders/mtg/7/import"),
+            UserRoute::Import
+        );
+        assert_eq!(
+            UserRoute::from_path("/api/binders/mtg/import/preview"),
+            UserRoute::Analytics
+        );
+        for general in [
+            "/api/binders/mtg",
+            "/api/binders/mtg/7",
+            "/api/binders/mtg/7/cards",
+            "/api/binders/mtg/7/reservations",
+            "/api/binders/mtg/import",
+        ] {
+            assert_eq!(
+                UserRoute::from_path(general),
+                UserRoute::General,
+                "{general}"
+            );
+        }
 
         // The whole-collection × full-history analytics reads + the export streams
         // (CSV and the uncapped card-list drains, the wish-list twin included) are the
