@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Check } from '@lucide/vue'
+import PlayCardImage from '@/components/play/table/PlayCardImage.vue'
 import { cardImageUrl, type ImageSize } from '@/lib/api'
 import { SITE_NAME } from '@/lib/seo'
 import {
@@ -52,6 +53,12 @@ const props = withDefaults(
      * pile's tile hints at them instead — `PlayZonePile`).
      */
     marks?: boolean
+    /**
+     * Load the printing progressively over this (smaller, already-drawn) rendition of the same
+     * face — the hover preview's `small`, since the table it was hovered on drew exactly that.
+     * Absent everywhere else: a table thumbnail stays one plain `<img>` (`PlayCardImage`).
+     */
+    placeholderSize?: ImageSize
   }>(),
   {
     size: 'normal',
@@ -82,14 +89,25 @@ const face = computed(() => {
   return faces[props.card.face_index] ?? faces[0] ?? null
 })
 
-const imageUrl = computed(() => {
+function printingUrl(size: ImageSize): string | null {
   const d = def.value
   if (!d?.card_id || !d.has_image) return null
   // `back_image` is the wire's answer to "does face 1 have art of its own"; without it the
   // front image is the right picture for both faces.
   const faceParam = props.card.face_index === 1 && d.back_image ? 1 : undefined
-  return cardImageUrl(d.game || props.game, d.card_id, props.size, faceParam)
-})
+  return cardImageUrl(d.game || props.game, d.card_id, size, faceParam)
+}
+
+const imageUrl = computed(() => printingUrl(props.size))
+/** The same face at the placeholder's size, so the stand-in is never another face's art. */
+const placeholderUrl = computed(() =>
+  props.placeholderSize ? printingUrl(props.placeholderSize) : null,
+)
+
+/** No picture to show: the name on the muted card shape (also a progressive load that failed). */
+const NAME_PLACEHOLDER =
+  'bg-muted text-muted-foreground absolute inset-0 grid place-items-center p-1 text-center ' +
+  'text-[0.6rem] leading-tight'
 
 const label = computed(() => {
   const base = cardAriaLabel(props.card)
@@ -169,7 +187,19 @@ const powerToughness = computed(() => {
             {{ powerToughness ?? '' }}
           </span>
         </div>
-        <!-- 3. The printing. -->
+        <!-- 3. The printing — progressively where a placeholder is asked for, keyed on the image
+          so a different card never inherits the last one's elements (or its art). -->
+        <PlayCardImage
+          v-else-if="imageUrl && placeholderUrl"
+          :key="imageUrl"
+          :src="imageUrl"
+          :placeholder-src="placeholderUrl"
+          :alt="cardName(card)"
+        >
+          <template #fallback>
+            <div :class="NAME_PLACEHOLDER">{{ cardName(card) }}</div>
+          </template>
+        </PlayCardImage>
         <img
           v-else-if="imageUrl"
           :src="imageUrl"
@@ -178,12 +208,7 @@ const powerToughness = computed(() => {
           draggable="false"
           class="h-full w-full object-contain"
         />
-        <div
-          v-else
-          class="bg-muted text-muted-foreground absolute inset-0 grid place-items-center p-1 text-center text-[0.6rem] leading-tight"
-        >
-          {{ cardName(card) }}
-        </div>
+        <div v-else :class="NAME_PLACEHOLDER">{{ cardName(card) }}</div>
       </div>
     </div>
 

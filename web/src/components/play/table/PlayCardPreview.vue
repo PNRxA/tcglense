@@ -94,6 +94,7 @@ const oracle = computed(() =>
           }"
           :game="table.store.game"
           size="large"
+          placeholder-size="small"
           :interactive="false"
         />
         <div
