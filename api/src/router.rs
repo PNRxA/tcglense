@@ -48,7 +48,7 @@ use crate::{
             list_set_cards, list_set_drops, list_set_subtypes, list_sets, market_trends,
             open_product, preview_cards, product_card_sections, product_cards, product_containers,
             product_contents, product_ev, product_facets, product_image, product_prices,
-            scan_cards, set_icon,
+            scan_cards, set_icon, set_stats,
         },
         cli_auth::{cli_authorize, cli_token},
         collection::{
@@ -866,6 +866,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/games/{game}/sets/{code}/subtypes",
             get(list_set_subtypes),
         )
+        // One set's catalog statistics (`handlers::catalog::set_stats`): its colour, rarity,
+        // curve, type, keyword, artist and reprint mix and its cost to complete — the same for
+        // every visitor, so CDN + ETag cached with the set's other reads.
+        .route("/api/games/{game}/sets/{code}/stats", get(set_stats))
         .route("/api/games/{game}/cards", get(list_cards))
         // The card search's whole result set as a `.txt` download. `export` is a static
         // segment, so it wins over `/cards/{id}` in axum and can never be read as a
