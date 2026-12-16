@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
-import { Swords } from '@lucide/vue'
+import { RouterLink } from 'vue-router'
+import { ChartColumn, Swords } from '@lucide/vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import DeckRecordTable from '@/components/life/DeckRecordTable.vue'
@@ -8,7 +9,7 @@ import LifeSignInPrompt from '@/components/life/LifeSignInPrompt.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useLifeDeckRecordsQuery } from '@/composables/useLifeCounter'
 import { WIN_RATE_MIN_GAMES } from '@/lib/lifeLayout'
-import { lifeDeckStatsPath, lifePath, toolsPath } from '@/lib/tools'
+import { lifeDeckStatsPath, lifePath, lifePlayStatsPath, toolsPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -54,6 +55,12 @@ usePageMeta({
         <p class="text-muted-foreground mt-2">
           Every {{ gameName }} deck you've linked to a tracked game, and how it has done. A win rate
           is only quoted once a deck has {{ WIN_RATE_MIN_GAMES }} games behind it.
+          <RouterLink
+            :to="lifePlayStatsPath(game)"
+            class="text-foreground inline-flex items-center gap-1 font-medium hover:underline"
+          >
+            <ChartColumn class="size-4" aria-hidden="true" /> Play stats
+          </RouterLink>
         </p>
       </header>
 

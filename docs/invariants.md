@@ -2642,6 +2642,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   is written only by those two cores, and a seat is a deck xor a commander. No MCP tool takes a
   layout or a rotation: `update_life_player` patches over the seat `PUT`'s full replace and
   always resends the stored rotation. Extend a core, never a tool, when the rules change.
+  **Play stats** (`life/play_stats/`, `GET …/life/stats`) keep two scopes apart: *games you
+  tracked* (every finished session, no seat attribution) and *seats playing your decks* — exactly
+  the per-deck record's seat set (finished, a result, a `deck_id` ownership-scoped to the caller's
+  decks for the game), pinned by test to sum to `deck_records_for`. There is no "this seat is me"
+  marker, so nothing may widen that set; a lent deck's second seat counts, flagged as
+  `shared_table_games`. Events are aggregated in grouped SQL (`SUM(delta)` per chain equals the fold,
+  since every stored delta is the real movement), never loaded per row; a knockout's source comes
+  from commander damage only (21 from one source, `counters::COMMANDER_DAMAGE_LETHAL`), and an
+  orphaned source is "unknown", never an error. Analytics rate class.
 
 ## Tools: leagues
 
