@@ -15,6 +15,7 @@
 mod harness;
 
 mod alerts;
+mod almanac;
 mod api_keys;
 mod art_tags;
 mod binder_import;
