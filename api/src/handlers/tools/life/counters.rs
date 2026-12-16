@@ -60,6 +60,12 @@ pub(crate) const OPTIONAL_COUNTERS: &[&str] = &[
 /// rendering — the same job [`LIFE_MAX`] does for life.
 pub(crate) const COUNTER_MAX: i32 = 999;
 
+/// Commander damage from **one** source that is lethal, and lethal poison. Only ever read to
+/// *describe* a finished game (the play stats' loss causes) or suggest a result — mirrored by
+/// `lethalAt` in `web/src/lib/lifeCounters.ts`.
+pub(crate) const COMMANDER_DAMAGE_LETHAL: i32 = 21;
+pub(crate) const POISON_LETHAL: i32 = 10;
+
 /// The formats whose games open with the commander-damage matrix on. Matched case-insensitively
 /// against the session's free-form `format` label, and mirrored by `defaultCountersFor` in
 /// `web/src/lib/lifeCounters.ts`.
