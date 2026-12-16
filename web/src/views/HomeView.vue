@@ -8,6 +8,7 @@ import {
   Bot,
   Boxes,
   CalendarDays,
+  ChartColumn,
   ChartPie,
   ChevronRight,
   CircleCheck,
@@ -159,6 +160,14 @@ const otherFeatures: FeatureLink[] = [
       "What's moving across every card and sealed product — biggest gainers and losers, " +
       'market breadth, and trends by rarity, price tier and set.',
     to: '/trends',
+  },
+  {
+    icon: ChartColumn,
+    title: 'Catalog statistics',
+    description:
+      'The whole catalog by the numbers — how the game has grown over time, its record ' +
+      'holders, and the colour pie in practice.',
+    to: '/stats',
   },
   {
     icon: CalendarDays,

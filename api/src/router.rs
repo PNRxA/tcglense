@@ -13,6 +13,10 @@ use axum::{
 };
 use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 
+use crate::handlers::catalog::{
+    almanac_color_pie, almanac_function_tags, almanac_records, almanac_timeline,
+};
+
 use crate::{
     error::AppError,
     handlers::{
@@ -909,6 +913,17 @@ pub fn build_router(state: AppState) -> Router {
         // two date slices and memoised in-process; the same for every visitor, so CDN + ETag
         // cached with the rest.
         .route("/api/games/{game}/trends", get(market_trends))
+        // The catalog almanac (`handlers::catalog::almanac`): catalog-shape statistics —
+        // the timeline, the records, the colour pie, the function tags — computed once per
+        // catalog epoch and memoised in-process; the same for every visitor, so CDN + ETag
+        // cached with the rest.
+        .route("/api/games/{game}/stats/timeline", get(almanac_timeline))
+        .route("/api/games/{game}/stats/records", get(almanac_records))
+        .route("/api/games/{game}/stats/color-pie", get(almanac_color_pie))
+        .route(
+            "/api/games/{game}/stats/function-tags",
+            get(almanac_function_tags),
+        )
         // Catalog artist & art-tag statistics (`handlers::catalog::artist_stats`): computed
         // once per catalog epoch and memoised in-process; the same for every visitor.
         .route("/api/games/{game}/stats/artists", get(artist_stats))
