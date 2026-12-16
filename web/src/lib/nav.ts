@@ -35,7 +35,7 @@ import { trendsPath } from '@/lib/trends'
  * by hand. That is exactly how Decks, Alerts and the Keyword glossary each reached one nav and
  * not the others: three copies mean three chances to forget one, and nothing fails when you
  * do. A destination added here appears on every surface at once, and prefetch warming is
- * *derived* — `itemWarmTargets` flattens the same resolved tree the templates render — so the
+ * *derived* — `groupWarmTargets` flattens the same resolved tree the templates render — so the
  * warm list cannot drift from the links either (a declared `prefetch` field would just be the
  * old bug re-admitted as schema).
  *
@@ -58,10 +58,21 @@ export interface NavLink {
   label: string
   to: string
   kind?: 'leaf' | 'index'
+  /** The destination's own glyph. Which glyph names a destination is meaning, not styling;
+   * how big it is and whether a surface shows it at all stays with the consumer. */
+  icon?: Component
   /** The destination's maturity tag (a tool still in alpha), carried so every surface that
    * links it can show the same chip. Semantic — what the link leads to — not styling. */
   stage?: ToolStage
 }
+
+/**
+ * One row an item expands into for one game, as `gameLinks` writes it. Only `to` is required:
+ * a row sits under its game's heading, so by default it is named and drawn as the item itself
+ * ("Cards" under "Magic: The Gathering") and `resolveItem` fills `label` and `icon` from the
+ * item. An expansion that lists several distinct destinations (Tools) names each row.
+ */
+export type GameLink = Omit<NavLink, 'label'> & { label?: string }
 
 /** One destination in the IA — a landing, plus the per-game rows it expands into. */
 export interface NavItem {
@@ -69,10 +80,11 @@ export interface NavItem {
   id: string
   label: string
   icon: Component
-  /** The all-games landing: the item's own destination. */
+  /** The all-games landing: the item's own destination. The menus link it only when no game
+   * expands the item (see `resolveGroup`); the footer always does. */
   landing: string
   /** Per-game expansion. Omitted = the item is a single link everywhere. */
-  gameLinks?: (game: Game) => NavLink[]
+  gameLinks?: (game: Game) => GameLink[]
   /** Mirrors `requiresAuth` in the router. Metadata, not a visibility switch — both navs
    * deliberately show these signed out and let the route do the prompting. */
   auth?: boolean
@@ -90,10 +102,10 @@ export type NavRoot =
   | { kind: 'menu'; id: string; label: string; icon: Component; groups: NavGroup[] }
   | { kind: 'link'; item: NavItem }
 
-/** The common expansion: one row per game, under the item's own base path. */
+/** The common expansion: one row per game, under the item's own base path, named as the item. */
 const perGame =
   (base: string) =>
-  (game: Game): NavLink[] => [{ label: game.name, to: `${base}/${game.id}` }]
+  (game: Game): GameLink[] => [{ to: `${base}/${game.id}` }]
 
 export const NAV: readonly NavRoot[] = [
   {
@@ -134,7 +146,7 @@ export const NAV: readonly NavRoot[] = [
             label: 'Preconstructed decks',
             icon: Boxes,
             landing: '/precons',
-            gameLinks: (game) => [{ label: game.name, to: preconsPath(game.id) }],
+            gameLinks: (game) => [{ to: preconsPath(game.id) }],
           },
           {
             id: 'trends',
@@ -143,7 +155,7 @@ export const NAV: readonly NavRoot[] = [
             label: 'Market trends',
             icon: TrendingUp,
             landing: '/trends',
-            gameLinks: (game) => [{ label: game.name, to: trendsPath(game.id) }],
+            gameLinks: (game) => [{ to: trendsPath(game.id) }],
           },
           {
             id: 'stats',
@@ -151,7 +163,7 @@ export const NAV: readonly NavRoot[] = [
             label: 'Statistics',
             icon: ChartColumn,
             landing: STATS_HUB_PATH,
-            gameLinks: (game) => [{ label: game.name, to: statsPath(game.id) }],
+            gameLinks: (game) => [{ to: statsPath(game.id) }],
           },
           {
             id: 'releases',
@@ -161,7 +173,7 @@ export const NAV: readonly NavRoot[] = [
             label: 'Release calendar',
             icon: CalendarDays,
             landing: '/releases',
-            gameLinks: (game) => [{ label: game.name, to: releasesPath(game.id) }],
+            gameLinks: (game) => [{ to: releasesPath(game.id) }],
           },
           {
             id: 'keywords',
@@ -177,7 +189,7 @@ export const NAV: readonly NavRoot[] = [
             label: 'Comprehensive Rules',
             icon: Scale,
             landing: '/rules',
-            gameLinks: (game) => [{ label: game.name, to: rulesPath(game.id) }],
+            gameLinks: (game) => [{ to: rulesPath(game.id) }],
           },
         ],
       },
@@ -254,10 +266,11 @@ export const NAV: readonly NavRoot[] = [
             landing: '/tools',
             // The one bespoke expansion, and the reason `gameLinks` is a function rather than
             // a base path: a game's tools come from the `lib/tools` registry, so each tool is
-            // linked directly (with a small number of tools the hop through the game index
-            // buys nothing) and the index trails as the "…and the rest" row. A game with no
-            // tools returns nothing and `resolveItem` drops it — extending the tools seam
-            // rather than forking a second copy of it here.
+            // linked directly under its own name and glyph (with a small number of tools the
+            // hop through the game index buys nothing) and the index trails as the "…and the
+            // rest" row. That row needn't name the game: it sits under the game's heading. A
+            // game with no tools returns nothing and `resolveItem` drops it — extending the
+            // tools seam rather than forking a second copy of it here.
             gameLinks: (game) => {
               const tools = toolsFor(game.id)
               if (tools.length === 0) return []
@@ -265,9 +278,10 @@ export const NAV: readonly NavRoot[] = [
                 ...tools.map((tool) => ({
                   label: tool.name,
                   to: toolPath(game.id, tool.slug),
+                  icon: tool.icon,
                   stage: tool.stage,
                 })),
-                { label: `All ${game.name} tools`, to: toolsPath(game.id), kind: 'index' },
+                { label: 'All tools', to: toolsPath(game.id), kind: 'index' },
               ]
             },
           },
@@ -282,15 +296,34 @@ export const NAV: readonly NavRoot[] = [
   },
 ]
 
-/** An item with its per-game expansion applied — games that expand to nothing are gone. */
+/** An item with its per-game expansion applied — games that expand to nothing are gone, and
+ * every row carries its label and icon (the item's own unless the expansion named them). */
 export interface ResolvedItem {
   item: NavItem
   perGame: Array<{ game: Game; links: NavLink[] }>
 }
 
+/** One game's rows within a group: every item's expansion for that game, in item order. */
+export interface GameSection {
+  game: Game
+  links: NavLink[]
+}
+
+/**
+ * A group as the menus render it: **by game**, not by item. Each game is named once, as the
+ * heading over its rows, rather than repeated under every item it narrows. `standalone` holds
+ * the items no game expanded — Scan, which has no per-game rows, and every item while the
+ * games query is unresolved or failed — and each of those is linked once by its landing, so
+ * no destination becomes unreachable in a degraded state. An item some game did expand is
+ * *not* standalone: its rows already cover it, and its all-games landing stays one click away
+ * on those pages (and in the footer).
+ */
 export interface ResolvedGroup {
   group: NavGroup
-  items: ResolvedItem[]
+  /** In games-query order; a game that expands nothing in this group is absent. */
+  sections: GameSection[]
+  /** In registry order, after the sections. */
+  standalone: NavItem[]
 }
 
 /**
@@ -306,26 +339,49 @@ export function resolveItem(item: NavItem, games: readonly Game[]): ResolvedItem
   return {
     item,
     perGame: games
-      .map((game) => ({ game, links: expand(game) }))
+      .map((game) => ({
+        game,
+        links: expand(game).map((link) => ({
+          ...link,
+          label: link.label ?? item.label,
+          icon: link.icon ?? item.icon,
+        })),
+      }))
       .filter((entry) => entry.links.length > 0),
   }
 }
 
+/** Regroup a group's items by game — the shape both navs render (see `ResolvedGroup`). */
 export function resolveGroup(group: NavGroup, games: readonly Game[]): ResolvedGroup {
-  return { group, items: group.items.map((item) => resolveItem(item, games)) }
+  const resolved = group.items.map((item) => resolveItem(item, games))
+  const sections = games
+    .map((game) => ({
+      game,
+      links: resolved.flatMap(
+        (entry) => entry.perGame.find((expansion) => expansion.game.id === game.id)?.links ?? [],
+      ),
+    }))
+    .filter((section) => section.links.length > 0)
+  const standalone = resolved
+    .filter((entry) => entry.perGame.length === 0)
+    .map((entry) => entry.item)
+  return { group, sections, standalone }
 }
 
-/** Every route chunk worth warming for an item: its landing plus each per-game link. Derived
- * from the resolved tree the templates render, so the two can't disagree. */
+/** Every route chunk worth warming for an item, as a menu links it: its per-game rows, or its
+ * landing when it has none. Derived from the resolved tree the templates render, so the two
+ * can't disagree. */
 export function itemWarmTargets(resolved: ResolvedItem): string[] {
-  return [
-    resolved.item.landing,
-    ...resolved.perGame.flatMap((entry) => entry.links.map((link) => link.to)),
-  ]
+  const rows = resolved.perGame.flatMap((entry) => entry.links.map((link) => link.to))
+  return rows.length > 0 ? rows : [resolved.item.landing]
 }
 
+/** Every link a group renders — its sections' rows, then its standalone landings. */
 export function groupWarmTargets(resolved: ResolvedGroup): string[] {
-  return resolved.items.flatMap(itemWarmTargets)
+  return [
+    ...resolved.sections.flatMap((section) => section.links.map((link) => link.to)),
+    ...resolved.standalone.map((item) => item.landing),
+  ]
 }
 
 /** Every item across the tree, in registry order — the list the specs sweep. */

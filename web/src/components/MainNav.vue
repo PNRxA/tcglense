@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/navigation-menu'
 import ToolStageChip from '@/components/tools/ToolStageChip.vue'
 import { useNav } from '@/composables/useNav'
-import { groupWarmTargets, type ResolvedItem } from '@/lib/nav'
+import { groupWarmTargets } from '@/lib/nav'
 import { prefetchRouteChunks } from '@/lib/prefetch'
 
 // The top-bar primary nav: "Browse" (the published catalog), "Your library" (your own
@@ -38,8 +38,15 @@ import { prefetchRouteChunks } from '@/lib/prefetch'
 // the router, it is not a visibility switch).
 const { roots } = useNav()
 
-/** The item's per-game rows, flattened — one `<li>` each, in registry order. */
-const itemLinks = (resolved: ResolvedItem) => resolved.perGame.flatMap((entry) => entry.links)
+/** A game heading's id. A game is named once per menu group, so root + group + game is unique
+ * across every panel (and `nav-` keeps it apart from the drawer's `mnav-` ids). */
+const headingId = (rootId: string, groupId: string, gameId: string) =>
+  `nav-${rootId}-${groupId}-${gameId}`
+
+// A multi-group column heading is small caps, so it reads as a tier above the game headings
+// (plain muted labels) beneath it.
+const groupHeadingClass =
+  'text-muted-foreground px-2 pb-1 text-xs font-medium tracking-wide uppercase'
 
 // Prefetch the target route's JS chunk on hover/focus so the click lands on an
 // already-loaded view (see lib/prefetch.ts — chunks only, never data/images).
@@ -47,7 +54,7 @@ const router = useRouter()
 const warm = (to: RouteLocationRaw) => prefetchRouteChunks(router, to)
 
 // A dropdown opens 300ms–1s before the click that follows: warm the whole panel's
-// landing + per-game chunks then, since those links only exist in the DOM while open.
+// chunks then, since those links only exist in the DOM while open.
 // reka emits the opening item's `value` (empty string on close), which is why each menu
 // item carries `:value="root.id"`.
 //
@@ -85,77 +92,84 @@ function warmRoot(value: string) {
                UserMenu already carries — MainNav dropdowns are left-aligned, so no end-0. -->
           <NavigationMenuContent class="absolute top-full w-auto">
             <!-- Columns come from the group count, never from the root's id. Every menu is
-                 one group today, so each renders as a single-column dropdown; w-64 is about
-                 the width a catalog column had in the old two-column panel, room for
-                 "Preconstructed decks" and an indented "All Magic: The Gathering tools"
-                 without wrapping. A multi-group menu would still get the two-column
-                 panel: 34rem is two comfortable ~16.5rem columns, which under an early
-                 trigger ends well short of the 1024px lg viewport where MainNav first
-                 appears. -->
+                 one group today, so each renders as a single-column dropdown. Rows are one
+                 tier — icon + label — so w-56 is room for the longest of them ("Preconstructed
+                 decks", "Play online" + its chip) and the "Magic: The Gathering" heading
+                 without wrapping. A multi-group menu would get a two-column panel: 29rem is
+                 two such columns plus the gap, which under an early trigger ends well short
+                 of the 1024px lg viewport where MainNav first appears. -->
             <div
               class="grid gap-x-4"
-              :class="root.groups.length > 1 ? 'w-[34rem] grid-cols-2' : 'w-64 grid-cols-1'"
+              :class="root.groups.length > 1 ? 'w-[29rem] grid-cols-2' : 'w-56 grid-cols-1'"
             >
-              <ul
-                v-for="{ group, items } in root.groups"
+              <div
+                v-for="{ group, sections, standalone } in root.groups"
                 :key="group.id"
-                class="grid content-start gap-1"
+                data-nav-group
+                class="flex flex-col"
               >
                 <!-- A single-group menu needs no column heading: its trigger already names
                      it, and "Tools › Tools › Tools" was the result of rendering one anyway. -->
-                <li v-if="root.groups.length > 1">
-                  <p class="text-muted-foreground px-2 pb-1 text-xs font-medium">
-                    {{ group.label }}
+                <p v-if="root.groups.length > 1" :class="groupHeadingClass">
+                  {{ group.label }}
+                </p>
+                <!-- One section per game: the game is named once, as a plain label (there is
+                     no per-game hub to link it to), and its rows are a list labelled by it.
+                     Rows sit flush — a divider per row would be noise in a list this short —
+                     and only a section boundary gets one. -->
+                <div
+                  v-for="(section, index) in sections"
+                  :key="section.game.id"
+                  :class="index > 0 ? 'mt-1 border-t pt-1' : undefined"
+                >
+                  <p
+                    :id="headingId(root.id, group.id, section.game.id)"
+                    class="text-muted-foreground px-2 pt-1 pb-0.5 text-xs font-medium"
+                  >
+                    {{ section.game.name }}
                   </p>
-                </li>
-                <template v-for="(entry, index) in items" :key="entry.item.id">
-                  <!-- Every item after the column's first is fenced off by a divider, the
-                       way Sealed and Scan already were. -->
-                  <li :class="index > 0 ? 'mt-1 border-t pt-2' : ''">
-                    <!-- Override on the wrapper so cn()/tailwind-merge resolves the
-                         flex-col→flex-row + gap conflict deterministically (not via CSS
-                         order). -->
-                    <NavigationMenuLink as-child class="flex-row items-center gap-2 font-medium">
+                  <ul :aria-labelledby="headingId(root.id, group.id, section.game.id)">
+                    <li v-for="link in section.links" :key="link.to">
+                      <!-- Override on the wrapper so cn()/tailwind-merge resolves the
+                           flex-col→flex-row + gap conflict deterministically (not via CSS
+                           order). `kind: 'index'` is the "…and the rest" row (a game's own
+                           tools page), muted so it reads as a footnote to the rows above it
+                           rather than a peer of them. -->
+                      <NavigationMenuLink as-child class="flex-row items-center gap-2 py-1.5">
+                        <RouterLink
+                          :to="link.to"
+                          :class="link.kind === 'index' ? 'text-muted-foreground' : undefined"
+                          @pointerenter="warm(link.to)"
+                          @focusin="warm(link.to)"
+                        >
+                          <component :is="link.icon" v-if="link.icon" aria-hidden="true" />
+                          {{ link.label }}
+                          <ToolStageChip v-if="link.stage" :stage="link.stage" />
+                        </RouterLink>
+                      </NavigationMenuLink>
+                    </li>
+                  </ul>
+                </div>
+                <!-- The items no game expanded (Scan; every item while the games query is
+                     unresolved), each linked once by its all-games landing. -->
+                <ul
+                  v-if="standalone.length"
+                  :class="sections.length ? 'mt-1 border-t pt-1' : undefined"
+                >
+                  <li v-for="item in standalone" :key="item.id">
+                    <NavigationMenuLink as-child class="flex-row items-center gap-2 py-1.5">
                       <RouterLink
-                        :to="entry.item.landing"
-                        @pointerenter="warm(entry.item.landing)"
-                        @focusin="warm(entry.item.landing)"
+                        :to="item.landing"
+                        @pointerenter="warm(item.landing)"
+                        @focusin="warm(item.landing)"
                       >
-                        <component :is="entry.item.icon" aria-hidden="true" />
-                        <!-- The item's own name, on the link to its all-games landing. It
-                             used to say "Browse all games" under a separate per-item
-                             heading; with the items grouped under Browse / Your library
-                             that heading is gone, and three rows all reading "Browse all
-                             games" told you nothing about which was Cards. Naming the row
-                             is also exactly what the drawer does, so the two surfaces now
-                             read identically. -->
-                        {{ entry.item.label }}
+                        <component :is="item.icon" aria-hidden="true" />
+                        {{ item.label }}
                       </RouterLink>
                     </NavigationMenuLink>
                   </li>
-                  <!-- The per-game expansion, indented under the item it narrows so the two
-                       tiers read apart (pl-8 lands the text under the label above, past the
-                       icon column). `kind: 'index'` is the "…and the rest" row (a game's own
-                       tools page), muted so it reads as a footnote to the links above it
-                       rather than a peer of them. -->
-                  <li v-for="link in itemLinks(entry)" :key="link.to">
-                    <NavigationMenuLink as-child>
-                      <RouterLink
-                        :to="link.to"
-                        :class="[
-                          'flex-row items-center gap-2 pl-8',
-                          link.kind === 'index' ? 'text-muted-foreground' : '',
-                        ]"
-                        @pointerenter="warm(link.to)"
-                        @focusin="warm(link.to)"
-                      >
-                        {{ link.label }}
-                        <ToolStageChip v-if="link.stage" :stage="link.stage" />
-                      </RouterLink>
-                    </NavigationMenuLink>
-                  </li>
-                </template>
-              </ul>
+                </ul>
+              </div>
             </div>
           </NavigationMenuContent>
         </NavigationMenuItem>
