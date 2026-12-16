@@ -21,6 +21,11 @@ export function preconsPath(game: string): string {
   return `/decks/${encodeURIComponent(game)}/precons`
 }
 
+/** One precon's page, addressed by its slug. */
+export function preconPath(game: string, slug: string): string {
+  return `${preconsPath(game)}/${encodeURIComponent(slug)}`
+}
+
 /** A game's precon catalog stats page (`GET /api/games/{game}/stats/precons`). */
 export function preconStatsPath(game: string): string {
   return `/stats/${encodeURIComponent(game)}/precons`

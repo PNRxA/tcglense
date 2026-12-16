@@ -7,6 +7,7 @@ import type {
   PreconDeck,
   PreconDeckDetail,
   PreconFacets,
+  PreconCatalogStats,
   PreconGroup,
 } from './generated'
 
@@ -27,6 +28,9 @@ import type {
 export type { CardPreconRef, PreconCardEntry, PreconDeck, PreconDeckDetail } from './generated'
 export type { PreconFaceCard, PreconFacets, PreconGroup, PreconSetRef } from './generated'
 export type { PreconTypeRef } from './generated'
+export type { PreconCatalogStats, PreconColorIdentityCount, PreconStaple } from './generated'
+export type { PreconStatsDeckRef, PreconValuableCard, PreconValueRow } from './generated'
+export type { PreconValueStats, PreconYearStats } from './generated'
 
 /** A page of precon decks plus pagination cursors. */
 export type PreconPage = Page<PreconDeck>
@@ -144,5 +148,18 @@ export function addPreconToCollection(
   return request<CollectionAddSummary>(`/api/decks/${g}/precons/${s}/collection`, {
     method: 'POST',
     token,
+  })
+}
+
+/** The catalog-wide precon stats (`GET /api/games/{game}/stats/precons`): staples, decks per
+ * year and type, colour-identity spread, estimated value vs MSRP and the priciest printings
+ * shipped. No parameters — one body per game, the same for every visitor (CDN + ETag cached);
+ * an unknown game is a 404. */
+export function getPreconCatalogStats(
+  game: string,
+  signal?: AbortSignal,
+): Promise<PreconCatalogStats> {
+  return request<PreconCatalogStats>(`/api/games/${encodeURIComponent(game)}/stats/precons`, {
+    signal,
   })
 }
