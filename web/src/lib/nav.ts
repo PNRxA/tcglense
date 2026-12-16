@@ -4,6 +4,7 @@ import {
   BookOpen,
   Boxes,
   CalendarDays,
+  ChartColumn,
   Code,
   Compass,
   Heart,
@@ -21,6 +22,7 @@ import type { Game } from '@/lib/api'
 import { preconsPath } from '@/lib/precons'
 import { releasesPath } from '@/lib/releases'
 import { rulesPath } from '@/lib/rules'
+import { STATS_HUB_PATH, statsPath } from '@/lib/statsPages'
 import { toolPath, toolsFor, toolsPath, type ToolStage } from '@/lib/tools'
 import { trendsPath } from '@/lib/trends'
 
@@ -142,6 +144,14 @@ export const NAV: readonly NavRoot[] = [
             icon: TrendingUp,
             landing: '/trends',
             gameLinks: (game) => [{ label: game.name, to: trendsPath(game.id) }],
+          },
+          {
+            id: 'stats',
+            // Catalog: aggregates over published card data, the same for every visitor.
+            label: 'Statistics',
+            icon: ChartColumn,
+            landing: STATS_HUB_PATH,
+            gameLinks: (game) => [{ label: game.name, to: statsPath(game.id) }],
           },
           {
             id: 'releases',

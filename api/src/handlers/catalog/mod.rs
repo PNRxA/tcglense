@@ -33,6 +33,8 @@ use crate::handlers::shared::{
 };
 use crate::scryfall::search::{cust_vals, escape_like, indexed_text_expr};
 
+/// Visible to the crate root so [`crate::state::AppState`] can hold the almanac memo.
+pub(crate) mod almanac;
 mod art_tags;
 mod boosters;
 mod cards;
@@ -118,6 +120,10 @@ pub use sets::{
 pub(crate) use sets::{dress_sets_in, set_detail, set_drop_page, set_rows, set_subtype_page};
 pub use status::{ingest_status, list_games};
 pub use trends::market_trends;
+
+// The catalog almanac's three handlers (`almanac`).
+pub use almanac::{almanac_color_pie, almanac_function_tags, almanac_records, almanac_timeline};
+
 // The catalog-info cores the MCP `get_catalog_info` tool shares with the REST handlers:
 // the card-data import status and the sealed-product type vocabulary.
 pub(crate) use products::product_types;
@@ -128,6 +134,10 @@ pub(crate) use status::ingest_status_for;
 // at `crate::handlers::catalog::__path_<fn>` (utoipa rewrites each handler path to its
 // sibling `__path_` struct, which lives in the private submodule where the handler is
 // defined). See `crate::openapi`.
+pub use almanac::{
+    __path_almanac_color_pie, __path_almanac_function_tags, __path_almanac_records,
+    __path_almanac_timeline,
+};
 pub use art_tags::{__path_card_art_tags, __path_list_art_tags};
 pub use boosters::{__path_open_product, __path_product_ev};
 pub use cards::{

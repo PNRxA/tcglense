@@ -594,18 +594,31 @@ async fn seed_rulings(db: &DatabaseConnection) -> Result<u64, IngestError> {
         ),
     ];
 
+    // One Wizards ruling on Dummy Black Golem too, so the catalog almanac's "most rulings"
+    // record ranks more than one card offline.
+    let golem = catalog::BASE_ORACLE_IDS[2];
+    let golem_rulings: &[(&str, &str, &str)] = &[(
+        "wotc",
+        "2024-01-15",
+        "Dummy Black Golem's ability destroys every creature, including itself.",
+    )];
+
     let now = Utc::now();
     let models: Vec<card_ruling::ActiveModel> = rulings
         .iter()
-        .map(|(source, published_at, comment)| card_ruling::ActiveModel {
-            id: NotSet,
-            game: Set(GAME.to_string()),
-            oracle_id: Set(catalog::REPRINT_ORACLE_ID.to_string()),
-            source: Set(source.to_string()),
-            published_at: Set(published_at.to_string()),
-            comment: Set(comment.to_string()),
-            created_at: Set(now),
-        })
+        .map(|ruling| (catalog::REPRINT_ORACLE_ID, ruling))
+        .chain(golem_rulings.iter().map(|ruling| (golem, ruling)))
+        .map(
+            |(oracle_id, (source, published_at, comment))| card_ruling::ActiveModel {
+                id: NotSet,
+                game: Set(GAME.to_string()),
+                oracle_id: Set(oracle_id.to_string()),
+                source: Set(source.to_string()),
+                published_at: Set(published_at.to_string()),
+                comment: Set(comment.to_string()),
+                created_at: Set(now),
+            },
+        )
         .collect();
 
     CardRuling::delete_many()

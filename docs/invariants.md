@@ -3911,6 +3911,53 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 
 Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
 
+## Catalog statistics (almanac)
+
+- **One eligibility seam.** `GET /api/games/{game}/stats/{timeline,records,color-pie,function-tags}`
+  (`handlers::catalog::almanac`) count only what `almanac/eligibility.rs` `classify` admits —
+  a listed row (read through `catalog_cards`, so no folded foil-★), paper (printing and set),
+  English, a game-card layout (`EXCLUDED_LAYOUTS`), a counted set type (`EXCLUDED_SET_TYPES`),
+  dated (own date, else the set's) and released by `as_of` — and every figure reads that one
+  verdict; set releases use its twin `set_release`. A new rule goes there (and into
+  `AlmanacExcluded`, so the payload says what it cut), never into one figure. Joke sets
+  (`DESIGN_EXCLUDED_SET_TYPES`) count as printings only — never a card's design, a record or a
+  colour-pie entry.
+- **Two units, never mixed.** A *printing* counts in its own release year; a *card* (an
+  `oracle_id`, a printing without one its own card) once, in the year of its **first** counted
+  printing, its design facts read off its newest (non-`★`) counted printing (`almanac/fold.rs`)
+  — so a reprint never dilutes a later year. Lands are out of the mana value, colour and
+  colour-pie figures (counted in `lands`); an average over nothing is `null`, never `0`.
+- **No clock beyond stored dates.** `as_of` is the card sync's `ingest_state` finish time (the
+  `default_cards` row), never `now()`: future-dated printings and the `partial_year` are judged
+  against it, so the bodies are a pure function of the database and stable for the CDN and
+  `ETag`.
+- **Computed once per catalog epoch, never per request.** One keyset-paged pass over the listed
+  printings (selected columns only, each page folded and dropped — rules text never
+  accumulates), a grouped rulings count, per-tag keyset reads on `card_oracle_tags`'
+  `(game, tag_slug, oracle_id)` index — no SQL join, no per-row subplan, no `.paginate()` —
+  then pure folds in Rust; only record holders are hydrated. All four bodies come out of that
+  one computation, memoised per game (`almanac/cache.rs`, `AppState::almanac`) under the
+  game's price epoch + `BODY_TTL`, single-flight per game; an error is never memoised. **Every
+  writer of an input (cards, sets, rulings, tags, the ingest stamp) bumps that epoch when it
+  finishes**: the sync tick (after all its datasets), the dummy seed
+  (`tasks::seed_dummy_catalog` — it runs after `/api/ready` answers, so a read can land
+  mid-seed) and the no-sync boot's derived passes (after the foil fold). A new catalog writer
+  that skips the bump serves a stale almanac for up to the TTL.
+- **Function tags: the whole vocabulary, read through the tag engine's seam.**
+  `stats/function-tags` keyset-walks every `card_oracle_tags` row through `OracleTags`'
+  `TagKind` mapping columns (never a second listing core), keeping only rows whose oracle id
+  is a counted card as interned `(tag, card)` ids — no strings retained — and counts there:
+  lands **included** (unlike the colour pie), rarity = the card's first counted printing's,
+  card type = the front face's.
+- **Unknown is not zero.** No oracle tags imported → the colour pie and the function-tag
+  stats answer `available: false`
+  (a `200`, no tags); a record with nothing to rank (no rulings imported …) is listed in
+  `unavailable`, never a row of zeros; a curated tag the data lacks is in `missing_tags`.
+- **The same answer for every visitor:** public catalog cache group (CDN + `ETag`), per-IP
+  `PublicCatalog` limited, no query parameters. Not an MCP tool.
+
+Rationale: [`tradeoffs.md` § Catalog statistics (almanac)](./tradeoffs.md#catalog-statistics-almanac).
+
 ## Comprehensive Rules
 
 - **The vendored file is Wizards' text, byte-for-byte.**
