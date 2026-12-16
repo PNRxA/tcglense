@@ -44,7 +44,7 @@ use crate::{
             list_set_cards, list_set_drops, list_set_subtypes, list_sets, market_trends,
             open_product, preview_cards, product_card_sections, product_cards, product_containers,
             product_contents, product_ev, product_facets, product_image, product_prices,
-            scan_cards, set_icon,
+            reprint_stats, scan_cards, set_icon,
         },
         cli_auth::{cli_authorize, cli_token},
         collection::{
@@ -909,6 +909,9 @@ pub fn build_router(state: AppState) -> Router {
         // two date slices and memoised in-process; the same for every visitor, so CDN + ETag
         // cached with the rest.
         .route("/api/games/{game}/trends", get(market_trends))
+        // Reprint statistics (`handlers::catalog::reprints`): one fold of the listed printings
+        // per price epoch, memoised; public and CDN + ETag cached like the trends.
+        .route("/api/games/{game}/stats/reprints", get(reprint_stats))
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))

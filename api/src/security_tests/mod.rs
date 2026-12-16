@@ -103,6 +103,7 @@ mod readiness;
 mod refresh;
 mod registration;
 mod releases;
+mod reprint_stats;
 mod request_body;
 mod request_params;
 mod rules;

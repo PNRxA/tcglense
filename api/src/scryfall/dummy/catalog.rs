@@ -140,6 +140,24 @@ const ZETA_SET: SetDef = SetDef {
     parent: None,
 };
 
+/// An old expansion and a recent masters set for the reprint statistics
+/// (`handlers::catalog::reprints`): a card reprinted across both, one reprinted only long ago,
+/// one never reprinted, and two basic lands printed in each — see [`reprint_watch_cards`].
+const ORIGINS_SET: SetDef = SetDef {
+    code: "dmo",
+    name: "Dummy Origins",
+    set_type: "expansion",
+    released: "2003-10-03",
+    parent: None,
+};
+const REMASTERED_SET: SetDef = SetDef {
+    code: "dmr",
+    name: "Dummy Remastered",
+    set_type: "masters",
+    released: "2025-11-14",
+    parent: None,
+};
+
 /// Collector numbers of the dummy Zeta Set cards: two in each of Scryfall's sections —
 /// Photocopy Cards (1–121), Photocopy Negatives (122–242), Color Banding Cards (243–363).
 const ZETA_SECTION_NUMBERS: [i32; 6] = [1, 2, 122, 123, 243, 244];
@@ -642,6 +660,152 @@ fn reprint_card(set: &SetDef, n: i32) -> ScryfallCard {
     card
 }
 
+/// One printing for [`reprint_watch_cards`]: a fixed oracle id, name, type and USD price.
+#[allow(clippy::too_many_arguments)]
+fn watch_printing(
+    set: &SetDef,
+    n: i32,
+    oracle: &str,
+    name: &str,
+    rarity: &'static str,
+    type_line: &str,
+    usd: &str,
+    usd_foil: Option<&str>,
+) -> ScryfallCard {
+    SeedCard {
+        external_id: card_id(set.code, n),
+        oracle_id: Some(oracle.to_string()),
+        name: name.to_string(),
+        set_code: set.code,
+        set_name: set.name,
+        released: set.released,
+        collector_number: n.to_string(),
+        rarity,
+        layout: "normal",
+        mana_cost: None,
+        cmc: Some(0.0),
+        type_line: Some(type_line.to_string()),
+        oracle_text: None,
+        colors: vec![],
+        prices: Prices {
+            usd: Some(usd.to_string()),
+            usd_foil: usd_foil.map(str::to_string),
+            usd_etched: None,
+            eur: None,
+            tix: None,
+        },
+        card_faces: None,
+    }
+    .into_scryfall()
+}
+
+/// The reprint statistics' offline cases (`handlers::catalog::reprints`), in their own two
+/// sets so no other seeded set's contents move: an idol printed three times across both (the
+/// most-reprinted list and the widest price gap), a tome reprinted only within the old set
+/// (due for a reprint), a monolith printed once (never reprinted), and Plains and Island in
+/// each set (the basic lands, ranked apart).
+fn reprint_watch_cards() -> Vec<ScryfallCard> {
+    const IDOL: &str = "dummy-oracle-idol-0001";
+    const TOME: &str = "dummy-oracle-tome-0001";
+    const PLAINS: &str = "dummy-oracle-plains-0001";
+    const ISLAND: &str = "dummy-oracle-island-0001";
+    let idol = "Dummy Timeworn Idol";
+    let tome = "Dummy Forgotten Tome";
+    vec![
+        watch_printing(
+            &ORIGINS_SET,
+            1,
+            IDOL,
+            idol,
+            "rare",
+            "Artifact",
+            "18.00",
+            Some("40.00"),
+        ),
+        watch_printing(&ORIGINS_SET, 2, TOME, tome, "rare", "Sorcery", "9.00", None),
+        watch_printing(
+            &ORIGINS_SET,
+            3,
+            TOME,
+            tome,
+            "rare",
+            "Sorcery",
+            "11.00",
+            None,
+        ),
+        watch_printing(
+            &ORIGINS_SET,
+            4,
+            "dummy-oracle-monolith-0001",
+            "Dummy Lone Monolith",
+            "mythic",
+            "Artifact",
+            "95.00",
+            None,
+        ),
+        watch_printing(
+            &ORIGINS_SET,
+            5,
+            PLAINS,
+            "Plains",
+            "common",
+            "Basic Land — Plains",
+            "0.15",
+            None,
+        ),
+        watch_printing(
+            &ORIGINS_SET,
+            6,
+            ISLAND,
+            "Island",
+            "common",
+            "Basic Land — Island",
+            "0.15",
+            None,
+        ),
+        watch_printing(
+            &REMASTERED_SET,
+            1,
+            IDOL,
+            idol,
+            "rare",
+            "Artifact",
+            "6.50",
+            Some("12.00"),
+        ),
+        watch_printing(
+            &REMASTERED_SET,
+            2,
+            PLAINS,
+            "Plains",
+            "common",
+            "Basic Land — Plains",
+            "0.10",
+            None,
+        ),
+        watch_printing(
+            &REMASTERED_SET,
+            3,
+            ISLAND,
+            "Island",
+            "common",
+            "Basic Land — Island",
+            "0.10",
+            None,
+        ),
+        watch_printing(
+            &REMASTERED_SET,
+            4,
+            IDOL,
+            idol,
+            "mythic",
+            "Artifact",
+            "22.00",
+            None,
+        ),
+    ]
+}
+
 /// Token printings in the token child set.
 const DUMMY_TOKENS: i32 = 5;
 
@@ -844,6 +1008,9 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
         cards.push(card);
     }
 
+    // The reprint statistics' cases, in two sets of their own.
+    cards.extend(reprint_watch_cards());
+
     cards
 }
 
@@ -858,6 +1025,8 @@ pub(super) fn dummy_sets(cards: &[ScryfallCard]) -> Vec<ScryfallSet> {
         &TOKEN_SET,
         &SECRET_LAIR_SET,
         &ZETA_SET,
+        &ORIGINS_SET,
+        &REMASTERED_SET,
     ]
     .into_iter()
     .map(|def| ScryfallSet {

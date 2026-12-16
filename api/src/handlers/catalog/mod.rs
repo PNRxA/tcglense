@@ -46,6 +46,8 @@ mod prices;
 pub(crate) mod product_index_cache;
 mod products;
 mod releases;
+/// Visible to the crate root so [`crate::state::AppState`] can hold the reprint-stats memo.
+pub(crate) mod reprints;
 mod rules;
 mod rulings;
 mod scan;
@@ -107,6 +109,7 @@ pub(crate) use releases::{
     ReleaseCalendarResponse, ReleaseParams, SecretLairDropReleaseResponse, SetReleaseResponse,
     release_calendar,
 };
+pub use reprints::reprint_stats;
 pub use rules::{get_rule, list_rules};
 pub(crate) use rulings::card_ruling_list;
 pub use rulings::card_rulings;
@@ -144,6 +147,7 @@ pub use products::{
     __path_product_facets, __path_product_prices,
 };
 pub use releases::__path_list_releases;
+pub use reprints::__path_reprint_stats;
 pub use rules::{__path_get_rule, __path_list_rules};
 pub use rulings::__path_card_rulings;
 pub use scan::__path_scan_cards;

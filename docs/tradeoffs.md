@@ -3486,6 +3486,29 @@ interesting decisions are the ones *not* taken:
   history — exactly the full-history scan this design avoids. If wanted, it belongs in a
   per-day rollup written by the tick, not in a read.
 
+## Reprint statistics
+
+- **Grid printings, not the `prints:` leaf's count.** The leaf counts a folded foil-★ row as a
+  printing; this surface ranks and links printings as the catalog lists them, so it follows
+  `catalog_cards`. Tokens, art series, memorabilia (gold-bordered reproductions) and oversized
+  cards are excluded because they would otherwise top the lists without being reprints of a
+  card anyone plays.
+- **Basic lands apart.** Basics have hundreds of printings each and would fill the
+  most-reprinted list; they get their own `basic_lands` list instead of a silent exclusion.
+- **A fixed $5 scope for "due" and "never reprinted".** Unscoped, both lists are dominated by
+  cheap 1990s cards nobody is asking to see reprinted; a cheapest-printing floor keeps the
+  lists to cards with demand. No parameter: the body is one memo per game, like the trends'
+  closed parameter space. "Due" lists only reprinted cards so it doesn't repeat "never
+  reprinted"; the Reserved List is excluded from both (it can't be reprinted).
+- **The gap guard reuses the trends' constants.** It also drops a few real bulk-common vs
+  premium-printing gaps (a 5¢ low needs a $25 high to trip it); a placeholder price topping the
+  list is the worse failure.
+- **A full pass per epoch, folded in Rust**, mirroring the trends' card metadata read: a
+  `GROUP BY oracle_id` would need a second pass for the per-printing extremes and hydration,
+  and the pass runs at most once per price update (CDN-shielded). The memo mirrors
+  `trends/cache.rs` locally rather than extracting a shared helper (a candidate once a third
+  per-epoch catalog memo appears).
+
 ## Images & assets
 
 - **Image caching:** the proxy mechanics (lazy first-view download to
