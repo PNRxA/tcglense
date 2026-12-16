@@ -539,6 +539,14 @@ const router = createRouter({
       component: () => import('@/views/StatsTagsView.vue'),
       props: (route) => ({ game: route.params.game, kind: 'art' }),
     },
+    // Statistics: each game's reprint watch (most reprinted, due for a reprint, the Reserved
+    // List, price gaps). Public catalog data, no parameters.
+    {
+      path: '/stats/:game/reprints',
+      name: 'stats-reprints',
+      component: () => import('@/views/ReprintStatsView.vue'),
+      props: true,
+    },
     {
       path: '/stats/:game/artists',
       name: 'stats-artists',

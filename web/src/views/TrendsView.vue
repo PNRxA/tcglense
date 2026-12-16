@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { useGameName } from '@/composables/useCatalog'
 import { useMarketTrends } from '@/composables/useTrends'
 import { bucketColor } from '@/lib/holdingBreakdown'
+import { reprintsPath } from '@/lib/reprints'
 import { usePageMeta } from '@/lib/seo'
 import {
   DEFAULT_TREND_WINDOW,
@@ -64,6 +65,12 @@ usePageMeta({
         <p class="text-muted-foreground mt-2 text-sm">
           {{ dateLine ?? 'What moved across every priced card and sealed product.' }}
         </p>
+        <RouterLink
+          :to="reprintsPath(game)"
+          class="text-muted-foreground hover:text-foreground mt-1 inline-block text-xs underline-offset-2 hover:underline"
+        >
+          Reprint watch →
+        </RouterLink>
       </div>
       <div class="flex max-w-full flex-wrap items-center gap-2">
         <SetsScopeToggle v-model="showSealed" collected-label="Singles" second-label="Sealed" />

@@ -22,6 +22,7 @@ describe('STATS_PAGES', () => {
       ['color-pie', 'Colour pie in practice', '/stats/mtg/color-pie'],
       ['function-tags', 'Function tags', '/stats/mtg/function-tags'],
       ['tags', 'Browse tags', '/stats/mtg/tags/function'],
+      ['reprints', 'Reprint watch', '/stats/mtg/reprints'],
       ['artists', 'Artists & art', '/stats/mtg/artists'],
     ])
   })
@@ -43,6 +44,7 @@ describe('STATS_PAGES', () => {
       ['color-pie', 'stats-color-pie', 'mtg', false],
       ['function-tags', 'stats-function-tags', 'mtg', false],
       ['tags', 'stats-tags-function', 'mtg', false],
+      ['reprints', 'stats-reprints', 'mtg', false],
       ['artists', 'stats-artists', 'mtg', false],
     ])
   })
