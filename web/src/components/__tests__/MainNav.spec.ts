@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Game } from '@/lib/api'
-import { NAV, itemWarmTargets, resolveItem, type NavRoot } from '@/lib/nav'
+import { NAV, groupWarmTargets, resolveGroup, type NavRoot } from '@/lib/nav'
 import MainNav from '../MainNav.vue'
 
 // Every menu in the real registry is one group, so the template's multi-group (two-column)
@@ -20,6 +20,14 @@ vi.mock('@/lib/nav', async (importOriginal) => {
     },
   }
 })
+
+// Spy on chunk warming so a test can compare what a panel warms with what it renders.
+const prefetch = vi.hoisted(() => ({ calls: [] as string[] }))
+vi.mock('@/lib/prefetch', () => ({
+  prefetchRouteChunks: (_router: unknown, to: string) => {
+    prefetch.calls.push(to)
+  },
+}))
 
 // reka-ui's navigation-menu viewport measures its content with ResizeObserver, which
 // jsdom doesn't implement — stub it so opening a menu doesn't throw.
@@ -94,11 +102,17 @@ function hasTrigger(wrapper: Awaited<ReturnType<typeof mountNav>>, label: string
 /** The menu roots, swept from the registry so a third one is covered without an edit. */
 const MENU_ROOTS = NAV.filter((root) => root.kind === 'menu')
 
-/** Every href a menu root's registry entry says it should render, for one game. */
-function expectedHrefs(root: (typeof MENU_ROOTS)[number]): string[] {
-  return root.groups.flatMap((group) =>
-    group.items.flatMap((item) => itemWarmTargets(resolveItem(item, [MTG]))),
-  )
+/** Every href a menu root's registry entry says it should render, for the given games. */
+function expectedHrefs(root: (typeof MENU_ROOTS)[number], games: Game[] = [MTG]): string[] {
+  return root.groups.flatMap((group) => groupWarmTargets(resolveGroup(group, games)))
+}
+
+/** The open panel's hrefs, in DOM order. */
+function panelHrefs(wrapper: Awaited<ReturnType<typeof mountNav>>): string[] {
+  return wrapper
+    .find('[data-slot="navigation-menu-content"]')
+    .findAll('a')
+    .map((a) => a.attributes('href') ?? '')
 }
 
 async function openPanel(wrapper: Awaited<ReturnType<typeof mountNav>>, label: string) {
@@ -129,19 +143,29 @@ describe('MainNav', () => {
   // against the registry's own resolved tree rather than a hand-written list of hrefs —
   // a fourth copy of the IA in a spec file would drift exactly the way the three
   // hand-written navs did. A destination added to `lib/nav.ts` is asserted here for
-  // free; one silently dropped from the template fails here.
+  // free; one silently dropped from (or duplicated in) the template fails here. Both the
+  // one-game tree and the degraded no-games tree (every item a landing row) are swept.
   for (const root of MENU_ROOTS) {
-    it(`renders every registry destination under the ${root.label} panel`, async () => {
-      const wrapper = await mountNav([MTG])
-      await openPanel(wrapper, root.label)
+    for (const games of [[MTG], []]) {
+      it(`renders exactly the ${root.label} panel's links (${games.length} games)`, async () => {
+        const wrapper = await mountNav(games)
+        await openPanel(wrapper, root.label)
 
-      const hrefs = expectedHrefs(root)
-      expect(hrefs.length).toBeGreaterThan(0)
-      for (const href of hrefs) {
-        expect(wrapper.find(`a[href="${href}"]`).exists(), `${root.id} → ${href}`).toBe(true)
-      }
-    })
+        const hrefs = expectedHrefs(root, games)
+        expect(hrefs.length).toBeGreaterThan(0)
+        expect(panelHrefs(wrapper)).toEqual(hrefs)
+      })
+    }
   }
+
+  it('warms exactly the links the opened panel renders', async () => {
+    const wrapper = await mountNav([MTG])
+    for (const root of MENU_ROOTS) {
+      prefetch.calls.length = 0
+      await openPanel(wrapper, root.label)
+      expect([...new Set(prefetch.calls)].sort()).toEqual([...panelHrefs(wrapper)].sort())
+    }
+  })
 
   it('keeps the catalog under Browse and your own stuff under Your library', async () => {
     const wrapper = await mountNav([MTG])
@@ -150,21 +174,21 @@ describe('MainNav', () => {
     let panel = wrapper.find('[data-slot="navigation-menu-content"]')
     expect(panel.exists()).toBe(true)
     // One group = one column with no heading: the trigger already names it.
-    expect(panel.findAll('ul')).toHaveLength(1)
+    expect(panel.findAll('[data-nav-group]')).toHaveLength(1)
     expect(panel.text()).not.toContain('Catalog')
-    expect(panel.find('a[href="/cards"]').exists()).toBe(true)
-    expect(panel.find('a[href="/keywords"]').exists()).toBe(true)
-    expect(panel.find('a[href="/collection"]').exists()).toBe(false)
+    expect(panel.find('a[href="/cards/mtg"]').exists()).toBe(true)
+    expect(panel.find('a[href="/keywords/mtg"]').exists()).toBe(true)
+    expect(panel.find('a[href="/collection/mtg"]').exists()).toBe(false)
     expect(panel.find('a[href="/scan"]').exists()).toBe(false)
 
     await openPanel(wrapper, 'Your library')
     panel = wrapper.find('[data-slot="navigation-menu-content"]')
-    expect(panel.findAll('ul')).toHaveLength(1)
-    expect(panel.find('a[href="/collection"]').exists()).toBe(true)
-    expect(panel.find('a[href="/decks"]').exists()).toBe(true)
-    expect(panel.find('a[href="/wishlist"]').exists()).toBe(true)
+    expect(panel.findAll('[data-nav-group]')).toHaveLength(1)
+    expect(panel.find('a[href="/collection/mtg"]').exists()).toBe(true)
+    expect(panel.find('a[href="/decks/mtg"]').exists()).toBe(true)
+    expect(panel.find('a[href="/wishlist/mtg"]').exists()).toBe(true)
     expect(panel.find('a[href="/scan"]').exists()).toBe(true)
-    expect(panel.find('a[href="/cards"]').exists()).toBe(false)
+    expect(panel.find('a[href="/cards/mtg"]').exists()).toBe(false)
   })
 
   describe('a multi-group menu', () => {
@@ -188,51 +212,84 @@ describe('MainNav', () => {
       await openPanel(wrapper, 'Merged')
 
       const panel = wrapper.find('[data-slot="navigation-menu-content"]')
-      const columns = panel.findAll('ul')
+      const columns = panel.findAll('[data-nav-group]')
       expect(columns).toHaveLength(2)
       expect(panel.find('.grid-cols-2').exists()).toBe(true)
       expect(columns[0]!.text()).toContain('Catalog')
       expect(columns[1]!.text()).toContain('Your library')
-      expect(columns[0]!.find('a[href="/cards"]').exists()).toBe(true)
-      expect(columns[1]!.find('a[href="/collection"]').exists()).toBe(true)
-      expect(columns[0]!.find('a[href="/collection"]').exists()).toBe(false)
-      expect(columns[1]!.find('a[href="/cards"]').exists()).toBe(false)
+      expect(columns[0]!.find('a[href="/cards/mtg"]').exists()).toBe(true)
+      expect(columns[1]!.find('a[href="/collection/mtg"]').exists()).toBe(true)
+      expect(columns[0]!.find('a[href="/collection/mtg"]').exists()).toBe(false)
+      expect(columns[1]!.find('a[href="/cards/mtg"]').exists()).toBe(false)
+      // Each column names the game once, with its own heading id.
+      const headingIds = panel
+        .findAll('ul[aria-labelledby]')
+        .map((ul) => ul.attributes('aria-labelledby'))
+      expect(new Set(headingIds).size).toBe(headingIds.length)
     })
   })
 
-  it('names each landing row after its own item, so the rows are told apart', async () => {
+  it('names the game once and labels each row by its item', async () => {
     const wrapper = await mountNav([MTG])
     await openPanel(wrapper, 'Browse')
 
-    // These rows used to read "Browse all games" / "All collections", which was fine while
-    // each item had its own heading above it. Grouping the items by Catalog / Your library
-    // took those headings away and left three Catalog rows all saying "Browse all games" —
-    // indistinguishable. The landing row carries the item's own name now, which is also
-    // exactly what the drawer renders, so the two surfaces read the same.
-    expect(wrapper.find('a[href="/cards"]').text()).toContain('Cards')
-    expect(wrapper.find('a[href="/sealed"]').text()).toContain('Sealed products')
-    expect(wrapper.find('a[href="/keywords"]').text()).toContain('Keyword glossary')
-    // The per-game expansion under a landing is still one row per game.
-    expect(wrapper.find('a[href="/cards/mtg"]').text()).toContain(MTG.name)
-
-    await openPanel(wrapper, 'Your library')
-    expect(wrapper.find('a[href="/collection"]').text()).toContain('Collection')
-    expect(wrapper.find('a[href="/decks"]').text()).toContain('Decks')
+    // The game used to be repeated under every item ("Cards / Magic: The Gathering",
+    // "Sealed products / Magic: The Gathering", …). It is one heading now, labelling the
+    // list of rows beneath it, and each row carries its item's name.
+    const panel = wrapper.find('[data-slot="navigation-menu-content"]')
+    expect(panel.text().split(MTG.name)).toHaveLength(2)
+    const list = panel.find('ul[aria-labelledby]')
+    const heading = panel.find(`#${list.attributes('aria-labelledby')}`)
+    expect(heading.text()).toBe(MTG.name)
+    // A plain label, not a control: there is no per-game hub to link it to.
+    expect(heading.element.tagName).toBe('P')
+    expect(list.find('a[href="/cards/mtg"]').text()).toBe('Cards')
+    expect(list.find('a[href="/sealed/mtg"]').text()).toBe('Sealed products')
+    expect(list.find('a[href="/keywords/mtg"]').text()).toBe('Keyword glossary')
+    expect(list.find('a[href="/cards/mtg"] svg').exists()).toBe(true)
+    // The all-games landing is not a row of its own beside them.
+    expect(panel.find('a[href="/cards"]').exists()).toBe(false)
   })
 
-  it('expands Tools to each tool plus its muted per-game index row', async () => {
+  it('links Scan on its own, outside the game section', async () => {
+    const wrapper = await mountNav([MTG])
+    await openPanel(wrapper, 'Your library')
+
+    const panel = wrapper.find('[data-slot="navigation-menu-content"]')
+    const section = panel.find('ul[aria-labelledby]')
+    expect(section.find('a[href="/collection/mtg"]').text()).toBe('Collection')
+    expect(section.find('a[href="/scan"]').exists()).toBe(false)
+    expect(panel.find('a[href="/scan"]').text()).toBe('Scan cards')
+  })
+
+  it('falls back to one landing row per item while no game is known', async () => {
+    const wrapper = await mountNav([])
+    await openPanel(wrapper, 'Browse')
+
+    const panel = wrapper.find('[data-slot="navigation-menu-content"]')
+    expect(panel.find('ul[aria-labelledby]').exists()).toBe(false)
+    expect(panel.find('a[href="/cards"]').text()).toBe('Cards')
+    expect(panel.find('a[href="/keywords"]').text()).toBe('Keyword glossary')
+  })
+
+  it('expands Tools to each tool plus a muted "All tools" index row', async () => {
     const wrapper = await mountNav([MTG])
     await openPanel(wrapper, 'Tools')
 
-    expect(wrapper.find('a[href="/tools"]').text()).toContain('Tools')
     const life = wrapper.find('a[href="/tools/mtg/life"]')
-    expect(life.exists()).toBe(true)
-    expect(life.text()).toContain('Life counter')
+    expect(life.text()).toBe('Life counter')
+    expect(life.find('svg').exists()).toBe(true)
+    // The stage chip rides the row it tags.
+    expect(wrapper.find('a[href="/tools/mtg/play"]').text()).toContain('Alpha')
+    expect(wrapper.find('a[href="/tools/mtg/life"]').text()).not.toContain('Alpha')
 
     // `kind: 'index'` renders muted, so the "…and the rest" row reads as a footnote to
-    // the tools above it rather than a peer of them.
+    // the tools above it rather than a peer of them. The game is the heading above it, so
+    // the row doesn't name it again.
     const index = wrapper.find('a[href="/tools/mtg"]')
-    expect(index.text()).toContain(`All ${MTG.name} tools`)
+    expect(index.text()).toBe('All tools')
     expect(index.classes()).toContain('text-muted-foreground')
+    // Its game's rows cover the Tools item, so the all-games landing isn't a row.
+    expect(wrapper.find('a[href="/tools"]').exists()).toBe(false)
   })
 })

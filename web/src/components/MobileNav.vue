@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ChevronRight, Menu } from '@lucide/vue'
+import { Menu } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import {
@@ -29,8 +29,9 @@ import { prefetchRouteChunks } from '@/lib/prefetch'
 //
 // It is deliberately FLAT — no accordion, no drill-in. An accordion would regress the
 // four highest-frequency destinations (Cards, Sealed, Collection, Wish list) from one tap
-// to two; at one game this is ~15 rows in a scrolling region, which is fine. That trade
-// was decided against, not overlooked.
+// to two. Each zone is regrouped by game (`resolveGroup`): the game is named once and its
+// rows sit beneath it, so at one game the scroll region is 16 rows under three zone
+// headings, which is fine. That trade was decided against, not overlooked.
 //
 // Real <RouterLink> anchors (via as-child / rendered directly) keep the links keyboard-
 // and middle-click-friendly. Unlike a DropdownMenu, a dialog does NOT auto-close when a
@@ -51,8 +52,9 @@ const zones = computed(() =>
 // looks like an omission, it isn't: the row below the fold and the button are the same
 // registry entry, so don't "fix" it by adding a duplicate row.
 const SCAN_ID = 'scan'
+// It has no per-game rows, so it always comes back as a standalone item.
 const scan = computed(() =>
-  zones.value.flatMap((zone) => zone.items).find((entry) => entry.item.id === SCAN_ID),
+  zones.value.flatMap((zone) => zone.standalone).find((item) => item.id === SCAN_ID),
 )
 
 // A `kind: 'link'` root (today: the API reference) has nothing to expand into, so it is
@@ -66,7 +68,8 @@ const bareLink = computed(
 // Touch has no hover, so warm every nav destination's JS chunk when the hamburger opens
 // (see lib/prefetch.ts — chunks only, never data/images). The tap-to-tap gap covers the
 // fetch. The list is DERIVED from the same resolved tree the template renders
-// (`groupWarmTargets` flattens landings + per-game links), so it cannot drift from the
+// (`groupWarmTargets` flattens every section row + standalone landing — Scan's included,
+// which the footer renders), so it cannot drift from the
 // links the way the hand-written tail of prefetch calls that used to live here did — no
 // path string appears in this file at all. Per-game links mostly map to one view chunk,
 // so iterating games costs nothing (import() dedupes).
@@ -104,13 +107,16 @@ watch(
 const focusRing =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ' +
   'focus-visible:ring-inset'
+// Two heading tiers that must read apart at a glance without costing a row each: the zone
+// is the small-caps divider, the game a quieter sentence-case label indented to the rows'
+// text column (pl-12 = px-4 + the 20px icon + gap-3) so it reads as belonging to them.
 const zoneHeadingClass =
-  'px-4 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground'
-const sectionLinkClass =
-  'flex h-12 items-center gap-3 px-4 text-base font-medium hover:bg-accent/50 ' +
-  `active:bg-accent transition-colors ${focusRing}`
-const gameLinkClass =
-  'flex min-h-11 items-center gap-2 py-2 pl-12 pr-4 text-[15px] leading-snug ' +
+  'px-4 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground'
+const gameHeadingClass = 'pl-12 pr-4 pb-0.5 text-xs text-muted-foreground'
+// One tier of rows: a 44px full-bleed tap strip, icon + label. Long labels wrap via
+// min-h + leading-snug, never truncate.
+const rowLinkClass =
+  'flex min-h-11 items-center gap-3 px-4 py-2 text-[15px] font-medium leading-snug ' +
   `hover:bg-accent/50 active:bg-accent transition-colors ${focusRing}`
 // px-3 matches the Scan button's has-[>svg]:px-3 content inset so the two rows share a
 // left edge; mx-0.5 on the icon centers the 16px glyph in the button icon's 20px column.
@@ -152,43 +158,55 @@ const docsLinkClass =
           <!-- The zone heading is the registry group's own label (Catalog / Your library
                / Tools) — a quiet divider, never a control: the rows below it are flat. -->
           <p :class="zoneHeadingClass">{{ zone.group.label }}</p>
-          <template v-for="entry in zone.items" :key="entry.item.id">
-            <!-- `scan` is promoted into the pinned footer button (see SCAN_ID above), so
-                 it is skipped here rather than rendered twice. -->
-            <div v-if="entry.item.id !== SCAN_ID">
-              <!-- The item title IS the landing link — 48px full-bleed tap strip with a
-                   trailing chevron signalling navigability. vue-router stamps
-                   aria-current="page" on the exact-active anchor automatically. -->
-              <RouterLink
-                :id="`mnav-${entry.item.id}`"
-                :to="entry.item.landing"
-                :class="sectionLinkClass"
-                exact-active-class="bg-accent text-accent-foreground"
-              >
-                <component :is="entry.item.icon" class="size-5" aria-hidden="true" />
-                {{ entry.item.label }}
-                <ChevronRight class="ml-auto size-4 text-muted-foreground" aria-hidden="true" />
-              </RouterLink>
-              <!-- aria-labelledby points at the landing link so SRs announce e.g.
-                   "Cards, list, 1 item". Rows are ≥44px; long game names wrap via
-                   min-h + leading-snug, never truncate. A game can expand to more than one
-                   row (Tools lists each tool plus its index), so the links are flattened. -->
-              <ul v-if="entry.perGame.length" :aria-labelledby="`mnav-${entry.item.id}`">
-                <template v-for="expansion in entry.perGame" :key="expansion.game.id">
-                  <li v-for="link in expansion.links" :key="link.to">
-                    <RouterLink
-                      :to="link.to"
-                      :class="gameLinkClass"
-                      exact-active-class="bg-accent text-accent-foreground font-medium"
-                    >
-                      {{ link.label }}
-                      <ToolStageChip v-if="link.stage" :stage="link.stage" />
-                    </RouterLink>
-                  </li>
-                </template>
-              </ul>
-            </div>
-          </template>
+          <!-- One section per game, named once. The heading is a plain label (there is no
+               per-game hub to link it to) and labels the list beneath it, so SRs announce
+               e.g. "Magic: The Gathering, list, 8 items". No trailing chevron: every row is
+               a link and there is no drill-in to signal. vue-router stamps
+               aria-current="page" on the exact-active anchor automatically. -->
+          <div
+            v-for="(section, j) in zone.sections"
+            :key="section.game.id"
+            :class="j > 0 ? 'pt-2' : undefined"
+          >
+            <p :id="`mnav-${zone.group.id}-${section.game.id}`" :class="gameHeadingClass">
+              {{ section.game.name }}
+            </p>
+            <ul :aria-labelledby="`mnav-${zone.group.id}-${section.game.id}`">
+              <li v-for="link in section.links" :key="link.to">
+                <RouterLink
+                  :to="link.to"
+                  :class="[rowLinkClass, link.kind === 'index' ? 'text-muted-foreground' : '']"
+                  exact-active-class="bg-accent text-accent-foreground"
+                >
+                  <component
+                    :is="link.icon"
+                    v-if="link.icon"
+                    class="size-5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  {{ link.label }}
+                  <ToolStageChip v-if="link.stage" :stage="link.stage" />
+                </RouterLink>
+              </li>
+            </ul>
+          </div>
+          <!-- The items no game expanded, each linked once by its landing — every item while
+               the games query is unresolved. `scan` is promoted into the pinned footer
+               button (see SCAN_ID above), so it is skipped here rather than rendered twice. -->
+          <ul v-if="zone.standalone.some((item) => item.id !== SCAN_ID)">
+            <template v-for="item in zone.standalone" :key="item.id">
+              <li v-if="item.id !== SCAN_ID">
+                <RouterLink
+                  :to="item.landing"
+                  :class="rowLinkClass"
+                  exact-active-class="bg-accent text-accent-foreground"
+                >
+                  <component :is="item.icon" class="size-5 shrink-0" aria-hidden="true" />
+                  {{ item.label }}
+                </RouterLink>
+              </li>
+            </template>
+          </ul>
         </div>
       </nav>
       <!-- Pinned thumb-zone footer: Scan cards is the app's most mobile-native feature,
@@ -206,9 +224,9 @@ const docsLinkClass =
           as-child
           class="h-12 w-full justify-start gap-3 text-base"
         >
-          <RouterLink :to="scan.item.landing">
-            <component :is="scan.item.icon" class="size-5" aria-hidden="true" />
-            {{ scan.item.label }}
+          <RouterLink :to="scan.landing">
+            <component :is="scan.icon" class="size-5" aria-hidden="true" />
+            {{ scan.label }}
           </RouterLink>
         </Button>
         <!-- Label, destination and icon all come from the registry's bare link root. This
