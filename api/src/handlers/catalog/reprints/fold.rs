@@ -208,7 +208,8 @@ pub(super) struct Reserved {
 
 #[derive(Debug, Default)]
 pub(super) struct Gaps {
-    /// Cards with two or more priced printings whose pair is plausible.
+    /// Cards with two or more priced printings priced apart (a gap above zero) whose pair is
+    /// plausible.
     pub eligible: u32,
     /// Cards left out by the implausible-pair guard.
     pub implausible: u32,
@@ -349,7 +350,8 @@ impl Folder {
                 continue;
             }
             tally(&mut folded.most_reprinted, &entry);
-            if entry.gap().is_some() {
+            // A zero gap (every priced printing at one price) would list one printing twice.
+            if entry.gap().is_some_and(|gap| gap > 0) {
                 let (lo, hi) = (gap_side(&entry.cheapest), gap_side(&entry.dearest));
                 if implausible_gap(lo, hi) {
                     folded.gaps.implausible += 1;
@@ -762,6 +764,18 @@ mod tests {
         assert!(!implausible_gap(5, 5));
         let ids = folded.card_ids();
         assert!(ids.contains(&1) && ids.contains(&2));
+    }
+
+    #[test]
+    fn printings_all_at_one_price_have_no_gap_to_list() {
+        let folded = fold(vec![
+            row(1, Some("flat"), "aaa", "2001-01-01", Some("4.00")),
+            row(2, Some("flat"), "bbb", "2002-01-01", Some("4.00")),
+        ]);
+        assert_eq!(folded.most_reprinted.top[0].gap(), Some(0));
+        assert_eq!(folded.gaps.eligible, 0, "a zero gap is not eligible");
+        assert_eq!(folded.gaps.implausible, 0);
+        assert!(folded.gaps.top.is_empty(), "never listed against itself");
     }
 
     #[test]

@@ -30,7 +30,8 @@ basic_lands: ReprintedCards,
  */
 due_for_reprint: ScopedCards, 
 /**
- * Cards with exactly one printing, dearest first, with the same scope and exclusions as
- * `due_for_reprint`.
+ * Cards with exactly one printing, dearest first. Scoped to cards whose printing costs at
+ * least `min_price_usd`; the Reserved List and basic lands are excluded. An undated
+ * printing is kept.
  */
 never_reprinted: ScopedCards, reserved_list: ReservedList, price_gaps: PriceGaps, };

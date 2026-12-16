@@ -22,6 +22,6 @@ unpriced: number,
  */
 total_usd: string, 
 /**
- * The 25 dearest by that cheapest printing.
+ * The 25 dearest priced cards by that cheapest printing (unpriced cards are not listed).
  */
 top: Array<ReprintCard>, };

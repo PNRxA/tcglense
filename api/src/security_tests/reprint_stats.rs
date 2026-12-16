@@ -8,7 +8,7 @@
 use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 
 use super::harness::*;
-use crate::entities::card;
+use crate::entities::{card, card_set};
 use crate::test_support::{insert_card, insert_card_set};
 
 fn names(list: &Value, side: &str) -> Vec<String> {
@@ -51,11 +51,6 @@ async fn reprint_stats_are_public_shared_cacheable_and_read_the_seed() {
     assert_eq!(idol["cheapest_usd"], "6.50");
     assert_eq!(most["reprinted"], 3);
     assert!(most["cards"].as_u64().unwrap() > 50, "{most}");
-    // Tokens are not printings: the token set's oracle-grouped rows never appear.
-    assert!(
-        !serde_json::to_string(&body).unwrap().contains("Token\""),
-        "no token rows"
-    );
 
     let basics = &body["basic_lands"];
     assert_eq!(names(basics, "card"), ["Island", "Plains"]);
@@ -166,8 +161,61 @@ async fn the_printing_definition_and_the_epoch_memo() {
     let rl = printing(&app, "rl", "rl", "aaa", "1993-08-05", None).await;
     update(&app, rl, |row| row.reserved = Set(Some(true))).await;
 
+    // A token-layout card and a card in a memorabilia set, each with three widely priced
+    // printings: counted, either would top most reprinted and the price gaps.
+    for (n, (set, usd)) in [("t1", "1.00"), ("t2", "500.00"), ("t3", "900.00")]
+        .into_iter()
+        .enumerate()
+    {
+        let id = printing(
+            &app,
+            &format!("tok{n}"),
+            "tok",
+            set,
+            "2020-01-01",
+            Some(usd),
+        )
+        .await;
+        update(&app, id, |row| row.layout = Set(Some("token".into()))).await;
+    }
+    let mem = insert_card_set(&app.state.db, "mem", "Memorabilia", Some("1994-01-01")).await;
+    let mut mem_set: card_set::ActiveModel = card_set::Entity::find_by_id(mem)
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    mem_set.set_type = Set(Some("memorabilia".into()));
+    mem_set.update(&app.state.db).await.unwrap();
+    for (n, usd) in ["2.00", "700.00", "800.00"].into_iter().enumerate() {
+        printing(
+            &app,
+            &format!("mem{n}"),
+            "memo",
+            "mem",
+            "1994-01-01",
+            Some(usd),
+        )
+        .await;
+    }
+
     let (status, _, body) = send(&app, get("/api/games/mtg/stats/reprints")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let text = serde_json::to_string(&body).unwrap();
+    assert!(
+        !text.contains("Card tok"),
+        "no token-layout printing: {body}"
+    );
+    assert!(
+        !text.contains("Card memo"),
+        "no memorabilia printing: {body}"
+    );
+    // Totals count "a" (two printings) and "rl" (one) only.
+    assert_eq!(body["most_reprinted"]["cards"], 2, "{body}");
+    assert_eq!(body["most_reprinted"]["reprinted"], 1);
+    assert_eq!(body["most_reprinted"]["printings"], 3);
+    assert_eq!(body["price_gaps"]["eligible"], 1);
+    assert_eq!(body["price_gaps"]["implausible"], 0);
     let top = &body["most_reprinted"]["top"][0];
     assert_eq!(top["printings"], 2, "{body}");
     assert_eq!(top["last_printed"], "1999-01-01");

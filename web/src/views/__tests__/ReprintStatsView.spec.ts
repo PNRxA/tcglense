@@ -57,7 +57,7 @@ function stats(): ReprintStats {
       total_usd: '900.00',
       top: [
         entry('r1', 'Ancient Tome', { cheapest_usd: '850.00' }),
-        entry('r2', 'Unpriced Relic', { cheapest_usd: null, priced_printings: 0 }),
+        entry('r2', 'Old Relic', { cheapest_usd: '50.00', printings: 1 }),
       ],
     },
     price_gaps: {
@@ -143,6 +143,40 @@ describe('ReprintStatsView', () => {
     expect(text).toContain('2 cards left out as likely bad price data')
     // Capped lists say how many there are in all.
     expect(text).toContain('The top 1 of 30 reprinted cards')
+    // The Reserved List lists priced cards only, so its count line is against `priced`.
+    expect(text).toContain('All 2 priced cards')
+  })
+
+  it('words the Reserved List empty state by whether it has cards at all', async () => {
+    h.respond = () => {
+      const s = stats()
+      s.basic_lands.top = [entry('b2', 'Wastes', { printings: 1 })]
+      s.reserved_list = { cards: 3, priced: 0, unpriced: 3, total_usd: '0.00', top: [] }
+      s.price_gaps = { eligible: 0, implausible: 0, top: [] }
+      return Promise.resolve(s)
+    }
+    let { wrapper } = await mountAt('mtg')
+    let text = wrapper.text()
+    expect(text).toContain('No Reserved List card has a price yet.')
+    // No priced card: the tile shows a dash, never a $0.00 total.
+    expect(text).not.toContain('$0.00')
+    expect(text).toContain('3 unpriced, not counted')
+    expect(text).not.toContain('No Reserved List cards in the catalog.')
+    expect(text).toContain('No card has two printings priced apart yet.')
+    // A one-printing ranked row reads singular.
+    const wastes = wrapper.findAll('li').find((li) => li.text().includes('Wastes'))!
+    expect(wastes.text()).toContain('printing')
+    expect(wastes.text()).not.toContain('printings')
+
+    h.respond = () => {
+      const s = stats()
+      s.reserved_list = { cards: 0, priced: 0, unpriced: 0, total_usd: '0.00', top: [] }
+      return Promise.resolve(s)
+    }
+    ;({ wrapper } = await mountAt('mtg'))
+    text = wrapper.text()
+    expect(text).toContain('No Reserved List cards in the catalog.')
+    expect(text).not.toContain('has a price yet')
   })
 
   it('links rows to the card pages and opens the modal on a plain click', async () => {

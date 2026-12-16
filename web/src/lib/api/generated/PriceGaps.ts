@@ -6,7 +6,8 @@ import type { PriceGapCard } from "./PriceGapCard";
  */
 export type PriceGaps = { 
 /**
- * Cards (basic lands excluded) with two or more priced printings whose gap is plausible.
+ * Cards (basic lands excluded) with two or more priced printings priced apart (a gap above
+ * zero) whose gap is plausible.
  */
 eligible: number, 
 /**

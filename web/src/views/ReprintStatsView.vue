@@ -135,8 +135,14 @@ usePageMeta({
           caption="Cards Wizards has promised never to reprint, dearest first by their cheapest printing."
           :items="stats.reserved_list.top"
           :item-key="cardKey"
-          :count-line="topOfLine(stats.reserved_list.top.length, stats.reserved_list.cards, 'card')"
-          empty-text="No Reserved List cards in the catalog."
+          :count-line="
+            topOfLine(stats.reserved_list.top.length, stats.reserved_list.priced, 'priced card')
+          "
+          :empty-text="
+            stats.reserved_list.cards > 0
+              ? 'No Reserved List card has a price yet.'
+              : 'No Reserved List cards in the catalog.'
+          "
         >
           <template #row="{ item }">
             <ReprintRankedRow :game="game" :entry="item" variant="reserved" />
@@ -148,7 +154,7 @@ usePageMeta({
           :items="stats.price_gaps.top"
           :item-key="gapKey"
           :count-line="gapsLine"
-          empty-text="No card has two priced printings yet."
+          empty-text="No card has two printings priced apart yet."
         >
           <template #row="{ item }">
             <PriceGapRow :game="game" :gap="item" />

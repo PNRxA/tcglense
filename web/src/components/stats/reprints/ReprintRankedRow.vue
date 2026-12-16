@@ -62,7 +62,9 @@ const since = computed(() => sinceLabel(props.entry.last_printed, new Date()))
     <template #value>
       <template v-if="variant === 'printings'">
         <p class="text-sm font-semibold">{{ entry.printings.toLocaleString() }}</p>
-        <p class="text-muted-foreground text-xs">printings</p>
+        <p class="text-muted-foreground text-xs">
+          {{ entry.printings === 1 ? 'printing' : 'printings' }}
+        </p>
       </template>
       <template v-else-if="variant === 'due'">
         <p class="text-sm font-semibold">{{ lastPrinted ?? '—' }}</p>

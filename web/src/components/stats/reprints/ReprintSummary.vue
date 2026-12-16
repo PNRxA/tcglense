@@ -12,7 +12,10 @@ const props = defineProps<{ stats: ReprintStats }>()
 
 const money = useCurrency()
 const reserved = computed(() => props.stats.reserved_list)
-const reservedTotal = computed(() => money.formatUsd(reserved.value.total_usd) ?? '—')
+// With no priced card there is no total to show — a dash, never a $0.00 headline.
+const reservedTotal = computed(() =>
+  reserved.value.priced > 0 ? (money.formatUsd(reserved.value.total_usd) ?? '—') : '—',
+)
 const floor = computed(
   () =>
     money.formatUsd(props.stats.due_for_reprint.min_price_usd) ??

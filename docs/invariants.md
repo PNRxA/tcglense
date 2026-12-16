@@ -3914,8 +3914,9 @@ Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
 - **Prices are the cheaper of regular and foil, unpriced is never $0**: a printing's price is
   `fold::printing_cents` (etched ignored; a missing or non-positive price = unpriced), USD in
   integer cents; a card's cheapest is its cheapest *priced* printing; the Reserved List total
-  sums priced cards and reports `unpriced` apart; a gap needs two priced printings and drops a
-  sub-10¢ low facing a high ≥ 500× it (the trends' constants), counted in `implausible`.
+  sums priced cards and reports `unpriced` apart; a gap needs two printings priced apart (a
+  gap above zero, so one printing is never listed against itself) and drops a sub-10¢ low
+  facing a high ≥ 500× it (the trends' constants), counted in `implausible`.
 - **Computed once per price epoch, never per request**: one keyset-paged pass over the game's
   `catalog_cards`, grouped in Rust (no `GROUP BY`, no correlated subquery), the body memoised
   per game under the analytics price epoch + `BODY_TTL`, single-flight (`reprints/cache.rs`,

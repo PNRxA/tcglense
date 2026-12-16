@@ -24,8 +24,9 @@ pub struct ReprintStats {
     /// `min_price_usd`; the Reserved List and basic lands are excluded (the Reserved List can't
     /// be reprinted), as is a card with no dated printing.
     pub due_for_reprint: ScopedCards,
-    /// Cards with exactly one printing, dearest first, with the same scope and exclusions as
-    /// `due_for_reprint`.
+    /// Cards with exactly one printing, dearest first. Scoped to cards whose printing costs at
+    /// least `min_price_usd`; the Reserved List and basic lands are excluded. An undated
+    /// printing is kept.
     pub never_reprinted: ScopedCards,
     pub reserved_list: ReservedList,
     pub price_gaps: PriceGaps,
@@ -72,7 +73,7 @@ pub struct ReservedList {
     pub unpriced: u32,
     /// One copy of each priced card at its cheapest priced printing, 2-dp USD.
     pub total_usd: String,
-    /// The 25 dearest by that cheapest printing.
+    /// The 25 dearest priced cards by that cheapest printing (unpriced cards are not listed).
     pub top: Vec<ReprintCard>,
 }
 
@@ -80,7 +81,8 @@ pub struct ReservedList {
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PriceGaps {
-    /// Cards (basic lands excluded) with two or more priced printings whose gap is plausible.
+    /// Cards (basic lands excluded) with two or more priced printings priced apart (a gap above
+    /// zero) whose gap is plausible.
     pub eligible: u32,
     /// Cards left out because the cheapest printing is under $0.10 and the dearest at least
     /// 500× it (an upstream placeholder far more often than a market).
