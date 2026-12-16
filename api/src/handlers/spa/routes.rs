@@ -105,6 +105,11 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     // Public and indexable, but served as the plain shell for now (no server head yet).
     ("/trends", Page::ShellOnly),
     ("/trends/:game", Page::ShellOnly),
+    ("/stats", Page::ShellOnly),
+    ("/stats/:game", Page::ShellOnly),
+    ("/stats/:game/timeline", Page::ShellOnly),
+    ("/stats/:game/records", Page::ShellOnly),
+    ("/stats/:game/color-pie", Page::ShellOnly),
     ("/tools", Page::ShellOnly),
     ("/tools/:game", Page::ShellOnly),
     ("/tools/:game/life", Page::ShellOnly),

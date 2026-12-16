@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import CardImage from '@/components/cards/CardImage.vue'
 import type { AlmanacRecord } from '@/lib/api'
-import { formatRecordValue, recordCopy } from '@/lib/almanac'
+import { formatRecordValue, recordCopy, recordValueParts } from '@/lib/almanac'
 import { cardPath } from '@/lib/universalSearch'
 
 // One of the catalog's records: its title and what it measures, then its holders (at most
@@ -20,7 +20,7 @@ const copy = computed(() => recordCopy(props.record.key))
       <li v-for="(entry, i) in record.entries" :key="`${entry.card.id}-${i}`">
         <RouterLink
           :to="cardPath(game, entry.card.id)"
-          class="group hover:bg-muted/50 -mx-2 flex items-center gap-3 rounded-md px-2 py-1.5"
+          class="group hover:bg-muted/50 relative -mx-2 flex items-center gap-3 rounded-md px-2 py-1.5"
         >
           <span class="text-muted-foreground w-4 shrink-0 text-right text-xs tabular-nums">
             {{ i + 1 }}
@@ -41,8 +41,16 @@ const copy = computed(() => recordCopy(props.record.key))
               {{ entry.card.set_name }}
             </span>
           </span>
-          <span class="shrink-0 text-right text-sm font-semibold tabular-nums">
-            {{ formatRecordValue(record.unit, entry.value, entry.detail) }}
+          <span class="shrink-0 text-right">
+            <span class="sr-only">
+              {{ formatRecordValue(record.unit, entry.value, entry.detail) }}
+            </span>
+            <span class="block text-sm font-semibold tabular-nums" aria-hidden="true">
+              {{ recordValueParts(record.unit, entry.value, entry.detail).figure }}
+            </span>
+            <span class="text-muted-foreground block text-xs" aria-hidden="true">
+              {{ recordValueParts(record.unit, entry.value, entry.detail).unit }}
+            </span>
           </span>
         </RouterLink>
       </li>

@@ -38,7 +38,7 @@ function searchFor(slug: string) {
 </script>
 
 <template>
-  <div class="overflow-x-auto overscroll-x-contain rounded-md border">
+  <div class="relative overflow-x-auto overscroll-x-contain rounded-md border">
     <table class="w-full min-w-[34rem] border-collapse text-sm tabular-nums">
       <thead>
         <tr class="bg-muted/60">
@@ -82,7 +82,7 @@ function searchFor(slug: string) {
           <td
             v-for="cell in row.cells"
             :key="cell.key"
-            class="px-1 py-1.5 text-center text-xs"
+            class="hover:ring-ring/70 px-1 py-1.5 text-center text-xs hover:ring-2 hover:ring-inset"
             :class="cell.share == null || cell.count === 0 ? 'text-muted-foreground' : ''"
             :style="cellStyle(cell.share)"
             :title="pieCellLabel(row, cell, reading)"

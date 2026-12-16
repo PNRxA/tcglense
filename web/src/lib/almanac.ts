@@ -244,7 +244,8 @@ export function colorShareSeries(span: readonly number[], years: readonly Almana
       key,
       label: bucket.label,
       color: bucket.color,
-      outlined: key === 'white',
+      // The white and black swatches sit close to the light and the dark surface.
+      outlined: key === 'white' || key === 'black',
       values: valuesOver(span, years, (y) => {
         const total = COLOR_KEYS.reduce((n, k) => n + y.colors[k], 0)
         return total ? y.colors[key] / total : null
@@ -288,7 +289,8 @@ export function peakYear(
   return best
 }
 
-/** The first and the last complete year with a value — the two ends a trend sentence compares. */
+/** The first and the last complete year with a value — the two ends a trend sentence compares
+ * (the same point twice when only one complete year has one). */
 export function trendEnds(
   years: readonly AlmanacYear[],
   value: (year: AlmanacYear) => number | null,
@@ -298,11 +300,12 @@ export function trendEnds(
     .filter((y) => y.year !== partialYear)
     .map((y) => ({ year: y.year, value: value(y) }))
     .filter((p): p is { year: number; value: number } => p.value != null)
-  if (points.length < 2) return null
+  if (!points.length) return null
   return { from: points[0]!, to: points[points.length - 1]! }
 }
 
-/** "rose from 2.1 in 1993 to 3.4 in 2025" — the one wording every average's caption uses. */
+/** "rose from 2.1 in 1993 to 3.4 in 2025" — the one wording every average's caption uses ("was
+ * 3.4 in 2025" when there is only the one year to speak of). */
 export function trendSentence(
   noun: string,
   ends: ReturnType<typeof trendEnds>,
@@ -310,6 +313,7 @@ export function trendSentence(
 ): string | null {
   if (!ends) return null
   const { from, to } = ends
+  if (from.year === to.year) return `${noun} was ${format(to.value)} in ${to.year}.`
   const verb = to.value > from.value ? 'rose' : to.value < from.value ? 'fell' : 'held'
   if (verb === 'held') return `${noun} held at ${format(to.value)} from ${from.year} to ${to.year}.`
   return `${noun} ${verb} from ${format(from.value)} in ${from.year} to ${format(to.value)} in ${to.year}.`
@@ -418,15 +422,24 @@ const UNIT_NOUNS: Record<string, [string, string]> = {
   rulings: ['ruling', 'rulings'],
 }
 
-/** A record value in its unit (`43 characters`, `MV 16`, `1993-08-05`). */
-export function formatRecordValue(unit: string, value: number, detail: string | null): string {
-  if (unit === 'year') return detail ?? String(value)
-  const shown = DECIMAL.format(value)
-  if (unit === 'mana_value') return `MV ${shown}`
-  if (unit === 'power' || unit === 'toughness') return `${shown} ${unit}`
+/** A record value split for display: the figure, and the unit word under it (`43` +
+ * `characters`, `16` + `mana value`, `1993-08-05` + `first printed`). */
+export function recordValueParts(
+  unit: string,
+  value: number,
+  detail: string | null,
+): { figure: string; unit: string } {
+  if (unit === 'year') return { figure: detail ?? String(value), unit: 'first printed' }
+  const figure = DECIMAL.format(value)
   const nouns = UNIT_NOUNS[unit]
-  if (!nouns) return detail ? `${shown} (${detail})` : `${shown} ${humanise(unit).toLowerCase()}`
-  return `${shown} ${value === 1 ? nouns[0] : nouns[1]}`
+  const word = nouns ? (value === 1 ? nouns[0] : nouns[1]) : humanise(unit).toLowerCase()
+  return { figure, unit: detail ? `${word} (${detail})` : word }
+}
+
+/** A record value in one line (`43 characters`) — the accessible wording of the same parts. */
+export function formatRecordValue(unit: string, value: number, detail: string | null): string {
+  const parts = recordValueParts(unit, value, detail)
+  return `${parts.figure} ${parts.unit}`
 }
 
 // ---------- Colour pie ----------
@@ -604,11 +617,14 @@ export function timelineCharts(timeline: AlmanacTimeline): TimelineChart[] {
     key: 'creatures',
     title: 'Creature size',
     caption:
-      power && toughness
-        ? `The average new creature went from ${formatAverage(power.from.value)}/` +
-          `${formatAverage(toughness.from.value)} in ${power.from.year} to ` +
-          `${formatAverage(power.to.value)}/${formatAverage(toughness.to.value)} in ${power.to.year}.`
-        : null,
+      power && toughness && power.from.year === power.to.year
+        ? `The average new creature in ${power.to.year} was ${formatAverage(power.to.value)}/` +
+          `${formatAverage(toughness.to.value)}.`
+        : power && toughness
+          ? `The average new creature went from ${formatAverage(power.from.value)}/` +
+            `${formatAverage(toughness.from.value)} in ${power.from.year} to ` +
+            `${formatAverage(power.to.value)}/${formatAverage(toughness.to.value)} in ${power.to.year}.`
+          : null,
     kind: 'line',
     series: [
       {

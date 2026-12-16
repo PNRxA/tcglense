@@ -1686,7 +1686,7 @@ un-`ETag`ged).
 A DB-backed XML sitemap advertises the public catalog (`handlers::sitemap`).
 `GET /sitemap.xml` is a **sitemap index** pointing at child sitemaps:
 `/sitemaps/pages.xml` (static + per-game routes, the sealed hubs, each game's flat
-sealed-product browse, the release-calendar hub and each game's calendar, the market-trends hub and each game's `/trends/{game}` page (the view toggles ride the query string, never listed), the keyword glossary — its game hub, each game's index, and one
+sealed-product browse, the release-calendar hub and each game's calendar, the market-trends hub and each game's `/trends/{game}` page (the view toggles ride the query string, never listed), the catalog-statistics hub, each game's `/stats/{game}` landing and its `timeline` / `records` / `color-pie` pages, the keyword glossary — its game hub, each game's index, and one
 URL per keyword, from the static `crate::catalog::keywords` table, so no query — the
 Comprehensive Rules — `/rules`, `/rules/{game}` for each game with a vendored rulebook and
 its nine sections `/rules/{game}/{1..9}` only, never a URL per rule or subrule, from the

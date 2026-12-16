@@ -34,7 +34,7 @@ const boxWidth = useElementWidth(box)
 
 const HEIGHT = 220
 const PAD = { top: 12, right: 12, bottom: 24, left: 44 }
-const MIN_BAND = 16
+const MIN_BAND = 8
 
 const width = computed(() =>
   Math.max(boxWidth.value, props.span.length * MIN_BAND + PAD.left + PAD.right),
