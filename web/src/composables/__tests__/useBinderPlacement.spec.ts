@@ -37,8 +37,15 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
     linked: true,
     is_public: false,
     handle: null,
-    summary: { card_count: 0, value_usd: null, unpriced_count: 0, missing_count: 0 },
+    summary: {
+      card_count: 0,
+      value_usd: null,
+      unpriced_count: 0,
+      missing_count: 0,
+      reserved_count: 0,
+    },
     slots: [],
+    reserved: [],
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
     ...over,
@@ -130,5 +137,59 @@ describe('useBinderPlacement', () => {
     mocks.place.mockRejectedValueOnce(new ApiError('x', 422, 'not_in_collection'))
     expect(await standalone.placement.place(sol, false)).toBe('failed')
     expect(standalone.placement.confirm.value).toBeNull()
+  })
+
+  it('leaves the slot to the server unless the user picked a pocket, and skips gaps', async () => {
+    const drake = makeCard('drake', { name: 'Blue Drake' })
+    const binder = detail({ slots: [slot(0)], reserved: [{ position: 1, card: drake }] })
+    const { placement } = setup(binder)
+    placement.aim()
+    // The gap at 1 is not free.
+    expect(placement.target.value).toBe(2)
+    // Not picked: no `position` — the server's rule (the printing's gap by grid identity, so a
+    // foil-★ finds its base's, else the lowest free slot) decides, and the answer says where.
+    mocks.place.mockResolvedValueOnce({ positions: [1], added_to_collection: 0, binder })
+    await placement.place(drake, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'drake', foil: false }] }),
+    )
+    expect(placement.notice.value).toContain('slot 2')
+    // It went to its gap, not the target: the target stays.
+    expect(placement.target.value).toBe(2)
+    // A pocket the user chose wins over the gap.
+    placement.aim(5)
+    mocks.place.mockResolvedValueOnce({ positions: [5], added_to_collection: 0, binder })
+    await placement.place(drake, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'drake', foil: false, position: 5 }] }),
+    )
+    // …and a run continuing past the lowest free slot keeps its position too.
+    expect(placement.target.value).toBe(6)
+    mocks.place.mockResolvedValueOnce({ positions: [6], added_to_collection: 0, binder })
+    await placement.place(sol, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', foil: false, position: 6 }] }),
+    )
+  })
+
+  it('resends a position-less placement position-less on the yes', async () => {
+    const { placement } = setup(detail())
+    placement.aim()
+    mocks.place.mockRejectedValueOnce(new ApiError('not covered', 422, 'not_in_collection'))
+    expect(await placement.place(sol, false)).toBe('needs-confirm')
+    expect(mocks.place.mock.calls[0]![0]).toMatchObject({
+      items: [{ card_id: 'sol', foil: false }],
+    })
+    expect(placement.confirm.value).toEqual({ card: sol, foil: false, position: null })
+    mocks.place.mockResolvedValueOnce({
+      positions: [0],
+      added_to_collection: 1,
+      binder: detail({ slots: [slot(0)] }),
+    })
+    expect(await placement.confirmAdd()).toBe('placed')
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', foil: false }], addToCollection: true }),
+    )
+    expect(placement.notice.value).toContain('slot 1')
   })
 })

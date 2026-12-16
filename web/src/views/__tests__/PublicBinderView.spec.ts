@@ -45,8 +45,15 @@ const binder: BinderDetail = {
   linked: false,
   is_public: true,
   handle: 'alice-0001',
-  summary: { card_count: 4, value_usd: null, unpriced_count: 4, missing_count: null },
+  summary: {
+    card_count: 4,
+    value_usd: null,
+    unpriced_count: 4,
+    missing_count: null,
+    reserved_count: null,
+  },
   slots: [slot(0, 'a'), slot(1, 'a'), slot(4, 'b', true), slot(9, 'c')],
+  reserved: [],
   created_at: '',
   updated_at: '',
 }

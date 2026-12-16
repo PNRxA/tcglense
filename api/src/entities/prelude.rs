@@ -3,6 +3,7 @@ pub use super::api_key::Entity as ApiKey;
 pub use super::art_tag::Entity as ArtTag;
 pub use super::binder::Entity as Binder;
 pub use super::binder_card::Entity as BinderCard;
+pub use super::binder_reservation::Entity as BinderReservation;
 pub use super::booster_config::Entity as BoosterConfig;
 pub use super::booster_sheet::Entity as BoosterSheet;
 pub use super::card::Entity as Card;

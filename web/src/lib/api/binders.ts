@@ -4,8 +4,12 @@ import type {
   BinderDetail,
   CardBinderRef,
   CreateBinderRequest,
+  ImportBinderRequest,
+  ImportBinderResponse,
+  BinderImportPlan,
   PlaceBinderCardItem,
   PlaceBinderCardsResponse,
+  PreviewBinderImportRequest,
   UpdateBinderRequest,
 } from './generated'
 
@@ -22,15 +26,25 @@ import type {
 export type {
   Binder,
   BinderDetail,
+  BinderImportFill,
+  BinderImportOrder,
+  BinderImportPlan,
+  BinderImportSource,
+  BinderImportSpec,
+  BinderImportStart,
+  BinderReservedSlot,
   BinderPreviewCard,
   BinderSlot,
   BinderSummary,
   CardBinderRef,
   CreateBinderRequest,
+  ImportBinderRequest,
+  ImportBinderResponse,
   MoveBinderCardRequest,
   PlaceBinderCardItem,
   PlaceBinderCardsRequest,
   PlaceBinderCardsResponse,
+  PreviewBinderImportRequest,
   UpdateBinderRequest,
 } from './generated'
 
@@ -114,6 +128,61 @@ export function moveBinderCard(
   return request<BinderDetail>(`${binderBase(game, binderId)}/cards/move`, {
     method: 'POST',
     body: { from, to },
+    token,
+  })
+}
+
+/** Fill the binder from a set or a sealed product's guaranteed cards, all or nothing. A linked
+ * binder's `fill: "all"` the collection can't cover answers `not_in_collection` unless the
+ * request carries `add_to_collection` — which only the user's explicit yes may set. */
+export function importIntoBinder(
+  token: string,
+  game: string,
+  binderId: number,
+  body: ImportBinderRequest,
+): Promise<ImportBinderResponse> {
+  return request<ImportBinderResponse>(`${binderBase(game, binderId)}/import`, {
+    method: 'POST',
+    body,
+    token,
+  })
+}
+
+/** The dry run of an import — into an existing binder (`binder_id`) or a new empty one
+ * (`linked` + `rows`/`cols`). Writes nothing. */
+export function previewBinderImport(
+  token: string,
+  game: string,
+  body: PreviewBinderImportRequest,
+): Promise<BinderImportPlan> {
+  return request<BinderImportPlan>(`${base(game)}/import/preview`, {
+    method: 'POST',
+    body,
+    token,
+  })
+}
+
+/** Clear one reserved gap (the slot becomes plain empty). */
+export function clearBinderReservation(
+  token: string,
+  game: string,
+  binderId: number,
+  position: number,
+): Promise<BinderDetail> {
+  return request<BinderDetail>(`${binderBase(game, binderId)}/reservations/${position}`, {
+    method: 'DELETE',
+    token,
+  })
+}
+
+/** Clear every reserved gap in the binder. */
+export function clearBinderReservations(
+  token: string,
+  game: string,
+  binderId: number,
+): Promise<BinderDetail> {
+  return request<BinderDetail>(`${binderBase(game, binderId)}/reservations`, {
+    method: 'DELETE',
     token,
   })
 }

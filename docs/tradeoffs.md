@@ -2108,6 +2108,36 @@ page of its own). Two choices to keep:
   binder can never leave a slot without its copy (or a copy without its slot) and no second
   collection write path exists. It rides the General rate class: each copy is one adjust's work
   and the batch is capped at 100.
+- **Import gaps are persisted reservations in their own table** (`binder_reservations`), not
+  positional gaps or placeholder rows. A bare positional gap (just skip slots) is forgotten the
+  moment anything lands near it: the next position-less placement fills the hole with the wrong
+  card, and a later "add the cards I just bought" can't find where they belong. A placeholder
+  `binder_cards` row (`card_id` + a "reserved" flag) would remember, but breaks "one row = one
+  physical copy" — every copy reader (counts, value, the linked allocation, `missing_*`, the
+  containing lookup, previews) would need a filter, and one forgotten filter silently counts a
+  card the owner doesn't have. A separate table keeps every existing copy reader correct by
+  construction; the price is that the writers that land a card (placement, move, import) must
+  release a reservation, which `reservations::release_slots` centralises.
+- **One entry per set printing** (the grid rows, foil-★ folded), not per oracle card: a set
+  binder is a collector's master set — the showcase and borderless printings are the point —
+  and the grid is the definition the set page and "what am I missing" already use, so the
+  binder and the missing list can never disagree on what completing the set means. A product
+  has no copy counts in its contents (only `contains` is guaranteed, the sealed wording rule), so
+  it is one entry per distinct card.
+- **A standalone binder can't `fill: "owned"`.** "Owned" reads the collection, and a standalone
+  binder's whole contract is that it never does (a buy list to share is the cards you *don't*
+  have). Quietly treating it as `all` would surprise; a 422 says why.
+- **No truncation.** An import that doesn't fit under the 1,080-slot cap is refused whole with
+  the numbers (needed vs available), never cut at the cap: half a set laid out in collector order
+  looks complete and isn't, and the remainder couldn't be appended in the same order later. The
+  dry run reports `fits` so the client can offer a smaller start (a new binder) first.
+- **`start` defaults to `next_page`**: an imported set reads as its own section of the binder,
+  beginning on a fresh page, the way a collector files one; `next_slot` packs tight on request.
+- **The import is the `Import` rate class; the dry run `Analytics`.** One import writes up to
+  1,080 slots (and, linked, reads + locks the collection rows of every entry) — import-sized
+  work — while the dry run is the same plan without the writes, repeated as the user toggles
+  options, so the roomier analytics bucket. Create-with-import shares the create route's path,
+  so it charges `Import` in-handler rather than letting a body flag dodge the class.
 - **No MCP tools yet.** The tool list has pinned counts, a byte budget and a confirmation rule per
   write; binder tools belong in their own change once the REST shapes settle.
 

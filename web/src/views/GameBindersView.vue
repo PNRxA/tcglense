@@ -10,7 +10,7 @@ import LoadingRow from '@/components/cards/LoadingRow.vue'
 import { useBindersQuery, useCreateBinderMutation } from '@/composables/binderQueries'
 import { useGamesQuery } from '@/composables/useCatalog'
 import { useStableOrder } from '@/composables/useStableOrder'
-import { ApiError } from '@/lib/api'
+import type { ImportBinderRequest } from '@/lib/api'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -37,32 +37,28 @@ const binders = useStableOrder(
 )
 
 const createOpen = ref(false)
-const createError = ref('')
 const create = useCreateBinderMutation()
 function openCreate() {
-  createError.value = ''
   createOpen.value = true
 }
-async function submitCreate(values: BinderFormValues) {
-  createError.value = ''
-  try {
-    const binder = await create.mutateAsync({
-      game: props.game,
-      body: {
-        name: values.name,
-        ...(values.description ? { description: values.description } : {}),
-        color: values.color,
-        rows: values.rows,
-        cols: values.cols,
-        linked: values.linked,
-      },
-    })
-    createOpen.value = false
-    void router.push(`/binders/${props.game}/${binder.id}`)
-  } catch (error) {
-    createError.value =
-      error instanceof ApiError ? error.message : 'Could not create the binder. Please retry.'
-  }
+/** The dialog's create: rejects on a refusal (the dialog words it, and runs an import's
+ * collection yes on `not_in_collection`); on success opens the new binder. */
+async function createBinder(values: BinderFormValues, request?: ImportBinderRequest) {
+  const binder = await create.mutateAsync({
+    game: props.game,
+    body: {
+      name: values.name,
+      ...(values.description ? { description: values.description } : {}),
+      color: values.color,
+      rows: values.rows,
+      cols: values.cols,
+      linked: values.linked,
+      ...(request ? { import: request } : {}),
+    },
+  })
+  createOpen.value = false
+  void router.push(`/binders/${props.game}/${binder.id}`)
+  return binder
 }
 </script>
 
@@ -160,9 +156,8 @@ async function submitCreate(values: BinderFormValues) {
       <BinderFormDialog
         v-model:open="createOpen"
         mode="create"
-        :pending="create.isPending.value"
-        :error="createError"
-        @submit="submitCreate"
+        :game="game"
+        :create="createBinder"
       />
     </template>
   </div>

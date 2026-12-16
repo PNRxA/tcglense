@@ -80,6 +80,9 @@ pub(crate) use sets::{owned_drop_page, owned_sets, owned_subtype_page};
 pub(crate) use missing::{
     MissingSetPage, MissingSort, MissingTotals, missing_in_set_page, missing_totals_by_set,
 };
+// The one definition of a set's printings and of the grid row a held printing covers, which
+// the binder set import (`handlers::binders::import`) lays out.
+pub(crate) use missing::{grid_id, set_grid_query};
 // The import and export bodies, split out as cores the MCP import / export tools call
 // (`crate::mcp::tools::transfer`) so a rule added to a REST route is in the tool too.
 pub(crate) use export::{

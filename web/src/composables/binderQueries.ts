@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/vue-query'
-import type { Ref } from 'vue'
+import { computed, type Ref } from 'vue'
 import {
+  clearBinderReservation,
+  clearBinderReservations,
   createBinder,
   deleteBinder,
   getBinder,
@@ -8,17 +10,23 @@ import {
   getBindersContaining,
   getPublicBinder,
   getPublicBinders,
+  importIntoBinder,
   moveBinderCard,
   placeBinderCards,
+  previewBinderImport,
   removeBinderCard,
   updateBinder,
   type ApiError,
   type Binder,
   type BinderDetail,
+  type BinderImportPlan,
   type CardBinderRef,
   type CreateBinderRequest,
+  type ImportBinderRequest,
+  type ImportBinderResponse,
   type PlaceBinderCardItem,
   type PlaceBinderCardsResponse,
+  type PreviewBinderImportRequest,
   type UpdateBinderRequest,
 } from '@/lib/api'
 import { invalidateCollectionData } from '@/composables/useCollection'
@@ -68,6 +76,24 @@ export function useBindersContainingQuery(game: Ref<string>, id: Ref<string>) {
   return useAuthedQuery<{ data: CardBinderRef[] }>(options)
 }
 
+/** The dry run of a set/product import — what it would place, reserve and add, and whether it
+ * fits. Enabled only while `body` is non-null (a source is chosen and the form is on show). Its
+ * answer moves with the collection and with every binder write (`invalidateBinders` marks it
+ * stale), so it is held only briefly. */
+export function useBinderImportPreviewQuery(
+  game: Ref<string>,
+  body: Readonly<Ref<PreviewBinderImportRequest | null>>,
+) {
+  const options = {
+    queryKey: ['binder-import-preview', game, body],
+    queryFn: (token: string) => previewBinderImport(token, game.value, body.value!),
+    enabled: computed(() => body.value != null),
+    staleTime: 10_000,
+    retry: false,
+  }
+  return useAuthedQuery<BinderImportPlan>(options)
+}
+
 /** A user's public binders, by handle (token-less, CDN-cacheable). A 404 — nothing public —
  * is terminal and expected, so no retry. */
 export function usePublicBindersQuery(handle: Ref<string>) {
@@ -115,6 +141,8 @@ export function invalidateBinders(
   qc.invalidateQueries({ queryKey: ['binder-containing', game] })
   qc.invalidateQueries({ queryKey: ['public-binders'] })
   qc.invalidateQueries({ queryKey: ['public-binder'] })
+  // Free copies, the last used slot and the allocation all feed an import's dry run.
+  qc.invalidateQueries({ queryKey: ['binder-import-preview', game] })
 }
 
 // ----- Writes -----
@@ -124,8 +152,13 @@ export function useCreateBinderMutation() {
   const options = {
     mutationFn: (token: string, vars: { game: string; body: CreateBinderRequest }) =>
       createBinder(token, vars.game, vars.body),
-    onSuccess: (detail: BinderDetail, vars: { game: string }) =>
-      invalidateBinders(qc, vars.game, { detail }),
+    // A create that imported is a placement too: its copies join the linked allocation, and
+    // an agreed `add_to_collection` may have added copies (the answer doesn't count them, so
+    // the flag alone runs the collection's invalidation).
+    onSuccess: (detail: BinderDetail, vars: { game: string; body: CreateBinderRequest }) => {
+      invalidateBinders(qc, vars.game, { detail, otherDetails: !!vars.body.import })
+      if (vars.body.import?.add_to_collection) invalidateCollectionData(qc, vars.game)
+    },
   }
   return useAuthedMutation(options)
 }
@@ -197,6 +230,43 @@ export function useMoveBinderCardMutation() {
       token: string,
       vars: { game: string; binderId: number; from: number; to: number },
     ) => moveBinderCard(token, vars.game, vars.binderId, vars.from, vars.to),
+    onSuccess: (detail: BinderDetail, vars: { game: string }) =>
+      invalidateBinders(qc, vars.game, { detail }),
+  }
+  return useAuthedMutation(options)
+}
+
+export interface ImportBinderVars {
+  game: string
+  binderId: number
+  body: ImportBinderRequest
+}
+
+/** Import a set or a product into an existing binder — a placement like any other: the detail
+ * is seeded from the answer, other binders' flags go stale, and copies the server added to the
+ * collection run the collection's own invalidation. */
+export function useImportBinderMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: ImportBinderVars) =>
+      importIntoBinder(token, vars.game, vars.binderId, vars.body),
+    onSuccess: (res: ImportBinderResponse, vars: ImportBinderVars) => {
+      invalidateBinders(qc, vars.game, { detail: res.binder, otherDetails: true })
+      if (res.added_to_collection > 0) invalidateCollectionData(qc, vars.game)
+    },
+  }
+  return useAuthedMutation(options)
+}
+
+/** Clear one reserved gap, or (`position` omitted) every gap. Reservations are never copies,
+ * so nothing outside this binder's detail and list entry moves. */
+export function useClearReservationMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: { game: string; binderId: number; position?: number }) =>
+      vars.position == null
+        ? clearBinderReservations(token, vars.game, vars.binderId)
+        : clearBinderReservation(token, vars.game, vars.binderId, vars.position),
     onSuccess: (detail: BinderDetail, vars: { game: string }) =>
       invalidateBinders(qc, vars.game, { detail }),
   }

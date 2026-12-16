@@ -11,9 +11,9 @@ import { clampPage, pageCount, pageFromQuery, pagePositions, spreadStart } from 
 export interface BinderPagesInput {
   rows: Ref<number>
   cols: Ref<number>
-  /** Every filled slot's position. Mount only once the binder has loaded: the `?page=` deep
-   * link is read at setup and clamped against this count (the views render the spread only
-   * after their query resolves, so it is never a placeholder). */
+  /** Every filled or reserved slot's position (`usedPositions`). Mount only once the binder
+   * has loaded: the `?page=` deep link is read at setup and clamped against this count (the
+   * views render the spread only after their query resolves, so it is never a placeholder). */
   positions: Ref<number[]>
 }
 

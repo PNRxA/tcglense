@@ -30,8 +30,10 @@ use crate::{
             username_available, verify_email,
         },
         binders::{
-            binders_containing_card, create_binder, delete_binder, get_binder, list_binders,
-            move_binder_card, place_binder_cards, remove_binder_card, update_binder,
+            binders_containing_card, clear_binder_reservation, clear_binder_reservations,
+            create_binder, delete_binder, get_binder, import_binder, list_binders,
+            move_binder_card, place_binder_cards, preview_binder_import, remove_binder_card,
+            update_binder,
         },
         cache::{
             conditional_request_layer, no_store_layer, public_cache_layer,
@@ -659,6 +661,25 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/binders/{game}/{binder_id}/cards/{position}",
             delete(remove_binder_card),
+        )
+        // A set's / sealed product's contents in one request (the per-user Import class, by
+        // path), its dry run (Analytics; the static `import` segment wins over `{binder_id}`),
+        // and the reserved gaps an import leaves (General).
+        .route(
+            "/api/binders/{game}/import/preview",
+            post(preview_binder_import),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/import",
+            post(import_binder),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/reservations",
+            delete(clear_binder_reservations),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/reservations/{position}",
+            delete(clear_binder_reservation),
         )
         // The life counter is a container surface like decks: many tracked games per user,
         // each with seats (`players`) and a life history (`events`) hanging off it, so its

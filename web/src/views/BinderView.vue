@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { RouterLink } from 'vue-router'
-import { ArrowLeft, Pencil, Plus, Trash2, X } from '@lucide/vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { ArrowLeft, Eraser, Import, Pencil, Plus, Trash2, X } from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Dialog,
@@ -12,17 +12,23 @@ import {
 } from '@/components/ui/dialog'
 import BinderCardPicker from '@/components/binders/BinderCardPicker.vue'
 import BinderFormDialog from '@/components/binders/BinderFormDialog.vue'
+import BinderImportDialog from '@/components/binders/BinderImportDialog.vue'
+import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.vue'
 import BinderShareButton from '@/components/binders/BinderShareButton.vue'
 import BinderSpread from '@/components/binders/BinderSpread.vue'
 import BinderSummaryLine from '@/components/binders/BinderSummaryLine.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import { useBinderQuery } from '@/composables/binderQueries'
 import { useBinderEditor } from '@/composables/useBinderEditor'
+import { useBinderReservations } from '@/composables/useBinderReservations'
+import type { ImportBinderResponse } from '@/lib/api'
+import { pageOf } from '@/lib/binderPages'
 import { usePageMeta } from '@/lib/seo'
 
-// The owner's binder: header (facts, share, edit, delete) over the open binder. Adding goes
-// through the picker (an empty pocket aims it at that slot, "Add cards" at the first free one);
-// moving, removing, editing and deleting are `useBinderEditor`'s.
+// The owner's binder: header (facts, import, share, edit, delete) over the open binder. Adding
+// goes through the picker (an empty pocket aims it at that slot, "Add cards" at the first free
+// one); moving, removing, editing and deleting are `useBinderEditor`'s; an import's gaps (fill,
+// clear) are `useBinderReservations`'; a finished import turns to the page it starts on.
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
 const binderId = computed(() => Number(props.id))
@@ -37,6 +43,18 @@ const pickerOpen = ref(false)
 function openPicker(position?: number) {
   editor.cancelMove()
   picker.value?.openAt(position ?? null)
+}
+
+const gaps = useBinderReservations(game, binder)
+const importOpen = ref(false)
+const importNotice = ref('')
+const route = useRoute()
+const router = useRouter()
+function onImported({ plan, binder: b }: ImportBinderResponse) {
+  const gapsLeft = plan.reserved > 0 ? `, ${plan.reserved} gaps left` : ''
+  importNotice.value = `Imported ${plan.placed} cards from ${plan.source_name}${gapsLeft}.`
+  const page = pageOf(plan.start_position, b.rows, b.cols) + 1
+  void router.replace({ query: { ...route.query, page: page === 1 ? undefined : String(page) } })
 }
 </script>
 
@@ -69,9 +87,20 @@ function openPicker(position?: number) {
         </div>
         <div class="flex shrink-0 flex-wrap gap-2">
           <Button size="sm" @click="openPicker()"><Plus class="size-4" /> Add cards</Button>
+          <Button variant="outline" size="sm" @click="importOpen = true">
+            <Import class="size-4" /> Import set or product
+          </Button>
           <BinderShareButton :game="game" :binder="binder" />
           <Button variant="outline" size="sm" @click="editor.openEdit">
             <Pencil class="size-4" /> Edit
+          </Button>
+          <Button
+            v-if="binder.reserved.length > 0"
+            variant="outline"
+            size="sm"
+            @click="gaps.clearAllOpen.value = true"
+          >
+            <Eraser class="size-4" /> Clear gaps
           </Button>
           <Button
             variant="outline"
@@ -96,8 +125,19 @@ function openPicker(position?: number) {
           ><X class="size-4" /> Cancel</Button
         >
       </div>
-      <p v-if="editor.slotError.value" class="text-destructive mb-3 text-sm" aria-live="polite">
-        {{ editor.slotError.value }}
+      <p
+        v-if="editor.slotError.value || gaps.error.value"
+        class="text-destructive mb-3 text-sm"
+        aria-live="polite"
+      >
+        {{ editor.slotError.value || gaps.error.value }}
+      </p>
+      <p
+        v-else-if="gaps.notice.value || importNotice"
+        class="text-success mb-3 text-sm"
+        aria-live="polite"
+      >
+        {{ gaps.notice.value || importNotice }}
       </p>
 
       <BinderSpread
@@ -111,9 +151,47 @@ function openPicker(position?: number) {
         @drag-start="editor.startDrag"
         @drag-end="editor.endDrag"
         @drop="editor.drop"
+        @fill="gaps.fill"
+        @clear="gaps.clear"
       />
 
       <BinderCardPicker ref="picker" v-model:open="pickerOpen" :game="game" :binder="binder" />
+      <BinderImportDialog
+        v-model:open="importOpen"
+        :game="game"
+        :binder="binder"
+        @imported="onImported"
+      />
+      <!-- "Place this card" on a gap the collection can't cover: the same explicit yes. -->
+      <Dialog
+        :open="!!gaps.placement.confirm.value"
+        @update:open="(o: boolean) => !o && gaps.placement.cancelConfirm()"
+      >
+        <DialogContent class="bg-background w-[min(92vw,28rem)] rounded-xl border p-5 shadow-xl">
+          <DialogTitle>Add to your collection?</DialogTitle>
+          <BinderPlacementConsent
+            v-if="gaps.placement.confirm.value"
+            class="mt-3"
+            :pending="gaps.placement.confirm.value"
+            :busy="gaps.placement.pending.value"
+            @confirm="gaps.placement.confirmAdd()"
+            @cancel="gaps.placement.cancelConfirm()"
+          />
+        </DialogContent>
+      </Dialog>
+      <Dialog v-model:open="gaps.clearAllOpen.value">
+        <DialogContent class="bg-background w-[min(92vw,24rem)] rounded-xl border p-6 shadow-xl">
+          <DialogTitle>Clear every gap?</DialogTitle>
+          <DialogDescription class="text-muted-foreground mt-1 text-sm">
+            The {{ binder.reserved.length }} reserved pockets become plain empty ones. No card
+            moves.
+          </DialogDescription>
+          <div class="mt-5 flex justify-end gap-2">
+            <DialogClose :class="buttonVariants({ variant: 'ghost' })">Cancel</DialogClose>
+            <Button :disabled="gaps.busy.value" @click="gaps.clear()">Clear gaps</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <BinderFormDialog
         v-model:open="editor.editOpen.value"
         mode="edit"

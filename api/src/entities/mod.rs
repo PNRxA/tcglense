@@ -3,6 +3,7 @@ pub mod api_key;
 pub mod art_tag;
 pub mod binder;
 pub mod binder_card;
+pub mod binder_reservation;
 pub mod booster_config;
 pub mod booster_sheet;
 pub mod card;

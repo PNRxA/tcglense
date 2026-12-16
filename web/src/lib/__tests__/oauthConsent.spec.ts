@@ -260,9 +260,10 @@ describe('resource-kind wording', () => {
       'restoring one replaces the deck’s cards',
       'Change your username and display settings',
       'Make your collection, wish list, decks or binders public',
-      // The binder routes: create/edit/delete/fill, and a linked placement's collection add.
+      // The binder routes: create/edit/delete/fill (an import included), and a linked
+      // placement's or import's collection add.
       'create, fill, edit and delete binders',
-      'adding a card to your collection when placing it in a binder',
+      'adding cards to your collection when placing or importing them in a binder',
       'life-counter games',
       'create, edit and delete leagues',
     ]) {

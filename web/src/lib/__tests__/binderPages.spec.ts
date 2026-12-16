@@ -13,6 +13,7 @@ import {
   pagesLabel,
   placeableFinishes,
   spreadStart,
+  usedPositions,
 } from '@/lib/binderPages'
 import { makeCard } from '@/test/fixtures'
 
@@ -99,5 +100,17 @@ describe('binderPages', () => {
     expect(placeableFinishes(priced(null, '2.00'))).toEqual({ regular: false, foil: true })
     expect(placeableFinishes(priced(null, null, '3.00'))).toEqual({ regular: false, foil: true })
     expect(placeableFinishes(priced(null, null))).toEqual({ regular: true, foil: true })
+  })
+
+  it('counts reserved slots as used, so trailing gap pages are reachable', () => {
+    const card = makeCard('sol')
+    const binder = {
+      slots: [{ position: 0, foil: false, card, price_usd: null, missing_from_collection: false }],
+      reserved: [{ position: 20, card }],
+    }
+    expect(usedPositions(binder)).toEqual([0, 20])
+    // 3×3 pages: slot 20 is on page 3, so three pages hold something, plus one to add to.
+    expect(filledPageCount(usedPositions(binder), 3, 3)).toBe(3)
+    expect(pageCount(usedPositions(binder), 3, 3)).toBe(4)
   })
 })

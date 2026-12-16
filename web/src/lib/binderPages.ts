@@ -2,7 +2,7 @@
 // page is `floor(position / (rows * cols))`, derived here, so re-shaping a binder reflows its
 // pages without moving a card (`docs/invariants.md` § Binders).
 
-import type { Card } from '@/lib/api'
+import type { BinderDetail, Card } from '@/lib/api'
 
 /** Slots per binder (`MAX_BINDER_SLOTS`): positions are `0..BINDER_MAX_SLOTS`. */
 export const BINDER_MAX_SLOTS = 1080
@@ -26,6 +26,13 @@ export function pageOf(position: number, rows: number, cols: number): number {
 /** How many pages the binder could ever have at this shape (the slot cap, rounded up). */
 export function maxPages(rows: number, cols: number): number {
   return Math.ceil(BINDER_MAX_SLOTS / pageSize(rows, cols))
+}
+
+/** Every slot in use — filled or reserved (an import's gap). The page count and the last page
+ * read these, so a trailing run of gaps is reachable; and a slot picked for a new card skips
+ * them (a gap waits for its own printing). A public read carries no reservations. */
+export function usedPositions(binder: Pick<BinderDetail, 'slots' | 'reserved'>): number[] {
+  return [...binder.slots.map((s) => s.position), ...binder.reserved.map((r) => r.position)]
 }
 
 /** The pages to offer: every page up to the last filled one, plus one empty page after it

@@ -2,7 +2,13 @@
 //! never `linked`), delete. All take [`WritableUser`] (a read-only key is `403`).
 
 use axum::{Json, extract::State, http::StatusCode};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter,
+    Set, TransactionTrait,
+};
+
+use crate::analytics_cache::HoldingsSurface;
+use crate::ratelimit::{StricterClass, charge_user_class};
 
 use crate::auth::extractor::WritableUser;
 use crate::entities::prelude::Binder;
@@ -12,6 +18,7 @@ use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{require_game, validate_name, validate_optional};
 use crate::state::AppState;
 
+use super::import::{import_in, ordered_source, resolve_options};
 use super::read::{BinderViewer, binder_detail};
 use super::{
     BinderDetail, CreateBinderRequest, DEFAULT_BINDER_COLOR, DEFAULT_BINDER_DIM,
@@ -32,9 +39,12 @@ fn require_handle_to_publish(user: &user::Model, public: bool) -> Result<(), App
 
 /// Create binder
 ///
-/// `POST /api/binders/{game}` -> create an empty binder and return its detail. `linked` is
-/// required and fixed for the binder's life. `422` for a blank/oversized name, a bad colour or
-/// page shape, or over the per-game cap (100); `409` making it public without a username.
+/// `POST /api/binders/{game}` -> create a binder and return its detail. `linked` is required
+/// and fixed for the binder's life. With `import` the new binder is filled from a set or a
+/// sealed product in the same transaction (the import route's rules and refusals — a refused
+/// import creates nothing; the per-user import budget applies, `429` past it). `422` for a
+/// blank/oversized name, a bad colour or page shape, or over the per-game cap (100); `409`
+/// making it public without a username.
 #[utoipa::path(
     post,
     path = "/api/binders/{game}",
@@ -45,12 +55,13 @@ fn require_handle_to_publish(user: &user::Model, public: bool) -> Result<(), App
     ),
     request_body = CreateBinderRequest,
     responses(
-        (status = 200, description = "The new (empty) binder.", body = BinderDetail),
+        (status = 200, description = "The new binder (empty, or filled by `import`).", body = BinderDetail),
         (status = 401, description = "Missing or invalid API key."),
         (status = 403, description = "API key is read-only."),
-        (status = 404, description = "Unknown game."),
+        (status = 404, description = "Unknown game, or the import's unknown set or product."),
         (status = 409, description = "`is_public: true` without a username set."),
-        (status = 422, description = "Blank/oversized name or description, a colour that isn't `#rrggbb`, rows/cols outside 1–6, or over the per-game binder cap."),
+        (status = 422, description = "Blank/oversized name or description, a colour that isn't `#rrggbb`, rows/cols outside 1–6, over the per-game binder cap, or a refused import (as `POST …/{binder_id}/import`, code `not_in_collection` included)."),
+        (status = 429, description = "`import` past the per-user import budget."),
     ),
 )]
 pub async fn create_binder(
@@ -72,39 +83,124 @@ pub async fn create_binder(
     let is_public = payload.is_public.unwrap_or(false);
     require_handle_to_publish(&user, is_public)?;
 
+    // Create-with-import: the import's own work, so the import's rate class (charged here —
+    // the path is the plain create's), its options checked against the new binder's kind and
+    // its source resolved before anything is written.
+    let import = match &payload.import {
+        Some(request) => {
+            if let Err(wait) = charge_user_class(&state, StricterClass::Import, user.id).await {
+                return Err(AppError::TooManyRequests(format!(
+                    "too many imports; try again in {} seconds",
+                    wait.as_secs().max(1)
+                )));
+            }
+            let spec = request.spec();
+            let options = resolve_options(
+                &spec,
+                payload.linked,
+                request.add_to_collection.unwrap_or(false),
+            )?;
+            let source = ordered_source(&state, &game, &spec, &options).await?;
+            Some((source, options))
+        }
+        None => None,
+    };
+
+    // One transaction: the cap check, the binder and (with `import`) its contents — a refused
+    // import creates nothing.
+    let txn = state.db.begin().await?;
+    let created = match create_in(
+        &txn,
+        &user,
+        &game,
+        payload.linked,
+        BinderFields {
+            name,
+            description,
+            color,
+            rows,
+            cols,
+            is_public,
+        },
+    )
+    .await
+    {
+        Ok(created) => created,
+        Err(error) => {
+            txn.rollback().await?;
+            return Err(error);
+        }
+    };
+    let mut added = 0;
+    if let Some((source, options)) = &import {
+        match import_in(&txn, &created, source, options).await {
+            Ok((_, copies)) => added = copies,
+            Err(error) => {
+                txn.rollback().await?;
+                return Err(error);
+            }
+        }
+    }
+    txn.commit().await?;
+    if added > 0 {
+        state
+            .analytics_cache
+            .bump_surface_holdings(HoldingsSurface::Collection, user.id, &created.game)
+            .await;
+    }
+
+    let handle = crate::auth::username::handle_of(&user);
+    Ok(Json(
+        binder_detail(&state.db, &created, handle, BinderViewer::Owner).await?,
+    ))
+}
+
+/// A new binder's validated header fields.
+struct BinderFields {
+    name: String,
+    description: Option<String>,
+    color: String,
+    rows: i32,
+    cols: i32,
+    is_public: bool,
+}
+
+/// Insert a binder on `txn` after the per-game cap check (read through the same
+/// transaction).
+async fn create_in(
+    txn: &DatabaseTransaction,
+    user: &user::Model,
+    game: &str,
+    linked: bool,
+    fields: BinderFields,
+) -> Result<binder::Model, AppError> {
     let count = Binder::find()
         .filter(binder::Column::UserId.eq(user.id))
-        .filter(binder::Column::Game.eq(&game))
-        .count(&state.db)
+        .filter(binder::Column::Game.eq(game))
+        .count(txn)
         .await?;
     if count >= MAX_BINDERS_PER_GAME {
         return Err(AppError::Validation(format!(
             "you can have at most {MAX_BINDERS_PER_GAME} binders per game"
         )));
     }
-
     let now = now();
-    let created = binder::ActiveModel {
+    Ok(binder::ActiveModel {
         user_id: Set(user.id),
-        game: Set(game),
-        name: Set(name),
-        description: Set(description),
-        color: Set(color),
-        rows: Set(rows),
-        cols: Set(cols),
-        linked: Set(payload.linked),
-        is_public: Set(is_public),
+        game: Set(game.to_string()),
+        name: Set(fields.name),
+        description: Set(fields.description),
+        color: Set(fields.color),
+        rows: Set(fields.rows),
+        cols: Set(fields.cols),
+        linked: Set(linked),
+        is_public: Set(fields.is_public),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
     }
-    .insert(&state.db)
-    .await?;
-
-    let handle = crate::auth::username::handle_of(&user);
-    Ok(Json(
-        binder_detail(&state.db, &created, handle, BinderViewer::Owner).await?,
-    ))
+    .insert(txn)
+    .await?)
 }
 
 /// Update binder

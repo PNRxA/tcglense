@@ -100,6 +100,8 @@ pub(crate) use cards::card_detail;
 pub(crate) use combos::card_combo_list;
 pub(crate) use prices::card_price_history;
 pub(crate) use products::{card_sealed_refs, product_container_list, product_price_history};
+// A product's guaranteed contents, for the binder product import.
+pub(crate) use products::cached_product_card_index;
 pub use releases::list_releases;
 pub(crate) use releases::{
     ReleaseCalendarResponse, ReleaseParams, SecretLairDropReleaseResponse, SetReleaseResponse,

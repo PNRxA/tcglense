@@ -4,23 +4,20 @@ import { Globe, Library, Link2, TriangleAlert } from '@lucide/vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderDetail } from '@/lib/api'
 import { binderInk, normalizeBinderColor } from '@/lib/binderColor'
-import { filledPageCount } from '@/lib/binderPages'
+import { filledPageCount, usedPositions } from '@/lib/binderPages'
 
-// A binder page's header facts: the colour swatch and kind/public chips, then the counts and
-// value — and, on the owner's linked binder, how many copies the collection no longer covers,
-// with what that means. The public page passes a detail whose `missing_count` is null, so that
-// line never renders there.
+// A binder page's header facts: the colour swatch and kind/public chips, then the counts, the
+// gaps an import left (owner only) and the value — and, on the owner's linked binder, how many
+// copies the collection no longer covers, with what that means. The public page passes a detail
+// whose `missing_count`/`reserved_count` are null, so neither renders there.
 const props = defineProps<{ binder: BinderDetail; readonly?: boolean }>()
 const money = useCurrency()
 const value = computed(() => money.formatUsd(props.binder.summary.value_usd))
-// The pages that hold cards (the spread may offer one more, empty).
+// The pages that hold cards or gaps (the spread may offer one more, empty).
 const pages = computed(() =>
-  filledPageCount(
-    props.binder.slots.map((s) => s.position),
-    props.binder.rows,
-    props.binder.cols,
-  ),
+  filledPageCount(usedPositions(props.binder), props.binder.rows, props.binder.cols),
 )
+const gaps = computed(() => props.binder.summary.reserved_count ?? 0)
 const swatch = computed(() => {
   const color = normalizeBinderColor(props.binder.color)
   return { backgroundColor: color, color: binderInk(color) }
@@ -58,6 +55,9 @@ const count = computed(() => props.binder.summary.card_count)
       {{ count.toLocaleString() }} card{{ count === 1 ? '' : 's' }} · {{ pages }} page{{
         pages === 1 ? '' : 's'
       }}
+      <template v-if="gaps > 0">
+        · {{ gaps.toLocaleString() }} gap{{ gaps === 1 ? '' : 's' }}</template
+      >
       <template v-if="value">
         · {{ value
         }}<span v-if="binder.summary.unpriced_count > 0" class="opacity-80">

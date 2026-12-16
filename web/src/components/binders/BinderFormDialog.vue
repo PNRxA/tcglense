@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
-import { Check, Library, Link2, Minus, Plus } from '@lucide/vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { Check, ChevronDown, Library, Link2, Minus, Plus } from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -12,6 +12,10 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
+import BinderImportConsent from '@/components/binders/BinderImportConsent.vue'
+import BinderImportFields from '@/components/binders/BinderImportFields.vue'
+import { useBinderImport } from '@/composables/useBinderImport'
+import { ApiError, type ImportBinderRequest } from '@/lib/api'
 import {
   BINDER_COLOR_PRESETS,
   DEFAULT_BINDER_COLOR,
@@ -28,8 +32,11 @@ import {
 } from '@/lib/binderPages'
 
 // The "New binder" / "Edit binder" form. One dialog for both: create adds the kind choice
-// (linked vs standalone — fixed for good, so it is said so), edit pre-fills from the binder
-// and leaves the kind out. The parent owns the mutation and passes back `pending`/`error`.
+// (linked vs standalone — fixed for good, so it is said so) and an optional "start from a set
+// or product" section (the import engine over the new binder's kind and shape, its collection
+// yes included); edit pre-fills from the binder and leaves both out. Edit emits `submit` and
+// the parent passes back `pending`/`error`; create calls the parent's `create` (which throws on
+// a refusal), so the import's consent step can resend it.
 export interface BinderFormValues {
   name: string
   description: string
@@ -41,9 +48,13 @@ export interface BinderFormValues {
 
 const props = defineProps<{
   mode: 'create' | 'edit'
+  /** Needed for the create mode's import section (the source pickers). */
+  game?: string
   initial?: Partial<Omit<BinderFormValues, 'description'>> & { description?: string | null }
   pending?: boolean
   error?: string
+  /** Create mode: make the binder (filled by `request` when given); rejects on a refusal. */
+  create?: (values: BinderFormValues, request?: ImportBinderRequest) => Promise<unknown>
 }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ submit: [values: BinderFormValues] }>()
@@ -57,21 +68,6 @@ const form = reactive<BinderFormValues>({
   linked: true,
 })
 
-// Fresh every time it opens, from the binder being edited (or the defaults).
-watch(
-  open,
-  (isOpen) => {
-    if (!isOpen) return
-    form.name = props.initial?.name ?? ''
-    form.description = props.initial?.description ?? ''
-    form.color = normalizeBinderColor(props.initial?.color)
-    form.rows = props.initial?.rows ?? BINDER_DEFAULT_DIM
-    form.cols = props.initial?.cols ?? BINDER_DEFAULT_DIM
-    form.linked = props.initial?.linked ?? true
-  },
-  { immediate: true },
-)
-
 function step(dim: 'rows' | 'cols', delta: number) {
   form[dim] = Math.min(BINDER_MAX_DIM, Math.max(BINDER_MIN_DIM, form[dim] + delta))
 }
@@ -84,14 +80,76 @@ const valid = computed(
     isBinderColor(form.color),
 )
 
-function submit() {
-  if (!valid.value || props.pending) return
-  emit('submit', {
+function values(): BinderFormValues {
+  return {
     ...form,
     name: form.name.trim(),
     description: form.description.trim(),
     color: form.color.toLowerCase(),
-  })
+  }
+}
+
+// ----- Create: the optional import -----
+const importOn = ref(false)
+const createError = ref('')
+const creating = ref(false)
+const importer = useBinderImport({
+  game: computed(() => props.game ?? ''),
+  target: computed(() => ({ linked: form.linked, rows: form.rows, cols: form.cols, empty: true })),
+  active: computed(() => open.value && importOn.value && props.mode === 'create'),
+  send: (request) => props.create!(values(), request),
+})
+const shownError = computed(
+  () => (importOn.value ? importer.error.value : createError.value) || props.error || '',
+)
+const busy = computed(() => props.pending || creating.value || importer.pending.value)
+const importBlocked = computed(
+  () =>
+    importOn.value &&
+    (!importer.spec.value ||
+      importer.previewPending.value ||
+      importer.summary.value?.tone === 'error' ||
+      !!importer.previewError.value ||
+      !!importer.confirm.value),
+)
+
+// Fresh every time it opens, from the binder being edited (or the defaults).
+watch(
+  open,
+  (isOpen) => {
+    if (!isOpen) return
+    form.name = props.initial?.name ?? ''
+    form.description = props.initial?.description ?? ''
+    form.color = normalizeBinderColor(props.initial?.color)
+    form.rows = props.initial?.rows ?? BINDER_DEFAULT_DIM
+    form.cols = props.initial?.cols ?? BINDER_DEFAULT_DIM
+    form.linked = props.initial?.linked ?? true
+    importOn.value = false
+    createError.value = ''
+    importer.reset()
+  },
+  { immediate: true },
+)
+
+async function submit() {
+  if (!valid.value || busy.value) return
+  if (props.mode === 'edit' || !props.create) {
+    emit('submit', values())
+    return
+  }
+  if (importOn.value) {
+    if (!importBlocked.value) await importer.submit()
+    return
+  }
+  createError.value = ''
+  creating.value = true
+  try {
+    await props.create(values())
+  } catch (e) {
+    createError.value = e instanceof ApiError ? e.message : 'Could not create the binder.'
+  } finally {
+    creating.value = false
+  }
 }
 
 const KINDS = [
@@ -263,12 +321,61 @@ const KINDS = [
           <p class="text-muted-foreground text-xs">The kind can't be changed later.</p>
         </fieldset>
 
-        <p v-if="error" class="text-destructive text-sm" aria-live="polite">{{ error }}</p>
+        <section v-if="mode === 'create' && game" class="rounded-lg border">
+          <button
+            type="button"
+            class="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
+            :aria-expanded="importOn"
+            aria-controls="binder-create-import"
+            @click="importOn = !importOn"
+          >
+            <span>
+              Start from a set or product
+              <span class="text-muted-foreground font-normal">(optional)</span>
+            </span>
+            <ChevronDown
+              class="size-4 transition-transform"
+              :class="importOn ? 'rotate-180' : ''"
+              aria-hidden="true"
+            />
+          </button>
+          <div v-if="importOn" id="binder-create-import" class="border-t p-3">
+            <BinderImportFields
+              v-model:form="importer.form.value"
+              :game="game"
+              :linked="form.linked"
+              :gaps="importer.gaps.value"
+              :summary="importer.summary.value"
+              :preview-pending="importer.previewPending.value"
+              :preview-error="importer.previewError.value"
+            />
+          </div>
+        </section>
+
+        <BinderImportConsent
+          v-if="importOn && importer.confirm.value"
+          :count="importer.confirm.value.count"
+          :pending="importer.pending.value || importer.previewPending.value"
+          @confirm="importer.confirmAdd()"
+          @cancel="importer.cancelConfirm()"
+        />
+
+        <p v-if="shownError" class="text-destructive text-sm" aria-live="polite">
+          {{ shownError }}
+        </p>
 
         <div class="flex justify-end gap-2">
           <DialogClose :class="buttonVariants({ variant: 'ghost' })">Cancel</DialogClose>
-          <Button type="submit" :disabled="!valid || pending">
-            {{ mode === 'create' ? 'Create binder' : 'Save' }}
+          <Button type="submit" :disabled="!valid || busy || importBlocked">
+            {{
+              mode === 'edit'
+                ? 'Save'
+                : importOn
+                  ? busy
+                    ? 'Creating…'
+                    : 'Create and import'
+                  : 'Create binder'
+            }}
           </Button>
         </div>
       </form>

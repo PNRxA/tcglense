@@ -1505,6 +1505,23 @@ impl ProductCardIndex {
     fn component(&self, name: &str) -> Option<&ComponentCards> {
         self.components.iter().find(|c| c.name == name)
     }
+
+    /// The product's **guaranteed** cards — the flat view's [`CardSection::Contains`] (the one
+    /// section that may be worded as containment, whatever box component it is packed in) —
+    /// in display order, each with the finish the list states (foil only when every
+    /// guaranteed row is foil). One entry per distinct card: the contents name no copy count.
+    /// The binder product import (`handlers::binders::import`) reads a product through here.
+    pub(crate) fn guaranteed_cards(&self) -> Vec<(i32, bool)> {
+        self.ordered
+            .iter()
+            .filter_map(|cid| {
+                let (_, membership, foil) = self.best.get(cid)?;
+                (CardSection::classify(membership, self.exclusive.contains(cid))
+                    == CardSection::Contains)
+                    .then_some((*cid, *foil))
+            })
+            .collect()
+    }
 }
 
 /// Dedupe, order, and index a product's cards: fetch its membership rows, split them by
@@ -1521,7 +1538,7 @@ impl ProductCardIndex {
 /// first's computation instead of starting an identical one. See
 /// [`super::product_index_cache`] for the TTL's justification and the rejected
 /// version-keying alternatives.
-async fn cached_product_card_index(
+pub(crate) async fn cached_product_card_index(
     state: &AppState,
     game: &str,
     product: &product::Model,

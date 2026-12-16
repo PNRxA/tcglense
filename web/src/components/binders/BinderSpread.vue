@@ -4,18 +4,20 @@ import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
 import { useBinderPages } from '@/composables/useBinderPages'
-import type { BinderDetail, BinderSlot } from '@/lib/api'
+import type { BinderDetail, BinderReservedSlot, BinderSlot } from '@/lib/api'
 import { normalizeBinderColor, shadeColor } from '@/lib/binderColor'
+import { usedPositions } from '@/lib/binderPages'
 import type { SlotOwnership } from '@/lib/binderOwnership'
 
 // The open binder: the current page — or, on a wide screen, the two-page spread — as
 // rows × cols pockets, framed in the binder's own colour, with page turning under it (and on
 // the arrow keys). Owner and public pages share it; `readonly` drops every control, and
 // `owned` (a signed-in visitor on someone else's public binder) hands each pocket the
-// visitor's own copies of its printing.
+// visitor's own copies of its printing. Reserved pockets (an import's gaps — the owner's read
+// only) count toward the pages like filled ones.
 const props = defineProps<{
   game: string
-  binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots'>
+  binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots' | 'reserved'>
   readonly?: boolean
   moving?: number | null
   busy?: boolean
@@ -29,6 +31,8 @@ const emit = defineEmits<{
   dragStart: [position: number]
   dragEnd: []
   drop: [position: number]
+  fill: [position: number]
+  clear: [position: number]
 }>()
 
 const bySlot = computed(() => {
@@ -36,10 +40,15 @@ const bySlot = computed(() => {
   for (const slot of props.binder.slots) map.set(slot.position, slot)
   return map
 })
+const reservedBySlot = computed(() => {
+  const map = new Map<number, BinderReservedSlot>()
+  for (const slot of props.binder.reserved) map.set(slot.position, slot)
+  return map
+})
 const pages = useBinderPages({
   rows: computed(() => props.binder.rows),
   cols: computed(() => props.binder.cols),
-  positions: computed(() => props.binder.slots.map((s) => s.position)),
+  positions: computed(() => usedPositions(props.binder)),
 })
 
 // A page's width follows its column count (few columns would otherwise make huge cards), and
@@ -81,6 +90,7 @@ const gridStyle = computed(() => ({
             :game="game"
             :position="position"
             :pocket="bySlot.get(position)"
+            :reserved="reservedBySlot.get(position)"
             :readonly="readonly"
             :moving="moving"
             :busy="busy"
@@ -91,6 +101,8 @@ const gridStyle = computed(() => ({
             @drag-start="emit('dragStart', $event)"
             @drag-end="emit('dragEnd')"
             @drop="emit('drop', $event)"
+            @fill="emit('fill', $event)"
+            @clear="emit('clear', $event)"
           />
         </div>
         <p v-if="!leaf.blank" class="text-muted-foreground mt-2 text-center text-xs tabular-nums">
