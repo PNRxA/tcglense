@@ -23,6 +23,7 @@ describe('STATS_PAGES', () => {
       ['function-tags', 'Function tags', '/stats/mtg/function-tags'],
       ['tags', 'Browse tags', '/stats/mtg/tags/function'],
       ['reprints', 'Reprint watch', '/stats/mtg/reprints'],
+      ['artists', 'Artists & art', '/stats/mtg/artists'],
       ['precons', 'Preconstructed decks', '/stats/mtg/precons'],
       ['commander', 'Commander landscape', '/stats/mtg/commander'],
     ])
@@ -46,6 +47,7 @@ describe('STATS_PAGES', () => {
       ['function-tags', 'stats-function-tags', 'mtg', false],
       ['tags', 'stats-tags-function', 'mtg', false],
       ['reprints', 'stats-reprints', 'mtg', false],
+      ['artists', 'stats-artists', 'mtg', false],
       ['precons', 'stats-precons', 'mtg', false],
       ['commander', 'commander-stats', 'mtg', false],
     ])

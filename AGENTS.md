@@ -204,7 +204,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - A row is a single finish — everything that makes deck rows folds by card; board → section is decided once in the copy (`Commander`/`Sideboard`); Secret Lair drops are dropped at derivation (`NOT_A_DECK_TYPES`).
 
 **[Preconstructed-deck stats](./docs/invariants.md#preconstructed-deck-stats)**
-- `/stats/precons` reads the browse's own population (`filtered_precons`, unfiltered); deck proper only, folded by card (`identity_key`, distinct decks), basics out (`is_basic_land_printing`); unknown ≠ 0 (explicit buckets, `null` amounts); one body per game per price epoch + `precon_catalog_version`, same for every visitor; the page is the stats hub's `precons` entry (`STATS_PAGES` in `lib/statsPages.ts` + the sitemap's) — the one stats page with a server head (`Page::PreconStats`).
+- `/stats/precons` reads the browse's own population (`filtered_precons`, unfiltered); deck proper only, folded by card (`identity_key`, distinct decks), basics out (`is_basic_land_printing`); unknown ≠ 0 (explicit buckets, `null` amounts); one body per game per price epoch + `precon_catalog_version`, same for every visitor; the page is the stats hub's `precons` entry (`STATS_PAGES` in `lib/statsPages.ts` + the sitemap's) — one of the two stats pages with a server head (`Page::PreconStats`; the Commander landscape is the other, `Page::CommanderStats`).
 
 **[Price alerts & release heads-ups](./docs/invariants.md#price-alerts-and-release-heads-ups)**
 - REST is session-only, out of OpenAPI; the alert **rules** are also MCP tools (the REST cores, `load_alert` first), the delivery **channels** never (booleans + app URL only); edge-triggered against the live price column; Discord webhooks host-allow-listed and sent over `notify_http` (no redirects); credentials redacted in `Debug`; email off by default.
@@ -265,6 +265,9 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 
 **[Reprint statistics](./docs/invariants.md#reprint-statistics)**
 - `/api/games/{game}/stats/reprints`: a printing is a `catalog_cards` row (no folded ★) that isn't digital/oversized/token/emblem/art-series or in a token/memorabilia/minigame set, a card an `oracle_id` (none = its own sole printing), basic lands ranked apart; priced at the cheaper of regular/foil, unpriced counted apart (never $0); one keyset pass folded in Rust per price epoch (+ `BODY_TTL`), single-flight memo, same answer for every visitor.
+
+**[Artist & art-tag stats](./docs/invariants.md#artist-and-art-tag-statistics)**
+- `/api/games/{game}/stats/artists` counts `catalog_cards` printings only; a credit is split on ` & ` / ` // ` and each artist (keyed by name, never paired with `artist_ids`) gets the whole printing — exactly one recorded artist id keeps a ` & ` name whole, none or ≥ 2 split; the artist link is the `a:` substring search (can list more than the row); artworks are `illustration_id`; folded once per catalog epoch (`default_cards` + `art_tags` ingest rows + the foil-★ fold fingerprint, 6 h TTL) from keyset walks, closed `sort` (else 422); art tags absent = `null`, never zeros; shares over tagged artworks only.
 
 **[Comprehensive Rules](./docs/invariants.md#comprehensive-rules)**
 - The vendored CR is Wizards' file byte-for-byte (BOM + CRLF, `.gitattributes`), never hand-edited — replaced only by `scripts/update-comprehensive-rules.sh` + the `VENDORED_EFFECTIVE_DATE` bump + `cargo test`; read only through `catalog::rules` (`lookup`/`search`/`contents` — REST, MCP and the keyword `rule` link, no second parser or matcher); every surface carries `effective_date` + `source`; lookups bounded (32 KiB subtree rule, 64 KiB cap test); same answer for every visitor.

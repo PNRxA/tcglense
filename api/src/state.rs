@@ -15,6 +15,7 @@ use crate::currency::CurrencyRates;
 use crate::email::Emailer;
 use crate::error::AppError;
 use crate::handlers::catalog::almanac::AlmanacCache;
+use crate::handlers::catalog::artist_stats::ArtistStatsCache;
 use crate::handlers::catalog::commander_stats::CommanderStatsCache;
 use crate::handlers::catalog::product_index_cache::ProductCardIndexCache;
 use crate::handlers::catalog::reprints::ReprintStatsCache;
@@ -114,6 +115,9 @@ pub struct AppState {
     /// inner `Arc` and matches against it without holding the lock (see
     /// [`Self::fingerprint_index`]); a rebuild swaps the inner `Arc` wholesale.
     pub fingerprint_index: Arc<RwLock<Arc<FingerprintIndex>>>,
+    /// Process-local memo of the catalog artist & art-tag statistics, keyed on the game's
+    /// catalog epoch. See `crate::handlers::catalog::artist_stats`.
+    pub artist_stats: Arc<ArtistStatsCache>,
     /// Startup gate: `true` once the boot-time schema migrations have finished, so the
     /// router may serve application traffic. `main.rs` binds the TCP listener *before*
     /// running migrations (so `/api/health` answers within the platform's health-check
@@ -227,6 +231,7 @@ impl AppState {
             commander_stats: Arc::new(CommanderStatsCache::default()),
             play: Arc::new(PlayRegistry::default()),
             fingerprint_index: Arc::new(RwLock::new(Arc::new(FingerprintIndex::default()))),
+            artist_stats: Arc::new(ArtistStatsCache::default()),
             // Gate open by default (harnesses build over a migrated DB); `main.rs`
             // closes it while the boot migrations run.
             migrations_complete: Arc::new(AtomicBool::new(true)),

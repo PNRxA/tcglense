@@ -547,6 +547,12 @@ const router = createRouter({
       component: () => import('@/views/ReprintStatsView.vue'),
       props: true,
     },
+    {
+      path: '/stats/:game/artists',
+      name: 'stats-artists',
+      component: () => import('@/views/ArtistStatsView.vue'),
+      props: true,
+    },
     // The stats hub's `precons` page: catalog-wide precon stats (`GET
     // /api/games/{game}/stats/precons`). Unlike its shell-only siblings, the API serves its head
     // (`Page::PreconStats`) from `preconStatsPageMeta`.
