@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ChangeWindowToggle from '../ChangeWindowToggle.vue'
 import type { MoverWindow } from '@/lib/api'
+import { TREND_WINDOW_OPTIONS } from '@/lib/trends'
 
 describe('ChangeWindowToggle', () => {
   it('renders the seven windows in order, pressing the active one', () => {
@@ -38,5 +39,19 @@ describe('ChangeWindowToggle', () => {
       .trigger('click')
     expect(wrapper.emitted('update:modelValue')).toEqual([['all_time']])
     expect(wrapper.findAll('button')[6]!.attributes('aria-pressed')).toBe('true')
+  })
+
+  it('narrows to the options a surface passes', () => {
+    const wrapper = mount(ChangeWindowToggle, {
+      props: { modelValue: 'week', label: 'Trend window', options: TREND_WINDOW_OPTIONS },
+    })
+    expect(wrapper.findAll('button').map((b) => b.text())).toEqual([
+      '1D',
+      '7D',
+      '30D',
+      '1Y',
+      '2Y',
+      '3Y',
+    ])
   })
 })

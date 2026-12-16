@@ -5,6 +5,8 @@ import { Heart, Layers, Library, UserCircle } from '@lucide/vue'
 import DeckIdentity from '@/components/decks/DeckIdentity.vue'
 import { usePublicProfileQuery } from '@/composables/usePublicCollection'
 import { usePublicDecksQuery } from '@/composables/useDecks'
+import { usePublicBindersQuery } from '@/composables/binderQueries'
+import BinderTile from '@/components/binders/BinderTile.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import { usePageMeta } from '@/lib/seo'
 
@@ -25,6 +27,9 @@ const notFound = computed(() => profileQuery.isError.value)
 // alone, never by this one.
 const decksQuery = usePublicDecksQuery(handle)
 const publicDecks = computed(() => decksQuery.data.value?.data ?? [])
+// Public binders: the same silent-404 cross-game list as the decks.
+const bindersQuery = usePublicBindersQuery(handle)
+const publicBinders = computed(() => bindersQuery.data.value?.data ?? [])
 
 const displayName = computed(() => profile.value?.username || '')
 const tag = computed(() =>
@@ -174,6 +179,22 @@ usePageMeta({
             </RouterLink>
           </li>
         </ul>
+      </template>
+
+      <!-- Public binders: covers, read-only, each opening the shared binder. -->
+      <template v-if="publicBinders.length">
+        <h2 class="text-muted-foreground mt-8 mb-3 text-xs font-medium tracking-wide uppercase">
+          Public binders
+        </h2>
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <BinderTile
+            v-for="binder in publicBinders"
+            :key="binder.id"
+            :binder="binder"
+            :to="`/u/${handle}/binders/${binder.id}`"
+            readonly
+          />
+        </div>
       </template>
     </template>
   </div>

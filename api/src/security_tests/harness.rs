@@ -462,3 +462,68 @@ pub(super) async fn latest_email_token(app: &TestApp, to: &str) -> String {
     assert!(!token.is_empty(), "token link is empty: {}", email.text);
     token
 }
+
+/// A verified, password-holding account planted directly, then signed in through the
+/// real `POST /api/auth/login` — for a multi-threaded test, which can't use
+/// `register`: registration mails its completion link from a `tokio::spawn`ed task, and
+/// on a multi-thread runtime that task runs on another worker, so `register`'s read of
+/// the capture mailbox (after a few `yield_now`s, enough on the default current-thread
+/// test runtime) races it and loses whenever that worker isn't scheduled in time — "no
+/// email delivered to …" under a loaded full suite. Login sends no mail.
+pub(super) async fn verified_account_token(app: &TestApp, email: &str) -> String {
+    use crate::auth::password::hash_password;
+    use crate::entities::user;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let now = chrono::Utc::now();
+    user::ActiveModel {
+        email: Set(email.to_string()),
+        password_hash: Set(Some(hash_password("password123").expect("hash"))),
+        email_verified_at: Set(Some(now)),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&app.state.db)
+    .await
+    .expect("insert verified account");
+    login(app, email, "password123").await.0
+}
+
+/// A fresh **file-backed** SQLite database (WAL, the app's own pragmas) behind a pool of
+/// several connections, migrated. The shared in-memory fixture pins its pool to one
+/// connection, and an open transaction holds that connection — so there every transaction
+/// runs alone and an in-transaction read-modify-write can never interleave. Here they can.
+pub(super) async fn concurrent_sqlite_db(
+    tag: &str,
+) -> (sea_orm::DatabaseConnection, std::path::PathBuf) {
+    use sea_orm_migration::MigratorTrait;
+    let path = std::env::temp_dir().join(format!(
+        "tcglense-adjust-{tag}-{}-{}.db",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    // Migrate over one connection (as the app's SQLite pool is), then reopen it wide.
+    let mut opts = crate::db::connect_options(url.clone());
+    opts.max_connections(1).min_connections(1);
+    let migrating = sea_orm::Database::connect(opts)
+        .await
+        .expect("connect file-backed sqlite");
+    crate::migrator::Migrator::up(&migrating, None)
+        .await
+        .expect("migrate");
+    migrating.close().await.expect("close");
+    let mut opts = crate::db::connect_options(url);
+    opts.max_connections(8).min_connections(0);
+    let db = sea_orm::Database::connect(opts)
+        .await
+        .expect("connect file-backed sqlite");
+    (db, path)
+}
+
+pub(super) fn remove_sqlite_files(path: &std::path::Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}

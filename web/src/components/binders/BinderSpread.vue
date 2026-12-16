@@ -1,0 +1,129 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
+import { Button } from '@/components/ui/button'
+import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
+import { useBinderPages } from '@/composables/useBinderPages'
+import type { BinderDetail, BinderSlot } from '@/lib/api'
+import { normalizeBinderColor, shadeColor } from '@/lib/binderColor'
+import type { SlotOwnership } from '@/lib/binderOwnership'
+
+// The open binder: the current page — or, on a wide screen, the two-page spread — as
+// rows × cols pockets, framed in the binder's own colour, with page turning under it (and on
+// the arrow keys). Owner and public pages share it; `readonly` drops every control, and
+// `owned` (a signed-in visitor on someone else's public binder) hands each pocket the
+// visitor's own copies of its printing.
+const props = defineProps<{
+  game: string
+  binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots'>
+  readonly?: boolean
+  moving?: number | null
+  busy?: boolean
+  /** The viewer's ownership per slot position (`useBinderOwnership`); absent = no overlay. */
+  owned?: ReadonlyMap<number, SlotOwnership>
+}>()
+const emit = defineEmits<{
+  add: [position: number]
+  remove: [position: number]
+  pickUp: [position: number]
+  dragStart: [position: number]
+  dragEnd: []
+  drop: [position: number]
+}>()
+
+const bySlot = computed(() => {
+  const map = new Map<number, BinderSlot>()
+  for (const slot of props.binder.slots) map.set(slot.position, slot)
+  return map
+})
+const pages = useBinderPages({
+  rows: computed(() => props.binder.rows),
+  cols: computed(() => props.binder.cols),
+  positions: computed(() => props.binder.slots.map((s) => s.position)),
+})
+
+// A page's width follows its column count (few columns would otherwise make huge cards), and
+// the frame hugs the pages on show, so a narrow binder doesn't float in a sea of cover.
+const PER_COLUMN_REM = 9.5
+const pageMax = computed(() => `${props.binder.cols * PER_COLUMN_REM}rem`)
+const frame = computed(() => {
+  const color = normalizeBinderColor(props.binder.color)
+  return {
+    backgroundColor: color,
+    borderColor: shadeColor(color, 0.3),
+    maxWidth: `${pages.perView.value * props.binder.cols * PER_COLUMN_REM + 2}rem`,
+  }
+})
+const gridStyle = computed(() => ({
+  gridTemplateColumns: `repeat(${props.binder.cols}, minmax(0, 1fr))`,
+}))
+</script>
+
+<template>
+  <div>
+    <div
+      class="mx-auto flex w-full justify-center gap-1 rounded-xl border-4 p-1.5 shadow-card sm:p-2"
+      :style="frame"
+      data-testid="binder-spread"
+    >
+      <section
+        v-for="(leaf, i) in pages.visible.value"
+        :key="leaf.page"
+        class="bg-card min-w-0 flex-1 rounded-lg p-2 sm:p-3"
+        :class="pages.visible.value.length > 1 ? (i === 0 ? 'rounded-r-sm' : 'rounded-l-sm') : ''"
+        :style="{ maxWidth: pageMax }"
+        :aria-label="leaf.blank ? undefined : `Page ${leaf.page + 1}`"
+      >
+        <div v-if="!leaf.blank" class="grid gap-2 sm:gap-3" :style="gridStyle">
+          <BinderSlotCell
+            v-for="position in leaf.positions"
+            :key="position"
+            :game="game"
+            :position="position"
+            :pocket="bySlot.get(position)"
+            :readonly="readonly"
+            :moving="moving"
+            :busy="busy"
+            :owned="owned?.get(position)"
+            @add="emit('add', $event)"
+            @remove="emit('remove', $event)"
+            @pick-up="emit('pickUp', $event)"
+            @drag-start="emit('dragStart', $event)"
+            @drag-end="emit('dragEnd')"
+            @drop="emit('drop', $event)"
+          />
+        </div>
+        <p v-if="!leaf.blank" class="text-muted-foreground mt-2 text-center text-xs tabular-nums">
+          {{ leaf.page + 1 }}
+        </p>
+      </section>
+    </div>
+
+    <nav class="mt-4 flex items-center justify-center gap-3" aria-label="Binder pages">
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="!pages.canPrev.value"
+        aria-label="Previous page"
+        @click="pages.prev"
+      >
+        <ChevronLeft class="size-4" /> Prev
+      </Button>
+      <span
+        class="text-muted-foreground min-w-32 text-center text-sm tabular-nums"
+        aria-live="polite"
+      >
+        {{ pages.label.value }}
+      </span>
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="!pages.canNext.value"
+        aria-label="Next page"
+        @click="pages.next"
+      >
+        Next <ChevronRight class="size-4" />
+      </Button>
+    </nav>
+  </div>
+</template>

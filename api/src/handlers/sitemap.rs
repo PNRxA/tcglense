@@ -297,6 +297,13 @@ fn pages_body(base: &str) -> String {
     for game in catalog::GAMES {
         push_url(&mut body, &format!("{base}/releases/{}", game.id), None);
     }
+    // Market trends: the all-games hub and each game's catalog-wide price movement — public,
+    // canonical pages (the view state rides the query string, never the path), so both levels
+    // are advertised; the movers link to card / product / set pages listed elsewhere.
+    push_url(&mut body, &format!("{base}/trends"), None);
+    for game in catalog::GAMES {
+        push_url(&mut body, &format!("{base}/trends/{}", game.id), None);
+    }
     push_url(&mut body, &format!("{base}/terms"), None);
     push_url(&mut body, &format!("{base}/privacy"), None);
     body
@@ -952,6 +959,22 @@ mod tests {
                 game.id
             );
         }
+    }
+
+    #[test]
+    fn pages_body_covers_the_market_trends() {
+        // The hub and each game's trends page are public landing pages; the window and the
+        // other view toggles are query parameters, so no variant of a page is listed.
+        let body = pages_body("https://x.test");
+        assert!(body.contains("<loc>https://x.test/trends</loc>"));
+        for game in catalog::GAMES {
+            assert!(
+                body.contains(&format!("<loc>https://x.test/trends/{}</loc>", game.id)),
+                "missing market trends for {}",
+                game.id
+            );
+        }
+        assert!(!body.contains("/trends/mtg?"));
     }
 
     #[test]

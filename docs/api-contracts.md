@@ -651,7 +651,7 @@ format/type strings and freshness); then where to start per area (`search_cards`
 `search_art_tags` / `search_oracle_tags`, `add_cards`, `list_holdings` / `get_holdings_analysis`,
 `list_decks` / `get_deck` / `get_deck_analysis`, `snapshot_deck` before a multi-step deck edit
 and `restore_deck_snapshot` to undo, `search_rules` citing rule numbers and `effective_date`,
-`list_life_games` with `status: "active"`, `join_play_room` with
+`list_life_games` with `status: "active"`, `list_leagues`, `join_play_room` with
 `get_play_table`'s description as the how-to), and the pointer to the deck resources
 (`tcglense://deck/{deck_id}`) and the prompts. Everything the instructions used to spell out —
 what to show for each kind of change, the snapshot workflow, the search idioms, the analysis
@@ -723,7 +723,7 @@ Show the user the link and the mode instead, or paste the collection's export as
 preview it."; `import_deck`: "preview is not available for a link import: nothing was fetched
 or created. Show the user the link and the provider instead, or paste the deck's export as
 content to preview it". **An undeclared argument on a write tool is refused, never ignored:**
-`preview` (any value) on one of the other thirty-one write tools (the four play-table writes included) is `isError` — "<tool> has no
+`preview` (any value) on one of the other forty-one write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
 preview (it does not take `preview`), so nothing was changed. Show the user exactly what the
 call will change, get their explicit confirmation, then call <tool> again without `preview`."
 — any other key a write tool's input schema does not list (a misspelled `previw`) is `isError`
@@ -769,17 +769,22 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 (`get_account`, `get_sharing`, `set_sharing`, `get_public_profile`), the life counter (`list_life_games`,
 `get_life_game`, `get_deck_records`, `start_life_game`, `change_life`, `undo_life_change`,
 `finish_life_game`, `update_life_game`, `delete_life_game`, `add_life_player`,
-`update_life_player`, `remove_life_player`, `reorder_life_players`), the online play table
+`update_life_player`, `remove_life_player`, `reorder_life_players`), leagues over it
+(`list_leagues`, `get_league`, `create_league`, `update_league`, `delete_league`,
+`add_league_player`, `update_league_player`, `remove_league_player`, `pair_league_round`,
+`add_league_match`, `delete_league_match`, `start_league_match`), the online play table
 (`join_play_room`, `load_play_deck`, `get_play_table`, `play_action`, `leave_play_room`), and
 last price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
-`delete_price_alert`) — eighty-eight tools, forty-three read and forty-five write. The
-twenty-five **destructive** writes
+`delete_price_alert`) — one hundred tools, forty-five read and fifty-five write. The
+thirty **destructive** writes
 are `remove_cards`, `change_card_printings` (it removes copies and can delete a row), `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
 `update_deck_section`, `delete_deck_section`, `restore_deck_snapshot` (it replaces the deck's
 cards and sections), `delete_deck_snapshot`, `rename_deck_folder`, `delete_deck_folder`,
 `set_sharing` (publishing cannot be taken back), `undo_life_change`, `update_life_game`,
-`delete_life_game`, `update_life_player`, `remove_life_player`, `load_play_deck` (it replaces
+`delete_life_game`, `update_life_player`, `remove_life_player`, `update_league`,
+`delete_league`, `update_league_player`, `remove_league_player`, `delete_league_match`,
+`load_play_deck` (it replaces
 the seat's deck), `play_action` (a move, a concession above all, cannot be taken back),
 `leave_play_room`, `update_price_alert` and `delete_price_alert`.
 
@@ -1086,7 +1091,7 @@ import will be removed from the collection, the preview's `removed_cards`), `imp
 `DECK_IMPORT_CONFIRMATION` (for pasted content a preview first and the deck it returned — name,
 card count, the cards left out; for a link the source and that the deck keeps the provider's
 name — and that calling it again creates a second deck). The two imports are
-the only tools of the eighty-eight marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the one hundred marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).
@@ -1175,7 +1180,25 @@ records — `PLAYER_CONFIRMATION` for add / update / reorder, `PLAYER_REMOVE_CON
 `remove_life_player`): they are structural edits, never a stated life change. `change_life` and
 `undo_life_change` are the one carve-out — their descriptions carry `tools::life::STATED_CHANGE`
 (call only for a change the user explicitly stated) and never claim confirmation. No tool takes
-a layout or a rotation, and none of the management tools writes a seat's life.
+a layout or a rotation, and none of the management tools writes a seat's life. Every answer
+that is one game (`get_life_game` and every write that returns a game) carries `league` — the
+league table it is (`{ league_id, league_name, match_id, round, table_number }`), absent when
+none.
+
+**Leagues.** Twelve tools (two read, ten write), after the life counter's, over the leagues'
+REST cores (`handlers::tools::leagues`, `docs/invariants.md` § Tools: leagues): a league by its
+`league_id` (`list_leagues`), a roster player by its `player_id` (`get_league`'s `players[].id`),
+a table by its `match_id` (`rounds[].matches[].id`). Every write ends with its confirmation
+sentence (`tools::leagues::LEAGUE_CONFIRMATION` for create / update, `LEAGUE_DELETE_CONFIRMATION`,
+`LEAGUE_PLAYER_CONFIRMATION` for the roster tools, `LEAGUE_MATCH_CONFIRMATION` for the table
+tools); none takes `preview`; all are the General class. `LeagueView` (what `get_league` and
+every write but `delete_league` and `start_league_match` answer) is the REST `LeagueDetail`
+bounded: the `League` header flattened with `url`, `players`, `standings`, `rounds` (the latest
+three, or the one `round` asked for; at most 100 tables, newest round first and a cut round's
+newest tables kept — so a table just added to the latest round is always in the answer),
+`rounds_omitted` / `matches_omitted` (absent when 0; `round` + `table_page` reach a round's older
+tables), `deck_records` (≤ 100) and `deck_records_total` (exact). A
+foreign or unknown league, player or table is the cores' not-found; a finished league the 409.
 
 | Tool | Annotations | Input | Output |
 |------|-------------|-------|--------|
@@ -1192,6 +1215,18 @@ a layout or a rotation, and none of the management tools writes a seat's life.
 | `update_life_player` | not read-only, **destructive**, not idempotent | `game_id`, `player_id`, at least one of `name?` (1–60), `deck_id?`, `commander_card_id?`, `clear_link?: true` — at most one of the last three ("a player has a deck or a commander, not both") | `LifeGameDetail` after the edit. A **patch** over the REST seat `PUT`'s full replace: the tool reads the game (`get_session_for`), merges the edit onto the seat as it stands (absent name / link kept, a new link replaces the old one, `clear_link` unlinks) and always resends the seat's stored rotation, then calls `update_player_for`. Never writes life or starting life. A finished game is a conflict; a player not in the game is "player not found" |
 | `remove_life_player` | not read-only, **destructive**, not idempotent | `game_id`, `player_id` | `LifeGameDetail` after the removal (`remove_player_for`): the seat's own recorded changes cascade away with it, commander damage it dealt stays (`from_player_name: null`), the remaining seats are renumbered. The last seat is refused ("delete the game instead"); a finished game is a conflict |
 | `reorder_life_players` | not read-only, not destructive, not idempotent | `game_id`, `player_ids: int[]` (1–12, checked before any read) | `LifeGameDetail` in the new order (`reorder_players_for`): exactly the game's seats, each once (else the core's `422` — partial, repeated, or another game's seat). Life and history unchanged; a finished game is a conflict |
+| `list_leagues` | read-only | `page?: 1–8` (default 1) | `{ leagues: [League & { url }], page, total, has_more }` — `list_leagues_for`, newest first, 25 a page (at most 200 exist) |
+| `get_league` | read-only | `league_id`, `round?: 1–100`, `table_page?: 1–10` (only with `round`, else an argument error; default 1 = the round's newest 100 tables, each later page the 100 before) | `LeagueView` (`get_league_for`) |
+| `create_league` | not read-only, not destructive, not idempotent | `name` (1–200), `format?` (≤ 50), `pod_size?: 2–12` (default 4), `starting_life?: 1–9999` (default 40), `win_points?` / `draw_points?` / `loss_points?: 0–100` (default 3 / 1 / 0), `players?: string[]` (≤ 64) | `LeagueView` of the new league (`create_league_for`) |
+| `update_league` | not read-only, **destructive**, not idempotent | `league_id`, at least one of `create_league`'s settings (`format: ""` clears) or `status?: "active" \| "finished"` (finish / reopen) | `LeagueView` (`update_league_for`; works on a finished league) |
+| `delete_league` | not read-only, **destructive**, not idempotent | `league_id` | `{ deleted: true, league_id, name, player_count, round_count, match_count }` — read first, then `delete_league_for` (its life-counter games are kept) |
+| `add_league_player` | not read-only, not destructive, not idempotent | `league_id`, `name` (1–60), at most one of `deck_id?` (from `list_decks`) / `commander_card_id?` | `LeagueView` (`add_league_player_for`) |
+| `update_league_player` | not read-only, **destructive**, not idempotent | `league_id`, `player_id`, at least one of `name?`, `dropped?`, and at most one of `deck_id?` / `commander_card_id?` / `clear_link?: true` | `LeagueView` (`update_league_player_for`, a patch: a new link replaces the other) |
+| `remove_league_player` | not read-only, **destructive**, not idempotent | `league_id`, `player_id` | `LeagueView` (`remove_league_player_for`; a player at any table is the 409 — drop them) |
+| `pair_league_round` | not read-only, not destructive, not idempotent | `league_id`, `method?: "swiss" \| "random"` (default swiss), `pod_size?: 2–12` (this round only) | `LeagueView` with the new round (`create_round_for`; the latest round unfinished is the 409) |
+| `add_league_match` | not read-only, not destructive, not idempotent | `league_id`, exactly one of `player_ids: int[]` (1–12, seat order; one = a bye) / `game_id` (a tracked game, attached), `round?: 1–100` (default the latest, else 1) | `LeagueView` (`create_match_for` / `attach_match_for`) |
+| `delete_league_match` | not read-only, **destructive**, not idempotent | `league_id`, `match_id` | `LeagueView` (`delete_match_for`; the table's game is kept) |
+| `start_league_match` | not read-only, not destructive, not idempotent | `league_id`, `match_id` | `LifeGameDetail` of the new game, with its `league` link (`start_match_for`); a bye or a table with a game is the 409 |
 | `join_play_room` | not read-only, not destructive, not idempotent | `room_code` (≤ 16 chars), `name?` (1–32, default "Assistant") | `{ joined, room: PlayLobby }` — `assistant::join_as_assistant_for`: the caller's **assistant seat** at that table (its own chair, `user_id` NULL, never the caller's seat, whose token is never rotated). The caller must host the room or hold a seat in it — anyone else, and an unknown code, is the same `room not found`. A repeat answers the existing seat (`joined: false`); a new one needs a lobby (`this game has already started`) and a free chair (`this table is full`). `PlayLobby = { room_code, label, format, status, starting_life, max_players, your_seat_id, seats: [{ seat_id, name, is_you?, is_host?, is_assistant?, ready, deck_name?, deck_card_count?, commanders?, sideboard_count? (absent at 0), companions? }], url }` |
 | `load_play_deck` | not read-only, destructive, not idempotent | `room_code`, exactly one of `deck_id` (the user's, from `list_decks`) / `precon` (slug), `ready?` (default true) | `{ room_code, seat }` — `seats::load_seat_deck_for` (the REST deck load's own body: command zone, a companion to the command zone and the sideboard to the seat's own hidden sideboard, the maybeboard skipped, the 400-card cap over all of it, unresolved names → 422; `seat` carries `sideboard_count` / `companions` — the sideboard's table ids exist only once the game starts, in `get_play_table`) then `set_seat_ready_for`. Lobby only (409 → `isError`) |
 | `get_play_table` | read-only | `room_code`, `since_version?`, `wait_seconds?: 0–45` (default 0; over is refused), `wait_until?: "change" \| "your_turn"` (default `change`), `settle_seconds?: 0–15` (default 0; over is refused — inside a wait, keep waiting once it would answer until the version has stood that long, each change restarting it, never past `wait_seconds`; never for a wait begun in the lobby — the start answers at once — nor a `your_turn` wait on a table it named no `since_version`/`after_log_id` of, nor once the game is over or the seat out; for the own-turn `change` wait pass `since_version`, or it is met at once and only sleeps the settle), `detail?: "full" \| "summary"` (default `full`), `card_text?: bool` (default true; false = the full table with no rules text, no `omitted` note; no effect on a summary), `after_log_id?` (only log lines with a greater id), `log_entries?: 0–50` (default 15) | `{ lobby: PlayLobby }` before the game starts (either detail), else `{ table: PlayTable }` — or, with `detail: "summary"`, `{ summary: PlayTableSummary }`: `{ version, status, your_seat_id, turn, monarch?, initiative?, day_night?, winner?, seats: [{ seat_id, name, is_you?, life, hand_count, visible_hand_count? (another seat's hand cards revealed to the table or shown to the assistant's seat — named in the full table; absent at 0), library_count, library_top?: [card id], keeps_top_revealed?, sideboard_count? (absent at 0 — a count for every seat, the assistant's own too), counters?, flags?, out? }], log, omitted? }` from the same snapshot, hard-capped at 8 KiB (`MAX_SUMMARY_BYTES`; the oldest log lines shed first, counted). Both are `view::snapshot_for` with the **assistant seat** as viewer; the table: `{ version, status, format, your_seat_id, turn: { number, active_seat_id, yours, phase }, monarch?, initiative?, day_night?, winner?, seats: [{ seat_id, name, is_you?, is_host?, is_assistant?, deck_name?, life, counters?, commander_damage?, flags?, out?, library_count, library_top?, keeps_top_revealed?, hand_count, hand, battlefield, command?, graveyard?, graveyard_count, exile?, exile_count, sideboard_count? (absent at 0), sideboard? (the assistant's **own** seat only — its cards outside the game, with the ids `move_card` takes; no rules text) }], log: [{ id, kind (`action` / `chat` / `system` / `random`), seat_id?, text }], omitted? }` (`monarch` / `initiative` a seat id, `day_night` `day` / `night`, each absent when unset; `flags` e.g. `["citys_blessing"]`); a card is `{ id (the table's), name ("face-down card" when hidden), card_id?, mana_cost?, type_line?, stats?, text?, tapped?, face_down?, face?, revealed? (a hand card revealed to the table, or a shown library top — told apart by where it is listed), shown_to? (a hand card shown to particular seats: every seat on the assistant's own card, just its own seat id on another seat's; never on a card outside a hand), token?, commander?, companion?, counters?, commander_casts?, attached_to?, controller?, visible_to? }` (counters on graveyard / exile / command cards too; `visible_to`: on a face-down exiled card, the one seat that may look — absent = nobody; it is named, and shows its `commander_casts`, only when that is the assistant seat). A card's `text` is given once per distinct card face per table (catalog `card_id` + `face`, a name without one — the first copy in reading order carries it; a peek is separate and carries each card's text) and never for a basic land. Another seat's `hand` lists only what it revealed to the table or showed to the assistant's seat (`show_hand`) and its sideboard is only `sideboard_count`; no library is ever listed but its **shown top** — `library_top` (absent when empty), the cards a seat shows the whole table by `reveal_top` / `keep_top_revealed`, top first, the same for every viewer (the summary carries their ids, dropped with `"the seats' revealed library tops …"` only after its whole log) — (and while the assistant sits there, the decks loaded at the other seats are sealed from every tool — **The deck seal** below). Hard-capped at 48 KiB: sheds rules text, then older log lines, then graveyard/exile contents (counts stay), then every card's `mana_cost` / `type_line` / `stats`, then — last resort — whole cards from the end of the longest lists (other seats' battlefields first, then its own, then the command zones, revealed library tops — cut from their bottom —, the other seats' revealed or shown hand cards and the assistant's own sideboard — its `sideboard_count` stays — the assistant's own hand last), naming each step in `omitted` and each cut list as `"seat N's battlefield: K of M cards shown"`. With `after_log_id`, lines newer than it that `log_entries` cut (or the table no longer keeps) are counted in `omitted` (`"log lines after id N: K of M shown …"`). With `wait_seconds` it returns, for `wait_until: "change"`, once the version passes `since_version`; for `"your_turn"` (at once if it already holds, and at once on a table when neither `after_log_id` nor `since_version` is given — the caller hasn't read it; once finished or out it answers at once every time, so stop waiting), once the assistant's seat is active, the game is no longer `playing`, its seat is out, or another seat chats after `after_log_id` (else after the newest line when the wait began) — not on its own chat or the opponent's ordinary moves (a `random` line — a roll, a pick — included); in a lobby either mode returns on any lobby change (a removed seat included) and on the start; and in every mode when the room is closed (then "room not found") or leaves memory, when a newer wait by the same seat supersedes it (one wait per seat), or when the time is up — no DB connection held. A write-capable call marks the seat present on its first read |
@@ -1315,6 +1350,7 @@ plain `{ data: [...] }`.
 | `GET /api/games/{game}/rules/{number}` | `RuleLookup = { effective_date, source, rule, ancestors, previous, next, children, descendants_omitted }` — one CR entry by number: a section `7`, a rule `702`, a subrule `702.19` or a lettered subrule `702.19b` / `704.5aa` (surrounding whitespace, one trailing dot and an upper-case letter tolerated). `rule` and each child are a `RuleEntry = { number, kind, text, heading, examples, child_count }`: `kind` is `section` / `rule` / `subrule` / `sub_subrule`; `heading` marks a title rather than a rule (always for a section or three-digit rule; for a numbered subrule that titles its lettered children — `702.19 Trample`, `205.3 Subtypes`); `examples` are its `Example:` paragraphs (prefix dropped); an indented continuation paragraph is joined to `text` with `\n`; `child_count` counts direct children. `ancestors` (`RuleRef = { number, kind, text, heading }`) runs outermost first (`7` → `702` → `702.19`; empty for a section); `previous` / `next` are the neighbouring numbers in document order (`null` at either end). `children` is **every descendant in document order** when their text + examples total ≤ 32 KB, otherwise — and for a section always — **direct children only**, with `descendants_omitted: true` when any of them has children of its own (look it up to expand). Against the 2026-11-06 file every three-digit rule but `701` and `702` answers whole (the largest, `707`, ~25 KB on the wire); `702` answers its 196 keyword headings; a test pins every lookup under 64 KB serialized. Same caching/limits as `/rules`. `404` (one not-found) for an unknown game, a game with no rules, a malformed number or a number the rules don't have |
 | `GET /api/games/{game}/formats` | `{ data: DeckFormat[] }` — the game's **legality-tracked deck formats**, in display order (issue #596). `DeckFormat = { key, label, group, aliases, popular }`: `key` is the slug a card's `legalities` object uses, `label` the display spelling (also what `deck.format` stores when picked), `group` the select grouping (`constructed`/`commander`/`arena`/`other`), `aliases` the extra spellings a free-text format is normalised through (`edh` → `commander`), and `popular` marks the six most-played. The vocabulary the deck legality read keys on, published so a CLI can complete and validate `--format` without hard-coding it. A **static table** like `/keywords`; a game with no legality data returns `200 []`, only an unknown game is `404` |
 | `GET /api/games/{game}/releases?from&to` | `ReleaseCalendar` — the **release calendar** (issue #679): `{ from, to, sets: SetRelease[], secret_lair_drops: SecretLairDropRelease[] }`, both lists date-ascending. `from`/`to` are inclusive `YYYY-MM-DD` bounds (default: today through today + 90 days; the SPA sends a month-aligned seven-month window so one URL serves a whole month, and pages back through history one such window at a time); a malformed date, `to` before `from`, or a span past 366 days is `422`. `SetRelease = { set: Set, released_at, secret_lair, precons: PreconDeck[], products: Product[] }` — `set` is the `/sets` payload dressed the same way (folded `card_count`, `has_subtypes`), `secret_lair` marks an `sl`-coded top-level set such as The Zeta Set, and what the set ships is gathered across its whole catalog **group** (the set plus its `parent_set_code` children, since an expansion's Commander decks sit in its `…c` child), nested whole and never re-filtered by the child rows' own dates. `SecretLairDropRelease = { slug, title, set_code, released_at, products: Product[], sale: SecretLairSale | null, sale_time_unknown: boolean }` — a drop inside `sld` whose cards release in the window, dated off those cards, its products attributed through the cards they *contain* (never by name or date: a superdrop releases many drops on one day). `SecretLairSale = { queue_opens_at, starts_at }` (RFC 3339 UTC instants) is the drop's **usual** online sale schedule — 9:00 a.m. `America/Los_Angeles` on the drop's date, the pre-queue an hour earlier — from `catalog::releases::secret_lair_sale_schedule`; `null` unless the date is a Monday or on the curated list of confirmed off-Monday online sale days (`SECRET_LAIR_OFF_MONDAY_SALE_DAYS`, issue #750 — any other off-day date is usually a convention/promo item) **and** `released_at` is the drop's first date (a window holding only a drop's later cards gets `null`: that sale already happened). `sale_time_unknown` is `true` exactly when `released_at` is the drop's first date and `sale` is `null` (no usual schedule — the sale time is not known, not "no sale"); `false` for a drop with a `sale` and for a straggler listing. Both depend only on the catalog's card dates up to `to`, never the clock. A convention, not a promise; a `SetRelease` (even a Secret Lair set) never carries one. **Which sets and drops appear is the release heads-ups' own definition** (`catalog::releases`: top-level, the set-type allow-list incl. `box`, non-digital, never `sld` per set, drops read off `sld` alone), so the page and a subscriber's notification can never disagree. Public, the same for every visitor, CDN/ETag cached. The handler wraps `release_calendar`, the core the MCP `list_releases` tool also calls |
+| `GET /api/games/{game}/trends?window&min_price` | `MarketTrends` — the catalog-wide **market trends**: `{ window, min_price_usd, singles: SinglesTrends, sealed: SealedTrends }`. `window` = `day`/`week` (default)/`month`/`year`/`two_year`/`three_year` (the collection movers' tokens and offsets; `all_time` and anything else → `422`); `min_price` = `1` (default)/`5`/`20`/`100` whole USD, the baseline floor of the two percentage lists only (anything else → `422`). Each series compares two daily snapshots of its own history table: `latest` (newest **completely captured** day — a day whose daily capture is still being written is not used until it is stamped complete), `as_of` (compared *to* — `latest`, except `day` falls back to the previous capture when the latest moved nothing) and `baseline` (compared *from*: the newest capture at or before `as_of` − window; `null` when the history doesn't reach back, every list then empty). Both series carry `gainers`/`losers` (top 25 by cent change) and `pct_gainers`/`pct_losers` (top 25 by percent, baseline ≥ the floor), rows `{ card | product, foil, price_prev, price_now, change_usd, change_pct }` — each the finish (regular/foil) that moved most by that list's measure, priced at both dates — and `market: TrendStats` = `{ priced, up, down, unchanged, total_prev, total_now, change_usd, change_pct }` over every item priced at both dates, each counted once at its primary finish (regular when compared at both, else foil). `singles` adds `by_rarity`/`by_price_tier: TrendBucket[]` (`{ key, stats }`; tiers `under_1`/`1_to_5`/`5_to_20`/`20_to_100`/`100_plus` on the baseline price, always all five), `sets_up`/`sets_down: TrendSet[]` (`{ code, name, set_type, released_at, stats }`, top 10 by summed-value percent among sets with ≥ `set_min_priced` (20) priced printings) and `set_min_priced`. Money is a 2-dp USD string (changes signed), `change_pct` `null` only on a zero baseline. Folded foil-★ variants never appear on their own; etched prices take no part. Two exclusions apply before anything is compared, so an excluded item is in no list and no count (`priced` included): an item **released after `baseline`** (its baseline price is preorder pricing — a printing's own release date, else its set's; a product's, else its set's; an unknown date is compared, one equal to `baseline` is too), and an **implausible pair** — one finish whose lower price is under $0.10 and whose higher is at least 500× it, either direction (an upstream placeholder, not a move) — dropped for that finish only, so the primary finish is regular when its pair is compared, else foil. Same answer for every visitor (CDN + `ETag`); an empty or too-short history is a well-formed `200`. Computed once per price epoch from two date slices (the latest slice shared by a game's windows) and memoised (`handlers::catalog::trends`; `docs/invariants.md` §Market trends) |
 | `GET /api/games/{game}/cards/{id}` | one `CardDetail` — every `Card` field plus the print + collector details only this route carries (see below) |
 | `GET /api/games/{game}/cards/{id}/image?size&face` | the card image bytes — `image/webp`, `image/jpeg` or `image/png` by size (image proxy, see below) |
 | `GET /api/games/{game}/cards/{id}/prices?range` | `{ data: PricePoint[] }` — the card's price history, **oldest first** (`[]` if none in range). No `range` = the full daily series; an explicit `range` (`7d`/`30d`/`1y`/`2y`/`3y`/`all`) windows it and returns a **downsampled subset** (coarser the longer the window). Unknown `range` = `422` |
@@ -1645,7 +1681,7 @@ un-`ETag`ged).
 A DB-backed XML sitemap advertises the public catalog (`handlers::sitemap`).
 `GET /sitemap.xml` is a **sitemap index** pointing at child sitemaps:
 `/sitemaps/pages.xml` (static + per-game routes, the sealed hubs, each game's flat
-sealed-product browse, the release-calendar hub and each game's calendar, the keyword glossary — its game hub, each game's index, and one
+sealed-product browse, the release-calendar hub and each game's calendar, the market-trends hub and each game's `/trends/{game}` page (the view toggles ride the query string, never listed), the keyword glossary — its game hub, each game's index, and one
 URL per keyword, from the static `crate::catalog::keywords` table, so no query — the
 Comprehensive Rules — `/rules`, `/rules/{game}` for each game with a vendored rulebook and
 its nine sections `/rules/{game}/{1..9}` only, never a URL per rule or subrule, from the
@@ -2936,6 +2972,66 @@ owner handle (no email/PII).
 | `GET /api/u/{handle}/decks/{deck_id}/pricing` | `DeckPricing` — the public mirror of the pricing breakdown, through the same `analyse_pricing` core, so a shared deck and the owner's own copy can never quote different money. A pure function of the deck and the catalog's prices, so it is shared-cacheable like the reads above (no seed, unlike the goldfish). `404` if private/absent |
 | `POST /api/u/{handle}/decks/{deck_id}/collection` | `CollectionAddSummary` — add every card of someone's **public** deck to the **caller's** collection, on top of what they own ("I bought the singles for this list"): the deck proper plus its sideboard, maybeboards skipped — the owner-deck `POST /api/decks/{game}/{deck_id}/collection` addressed by handle, through the same `to_collection` seam, and in the same per-user `Import` bucket. Authenticated (`WritableUser`; read-only key **403**) and `no-store`, so it lives in the `private` group beside the copy, not the CDN-cached public reads. `404` when the handle is unknown or the deck is private/absent (one identical body — no existence oracle, via `load_public_deck`); `422` when the deck has nothing to add. The owner's collection is never touched |
 
+## Binders API contract
+
+A binder is a named, coloured grid of card slots — `rows` × `cols` per page — filled one
+physical copy per slot. Authenticated (`AuthUser` reads / `WritableUser` writes — a read-only
+key is `403 read_only_credential` on every write), in the `private` group (`no-store`, per-user
+General class), OpenAPI tag `Binders`. Tables: `binders` (`entities/binder.rs`) and
+`binder_cards` (`entities/binder_card.rs`, one row per copy: `position`, internal `card_id`
+FK-less, `foil`). A binder that isn't the caller's (or is another game's) is a **404** on every
+route. Rules: [`invariants.md` § Binders](./invariants.md#binders).
+
+**Kinds** (`linked`, required on create, never changeable): a **linked** binder holds copies of
+the collection — a placement the collection can't cover (counting the copies already in **all**
+your linked binders, per printing and finish; etched = foil) is **`422` with `code:
+"not_in_collection"`** (`{"error": "...", "code": "not_in_collection"}`) unless the request sets
+`add_to_collection: true`, which adds exactly the uncovered new copies to the collection in the
+same transaction (the collection adjust's side effects included) and reports them as
+`added_to_collection`. A **standalone** binder takes any card of the game and never touches the
+collection (`add_to_collection: true` there is a plain `422`). Removing a slot or deleting a
+binder never touches the collection; when the collection later holds fewer copies than your
+linked binders, the excess slots (the oldest placed — a copy just placed always reads covered)
+read `missing_from_collection: true`.
+
+**Bounds:** name 1–200 chars (trimmed), description ≤ 2000 (blank clears), `color` `#rrggbb`
+(any case, stored lowercase; default `#64748b`), `rows`/`cols` 1–6 (default 3), position
+`0..1080`, a placement 1–100 items, 100 binders per game. Making a binder public needs a
+username first (`409`).
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/binders/{game}` | — | `{ data: Binder[] }` — newest-updated first |
+| `POST /api/binders/{game}` | `CreateBinderRequest { name, description?, color?, rows?, cols?, linked, is_public? }` | `BinderDetail` (empty). `422` bounds / unknown field / cap; `409` public without a username |
+| `GET /api/binders/{game}/{binder_id}` | — | `BinderDetail` |
+| `PATCH /api/binders/{game}/{binder_id}` | `UpdateBinderRequest { name?, description?, color?, rows?, cols?, is_public? }` | `BinderDetail`. Absent = unchanged; `linked` (or any unknown field) is `422`; `409` public without a username. Re-shaping moves no card |
+| `DELETE /api/binders/{game}/{binder_id}` | — | `204` |
+| `POST /api/binders/{game}/{binder_id}/cards` | `PlaceBinderCardsRequest { items: { card_id, foil?, position? }[], add_to_collection? }` | `PlaceBinderCardsResponse { positions, added_to_collection, binder: BinderDetail }` — all or nothing; `positions` in request order; an item without `position` takes the lowest free slot (after the explicit ones are claimed). `404` unknown card; `409` a filled slot; `422` empty/oversized batch, a position out of range or repeated, the binder full, `add_to_collection` on a standalone binder, `not_in_collection` |
+| `DELETE /api/binders/{game}/{binder_id}/cards/{position}` | — | `BinderDetail`. `404` empty slot |
+| `POST /api/binders/{game}/{binder_id}/cards/move` | `MoveBinderCardRequest { from, to }` | `BinderDetail` — moves the copy; a filled `to` swaps. `404` empty `from`; `422` out of range or `from == to` |
+| `GET /api/binders/{game}/containing/{id}` | — | `{ data: CardBinderRef[] }` — your binders holding this **exact printing** (external id), newest-updated first. `404` unknown card |
+| `GET /api/u/{handle}/binders` | — | `{ data: Binder[] }` — public, across games (`public_holdings` group, CDN-cached). `404` unknown handle or nothing public |
+| `GET /api/u/{handle}/binders/{binder_id}` | — | `BinderDetail` with `missing_from_collection` / `summary.missing_count` **`null`**. `404` unknown handle, private or absent |
+
+`Binder = { id, game, name, description, color, rows, cols, linked, is_public, card_count,
+value_usd, preview: BinderPreviewCard[], created_at, updated_at }` — `card_count` every filled
+slot (orphans included), `value_usd` the priced slots at their finish (`null` when none is
+priced, never `"0.00"`), `preview` the first four filled slots by position
+(`BinderPreviewCard = { position, foil, card: Card }`).
+
+`BinderDetail = { id, game, name, description, color, rows, cols, linked, is_public, handle,
+summary: BinderSummary, slots: BinderSlot[], created_at, updated_at }`;
+`BinderSummary = { card_count, value_usd, unpriced_count, missing_count }` (`missing_count`
+`0` for a standalone binder, `null` publicly); `BinderSlot = { position, foil, card: Card |
+null, price_usd, missing_from_collection }` ordered by position (`card` `null` = the catalog row
+is gone; `price_usd` at the slot's finish).
+
+`CardBinderRef = { binder_id, name, color, rows, cols, linked, is_public, quantity,
+foil_quantity, positions }` — `positions` ascending; page = `position / (rows * cols)`.
+
+The public profile (`GET /api/u/{handle}`) resolves for a user whose only public thing is a
+binder; its shape is unchanged (binders are listed at `/api/u/{handle}/binders`).
+
 ## Preconstructed decks API contract
 
 The decklists a publisher **shipped**: Commander decks, Planeswalker / Challenger / Starter
@@ -3052,7 +3148,8 @@ which are neither catalog reads nor holdings. Grouped under `tools` so a second 
 segment rather than a new top-level route family — the API mirror of the SPA's `/tools` section
 (placed the way `/keywords` is: a hub, a per-game index, then the tool).
 
-Today there is one tool: the **life counter**. Authenticated (`AuthUser` reads /
+The first tool is the **life counter** (leagues, the second, sit on top of it — see
+[below](#tools-api-contract--leagues)). Authenticated (`AuthUser` reads /
 `WritableUser` writes), game-namespaced, in the router's `private` group (so every response is
 `Cache-Control: no-store` and per-user rate limited), and documented in the OpenAPI doc under the
 `Tools` tag — an API key can drive it.
@@ -3095,7 +3192,7 @@ so the old pod stays re-playable, where an explicit one is still a `404`.
 |---------------|------|---------|
 | `GET /api/tools/{game}/life/sessions` | — | `{ data: LifeSession[] }` — the caller's tracked games, newest-started first, each with its seats inlined but **no** history. `?status=active\|finished` narrows (`422` for anything else); `?limit` is clamped to `1..=200` (default 50). Four queries regardless of page size |
 | `POST /api/tools/{game}/life/sessions` | `{ name?, format?, starting_life?, layout?, counters?, players[], from_session_id? }` | `LifeSessionDetail` — start a game. Each `players[]` entry is `{ name?, deck_id?, commander_card_id?, starting_life?, rotation? }` (`commander_card_id` is an **external** card id, and is mutually exclusive with `deck_id` — both is a `422`, one the catalog doesn't hold is a `404`); an unnamed seat becomes `Player {n}`, a seat with no `starting_life` inherits the session's (default 20), and a seat with no `rotation` takes the layout's own. `from_session_id` **rematches**: the seats, decks, rotations, starting life, layout and format of that earlier game are copied and a fresh game begins on full life; any field stated explicitly still wins, and a non-empty `players` replaces the copied seats. `422` no seats / more than 12 / unknown `layout` / off-vocabulary `rotation` / `starting_life` outside `1..=9999` / over the per-game cap (2000); `404` unknown game, a `from_session_id` that isn't the caller's, or a `deck_id` that isn't one of their decks. `counters` is any of `commander_damage` / `poison` / `energy` / `experience` (naming `life` is a `422` — it is always tracked); absent takes the rematched game's, else the format's default. The session and its seats commit as one transaction |
-| `GET /api/tools/{game}/life/sessions/{session_id}` | — | `LifeSessionDetail` — one game in full: header, seats, **every** recorded change in order (returned whole — a session is capped at 5000 changes), and `counters`: where every non-life counter now stands, folded out of those same events by the same `replay_seat` an undo uses, so a client never re-implements the replay |
+| `GET /api/tools/{game}/life/sessions/{session_id}` | — | `LifeSessionDetail` — one game in full: header, seats, **every** recorded change in order (returned whole — a session is capped at 5000 changes), and `counters`: where every non-life counter now stands, folded out of those same events by the same `replay_seat` an undo uses, so a client never re-implements the replay. `league` is the league match the game is (see [leagues](#tools-api-contract--leagues)), or `null` — carried by every `LifeSessionDetail`, the write echoes included |
 | `PUT /api/tools/{game}/life/sessions/{session_id}` | `{ name?, format?, layout?, counters? }` | `LifeSession` — relabel, re-seat, or change what the game tracks. Each field optional (absent = unchanged, blank clears `name`/`format`, an empty `counters` array turns them all off). Allowed on a finished game too: relabelling history isn't rewriting it — and neither is choosing what to show of it, so a counter switched off keeps its recorded values |
 | `DELETE /api/tools/{game}/life/sessions/{session_id}` | — | `204` — delete the game (seats + history cascade; a finished game's contribution to the deck records goes with it) |
 | `POST /api/tools/{game}/life/sessions/{session_id}/finish` | `{ winner_player_id }` | `LifeSessionDetail` — record the result: the named seat is a `win` and every other a `loss`; `null` records a `draw` for the whole table. Stamps `finished_at`, flips `status`, and from here the game counts towards the per-deck record. `404` a winner that isn't one of the game's seats; `409` already finished |
@@ -3109,7 +3206,8 @@ so the old pod stays re-playable, where an explicit one is still a `404`.
 
 `LifeSession = { id, game, name, format, starting_life, layout, counters, status, players,
 started_at, finished_at, created_at, updated_at }`, `LifeSessionDetail = { session, events,
-counters }` (a wrapper rather than a second copy of the header's fields — the session's `counters`
+counters, league }` (`league` is `LifeLeagueRef = { league_id, league_name, match_id, round,
+table_number }` or `null`; a wrapper rather than a second copy of the header's fields — the session's `counters`
 is *which* are tracked, the detail's is *where they stand*), `LifeSeat = { id, position, name, deck_id,
 deck_name, commander_card_id, commander_name, starting_life, life, rotation, result }` (the
 commander id is **external**, and both resolved names are `null` when the reference no longer looks
@@ -3156,6 +3254,78 @@ pinning them together — a slug added on one side
 only would either be rejected by the API or render as something other than its name. The layout
 only *seeds* a seat's rotation; the stored `rotation` is the truth afterwards, so one player at an
 unexpected side of the table can be turned without changing the layout.
+
+## Tools API contract — leagues
+
+A pod / league tracker on top of the life counter: a **roster**, **rounds** of pairings (one pod
+per match, or a **bye**), and **standings** plus per-deck win rates **derived** from the
+life-counter games the matches are played as. Same posture as the life counter: authenticated
+(`AuthUser` reads / `WritableUser` writes — a read-only key is `403` on every write), in the
+`private` group (`no-store`, per-user General class), under the OpenAPI `Tools` tag. Tables:
+`leagues` (`entities/league.rs`), `league_players` (the roster), `league_matches` (one pod in a
+round; `session_id` the linked `life_sessions.id`, FK-less, unique), `league_match_players`
+(who sits at a match, in seat order), plus the life seat column
+`life_session_players.league_player_id` (which member sits in a seat — written only by this
+module).
+
+**Ownership.** A member and a match have no `user_id`; every route loads the league first, so a
+league that isn't the caller's — or a member / match that isn't in **this** league — is a
+**404** (never 403) on every route. **A finished league** (`status: "finished"`) refuses every
+roster, round and match write with **409**; `PATCH` (header, and `status: "active"` to reopen),
+`DELETE` and the reads still work.
+
+**Results come only from the life counter.** A match is `pending` until it is started (a new
+game) or a game is attached; its state is then the game's (`active` / `finished`), and a
+finished game's seat results are what the standings fold. Nothing is stored: deleting the game
+returns the match to `pending` and its result leaves the standings; deleting a match or a league
+**never deletes a life session** — it only clears the seats' link. A rematch of a league game
+(`from_session_id`) is an ordinary game — the link is never copied.
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/tools/{game}/leagues` | — | `{ data: League[] }` — the caller's leagues, newest first, each with its counts. Four queries whatever the count (≤ 200 per game) |
+| `POST /api/tools/{game}/leagues` | `CreateLeagueRequest { name, format?, pod_size?, starting_life?, win_points?, draw_points?, loss_points?, players?: string[] }` | `LeagueDetail`. Defaults: pod size 4, starting life 40, 3 / 1 / 0 points. `422`: blank/oversized name (≤ 200), format > 50, pod size outside `2..=12`, starting life outside `1..=9999`, points outside `0..=100`, a player name blank/over 60 or listed twice (case-insensitively), over 64 players, over 200 leagues for the game |
+| `GET /api/tools/{game}/leagues/{league_id}` | — | `LeagueDetail` — one bounded read (a fixed number of queries whatever the size) |
+| `PATCH /api/tools/{game}/leagues/{league_id}` | `UpdateLeagueRequest { name?, format?, pod_size?, starting_life?, win_points?, draw_points?, loss_points?, status? }` | `LeagueDetail`. Absent = unchanged, a blank `format` clears it; `status` `active` / `finished` (else `422`). Allowed on a finished league. A scoring change re-scores every recorded result |
+| `DELETE /api/tools/{game}/leagues/{league_id}` | — | `204` — the league, roster and matches go; the games stay (their seat links cleared) |
+| `POST /api/tools/{game}/leagues/{league_id}/players` | `AddLeaguePlayerRequest { name, deck_id?, commander_card_id? }` | `LeagueDetail`. The default deck (one of yours — else `404`) **or** commander (external id — else `404`; both = `422`) is what a started match seats the member with. `409` a name already on the roster (case-insensitively); `422` a full roster (64) |
+| `PATCH /api/tools/{game}/leagues/{league_id}/players/{player_id}` | `UpdateLeaguePlayerRequest { name?, deck_id?, commander_card_id?, dropped? }` | `LeagueDetail`. Absent = unchanged; `deck_id` / `commander_card_id` take `null` to unlink, and linking one clears the other unless the request names both (`422`). `dropped: true` keeps the record but skips them when pairing. A rename never touches played games' seat names |
+| `DELETE /api/tools/{game}/leagues/{league_id}/players/{player_id}` | — | `LeagueDetail`. `409` if the member is in **any** match (a bye included) — drop them instead; the roster is renumbered |
+| `POST /api/tools/{game}/leagues/{league_id}/rounds` | `CreateLeagueRoundRequest { method?, pod_size? }` | `LeagueDetail` — draw round `latest + 1` over the active (not dropped) members. `method` `swiss` (default: shuffle, then stable-sort by points — ties random, round 1 fully random) or `random` (a uniform shuffle). `pod_size` overrides the league's for this round. Pod size 2: an odd member out gets a bye (the lowest-ordered without one yet, else the lowest), and pairs avoid rematches whenever a rematch-free round exists. Pod size ≥ 3: no byes; `ceil(n / pod_size)` balanced pods (sizes differ by ≤ 1, larger first), or `floor` pods when `ceil` leaves the smallest more than one short — never a pod above 12 (5 at pod size 4 = one pod of 5; 6 = 3+3; 7 = 4+3; 10 = 4+3+3). `409` the latest round still has a `pending` or `active` match; `422` an unknown method, a bad pod size, fewer than two active members, over 100 rounds or 1000 matches |
+| `POST /api/tools/{game}/leagues/{league_id}/matches` | `CreateLeagueMatchRequest { player_ids, round? }` | `LeagueDetail` — a hand-made pod of 1 (a **bye**) to 12 distinct members in seat order, as the next table of `round` (absent: the latest round, else 1). `422` an empty/oversized/repeating list, an id not on this roster, a round outside `1..=100`, over 1000 matches |
+| `POST /api/tools/{game}/leagues/{league_id}/matches/attach` | `AttachLeagueMatchRequest { session_id, round? }` | `LeagueDetail` — turn one of your life games (active **or finished**) into a match: each seat maps to the member whose name matches it trimmed and case-insensitively; an unmatched seat name adds a member (carrying the seat's deck/commander, if it still resolves, as their default). The seats' `league_player_id` is written (on a finished game too — metadata only, never life or result). `404` a session that isn't yours for this game; `409` the game is already a match (in any league — an attach racing it into another league included); `422` fewer than two seats, two seats answering to one member, a full roster, a bad round, the match cap |
+| `DELETE /api/tools/{game}/leagues/{league_id}/matches/{match_id}` | — | `LeagueDetail` — removes the match (and a bye) only; its game is kept, its seats' links cleared |
+| `POST /api/tools/{game}/leagues/{league_id}/matches/{match_id}/start` | — | `LeagueMatchStarted { session: LifeSessionDetail, league: LeagueDetail }` — open a life game for a **pending** match and link it in one transaction: named `"{league} — Round {r}, Table {t}"`, the league's format and starting life, the default layout/rotations for the table size, the format's default counters, one seat per member in seat order with their default deck/commander if it still resolves. `session.league` is filled. `409` a bye, or a match whose game still exists (a deleted game's match starts afresh); `422` the per-game tracked-game cap (2000) |
+
+`League = { id, game, name, format, pod_size, starting_life, win_points, draw_points,
+loss_points, status, player_count, round_count, match_count, finished_match_count, created_at,
+updated_at }` (`round_count` is the highest round, `0` before the first; `finished_match_count`
+counts matches whose game exists and is finished).
+
+`LeagueDetail = { league: League, players: LeaguePlayer[], standings: LeagueStanding[], rounds:
+LeagueRound[], decks: LeagueDeckRecord[] }`:
+
+- `LeaguePlayer = { id, position, name, deck_id, deck_name, commander_card_id, commander_name,
+  dropped }` — the default link; one that no longer resolves reads as `null` (id and name).
+- `LeagueStanding = { league_player_id, name, rank, played, wins, losses, draws, byes, points,
+  win_rate, dropped }` — every member, dropped ones flagged. `points = wins·win_points +
+  draws·draw_points + losses·loss_points + byes·win_points`; `played` excludes byes; `win_rate`
+  is `wins / played` or **`null`** with no games (never `0`). Ordered by points, wins, win rate
+  (null lowest), roster position; members level on the first three share a `rank` (1, 1, 3).
+- `LeagueRound = { round, matches: LeagueMatch[] }`, `LeagueMatch = { id, round, table_number,
+  state, session_id, players: LeagueMatchSeat[] }` — `state` is `bye` / `pending` / `active` /
+  `finished`, derived; `session_id` is `null` while pending (including a deleted game).
+  `LeagueMatchSeat = { league_player_id, name, result, life }` — `result` (`none` / `win` /
+  `loss` / `draw`) and `life` from the member's seat in the linked game, `null` for a pending
+  match, a bye, or a member whose seat has left the game.
+- `LeagueDeckRecord = { league_player_id, player_name, deck_id, deck_name, commander_card_id,
+  commander_name, played, wins, losses, draws, win_rate }` — per (member, what their seat
+  played): the deck if it still resolves, else the commander (external id), else both `null`
+  (**unknown** — a deleted deck lands here). Most-played first, then win rate, then roster
+  position.
+
+Only finished games with a recorded result count, and only seats linked to this roster: a guest
+seat added mid-game is ignored.
 
 ## Tools API contract — the online table (play)
 

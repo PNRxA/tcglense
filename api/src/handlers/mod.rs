@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod api_keys;
 pub mod auth;
+pub mod binders;
 pub mod cache;
 pub mod catalog;
 pub mod cli_auth;

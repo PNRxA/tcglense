@@ -31,7 +31,7 @@ use super::tools::{
     deck_analysis, deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move,
     deck_needed, deck_printings, deck_section_write, deck_shared, deck_snapshots,
     deck_to_collection, deck_write, decks, holdings, holdings_analysis, holdings_list, keywords,
-    life, oracle_tags, play, precons, printings, product_adjust, product_analysis,
+    leagues, life, oracle_tags, play, precons, printings, product_adjust, product_analysis,
     product_holdings, products, public_profile, releases, rules, search, sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
@@ -76,11 +76,11 @@ per name; it takes filters too, with tags from search_art_tags and search_oracle
 add_cards; list_holdings and get_holdings_analysis for the collection and wish list; list_decks, \
 get_deck and get_deck_analysis for decks — snapshot_deck before a multi-step deck edit, \
 restore_deck_snapshot to undo; search_rules for rules questions (cite the rule numbers and its \
-effective_date); list_life_games with status \"active\" for the game being played; \
-join_play_room when the user asks you to play at their online table — get_play_table's \
-description says how to play a game. The user's decks are also attachable resources \
-(tcglense://deck/{deck_id}), and this server's prompts are canned workflows over these same \
-tools.";
+effective_date); list_life_games with status \"active\" for the game being played, \
+list_leagues for pods and leagues; join_play_room when the user asks you to play at their \
+online table — get_play_table's description says how to play a game. The user's decks are \
+also attachable resources (tcglense://deck/{deck_id}), and this server's prompts are canned \
+workflows over these same tools.";
 
 /// The most characters [`INSTRUCTIONS`] may have — under the 4096 at which Claude Code cuts
 /// them, with room for a client that cuts sooner.
@@ -129,7 +129,7 @@ impl TcgLenseMcp {
 /// precon and product catalog, then decks — read and analyse, the deck itself, its cards and
 /// printings, its sections, its snapshots, folders, and into the collection — then the account,
 /// sharing and public profiles, the life counter (read, play a game, manage games and their
-/// players), and last price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
+/// players), leagues over it, the online play table, and last price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
         // The card catalog.
@@ -225,6 +225,19 @@ pub fn tool_list() -> Vec<Tool> {
         life::players::update_tool(),
         life::players::remove_tool(),
         life::players::reorder_tool(),
+        // Leagues and pods over the life counter: read, the league, its players, its tables.
+        leagues::read::list_tool(),
+        leagues::read::get_tool(),
+        leagues::write::create_tool(),
+        leagues::write::update_tool(),
+        leagues::write::delete_tool(),
+        leagues::players::add_tool(),
+        leagues::players::update_tool(),
+        leagues::players::remove_tool(),
+        leagues::matches::pair_tool(),
+        leagues::matches::add_tool(),
+        leagues::matches::delete_tool(),
+        leagues::matches::start_tool(),
         // The online play table: the assistant's own seat in a game against the user.
         play::join::join_tool(),
         play::deck::tool(),
@@ -281,6 +294,16 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
             | life::players::UPDATE_NAME
             | life::players::REMOVE_NAME
             | life::players::REORDER_NAME
+            | leagues::write::CREATE_NAME
+            | leagues::write::UPDATE_NAME
+            | leagues::write::DELETE_NAME
+            | leagues::players::ADD_NAME
+            | leagues::players::UPDATE_NAME
+            | leagues::players::REMOVE_NAME
+            | leagues::matches::PAIR_NAME
+            | leagues::matches::ADD_NAME
+            | leagues::matches::DELETE_NAME
+            | leagues::matches::START_NAME
             | play::join::JOIN_NAME
             | play::deck::NAME
             | play::action::NAME
@@ -610,6 +633,39 @@ impl TcgLenseMcp {
             life::players::REORDER_NAME => {
                 finish(life::players::reorder(&ctx, parse(arguments)?).await)
             }
+            // Leagues.
+            leagues::read::LIST_NAME => finish(leagues::read::list(&ctx, parse(arguments)?).await),
+            leagues::read::GET_NAME => finish(leagues::read::get(&ctx, parse(arguments)?).await),
+            leagues::write::CREATE_NAME => {
+                finish(leagues::write::create(&ctx, parse(arguments)?).await)
+            }
+            leagues::write::UPDATE_NAME => {
+                finish(leagues::write::update(&ctx, parse(arguments)?).await)
+            }
+            leagues::write::DELETE_NAME => {
+                finish(leagues::write::delete(&ctx, parse(arguments)?).await)
+            }
+            leagues::players::ADD_NAME => {
+                finish(leagues::players::add(&ctx, parse(arguments)?).await)
+            }
+            leagues::players::UPDATE_NAME => {
+                finish(leagues::players::update(&ctx, parse(arguments)?).await)
+            }
+            leagues::players::REMOVE_NAME => {
+                finish(leagues::players::remove(&ctx, parse(arguments)?).await)
+            }
+            leagues::matches::PAIR_NAME => {
+                finish(leagues::matches::pair(&ctx, parse(arguments)?).await)
+            }
+            leagues::matches::ADD_NAME => {
+                finish(leagues::matches::add(&ctx, parse(arguments)?).await)
+            }
+            leagues::matches::DELETE_NAME => {
+                finish(leagues::matches::delete(&ctx, parse(arguments)?).await)
+            }
+            leagues::matches::START_NAME => {
+                finish(leagues::matches::start(&ctx, parse(arguments)?).await)
+            }
             // The online play table.
             play::join::JOIN_NAME => finish(play::join::join(&ctx, parse(arguments)?).await),
             play::deck::NAME => finish(play::deck::run(&ctx, parse(arguments)?).await),
@@ -751,6 +807,10 @@ mod tests {
     use crate::mcp::tools::deck_section_write::SECTION_DELETE_CONFIRMATION;
     use crate::mcp::tools::deck_snapshots::autosnapshot::AUTO_SNAPSHOT_RULE;
     use crate::mcp::tools::deck_snapshots::{RESTORE_CONFIRMATION, SNAPSHOT_CONFIRMATION};
+    use crate::mcp::tools::leagues::{
+        LEAGUE_CONFIRMATION, LEAGUE_DELETE_CONFIRMATION, LEAGUE_MATCH_CONFIRMATION,
+        LEAGUE_PLAYER_CONFIRMATION,
+    };
     use crate::mcp::tools::life::{
         FINISH_CONFIRMATION, GAME_DELETE_CONFIRMATION, GAME_EDIT_CONFIRMATION, PLAYER_CONFIRMATION,
         PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
@@ -861,6 +921,18 @@ mod tests {
                 "update_life_player",
                 "remove_life_player",
                 "reorder_life_players",
+                "list_leagues",
+                "get_league",
+                "create_league",
+                "update_league",
+                "delete_league",
+                "add_league_player",
+                "update_league_player",
+                "remove_league_player",
+                "pair_league_round",
+                "add_league_match",
+                "delete_league_match",
+                "start_league_match",
                 "join_play_room",
                 "load_play_deck",
                 "get_play_table",
@@ -918,6 +990,16 @@ mod tests {
                 "update_life_player",
                 "remove_life_player",
                 "reorder_life_players",
+                "create_league",
+                "update_league",
+                "delete_league",
+                "add_league_player",
+                "update_league_player",
+                "remove_league_player",
+                "pair_league_round",
+                "add_league_match",
+                "delete_league_match",
+                "start_league_match",
                 "join_play_room",
                 "load_play_deck",
                 "play_action",
@@ -972,6 +1054,11 @@ mod tests {
                             | "delete_life_game"
                             | "update_life_player"
                             | "remove_life_player"
+                            | "update_league"
+                            | "delete_league"
+                            | "update_league_player"
+                            | "remove_league_player"
+                            | "delete_league_match"
                             | "load_play_deck"
                             | "play_action"
                             | "leave_play_room"
@@ -989,7 +1076,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            45
+            55
         );
     }
 
@@ -1044,6 +1131,15 @@ mod tests {
                 PLAYER_CONFIRMATION
             }
             "remove_life_player" => PLAYER_REMOVE_CONFIRMATION,
+            "create_league" | "update_league" => LEAGUE_CONFIRMATION,
+            "delete_league" => LEAGUE_DELETE_CONFIRMATION,
+            "add_league_player" | "update_league_player" | "remove_league_player" => {
+                LEAGUE_PLAYER_CONFIRMATION
+            }
+            "pair_league_round"
+            | "add_league_match"
+            | "delete_league_match"
+            | "start_league_match" => LEAGUE_MATCH_CONFIRMATION,
             "create_price_alert" | "update_price_alert" | "delete_price_alert" => {
                 ALERT_CONFIRMATION
             }
@@ -1153,6 +1249,7 @@ mod tests {
             "restore_deck_snapshot",
             "search_rules",
             "list_life_games",
+            "list_leagues",
             "join_play_room",
             "get_play_table",
             "get_account",
@@ -1216,6 +1313,10 @@ mod tests {
             GAME_DELETE_CONFIRMATION,
             PLAYER_CONFIRMATION,
             PLAYER_REMOVE_CONFIRMATION,
+            LEAGUE_CONFIRMATION,
+            LEAGUE_DELETE_CONFIRMATION,
+            LEAGUE_PLAYER_CONFIRMATION,
+            LEAGUE_MATCH_CONFIRMATION,
             ALERT_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
@@ -1233,7 +1334,7 @@ mod tests {
             exempt.push(name);
         }
         // The write tools that confirm first: every write but the six carved out.
-        assert_eq!(confirming, 39);
+        assert_eq!(confirming, 49);
         // Pinned so a new write tool cannot silently join either carve-out.
         let carved_out: Vec<&str> = STATED_CHANGE_TOOLS
             .iter()
@@ -1315,6 +1416,7 @@ mod tests {
             "delete_deck_snapshot",
             "delete_life_game",
             "remove_life_player",
+            "delete_league",
             "delete_price_alert",
         ] {
             assert!(description(name).contains("cannot be undone"), "{name}");
@@ -1947,9 +2049,10 @@ mod tests {
     /// wording pass that saves bytes lowers it. Set at the tool-definition diet: the list was
     /// 250,300 bytes before it and 157,908 after; 160,279 once `play_action`'s moves were
     /// closed (`additionalProperties: false` on each) and the bracket ladder, the off-Monday
-    /// sale days and the table's counter and token caps were described — rounded up here to
-    /// the next whole KiB.
-    const TOOL_LIST_BUDGET_BYTES: usize = 157 * 1024;
+    /// sale days and the table's counter and token caps were described — rounded up then to
+    /// the next whole KiB (157 KiB). Raised deliberately to 169 KiB for the twelve league tools
+    /// (172,267 bytes with them, after trimming their confirmation sentences and `get_league`).
+    const TOOL_LIST_BUDGET_BYTES: usize = 169 * 1024;
 
     #[test]
     fn the_tool_list_stays_under_its_byte_budget() {

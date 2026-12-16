@@ -144,8 +144,9 @@ describe('resource-kind wording', () => {
     // export_holdings / export_deck and get_import_job.
     expect(read).toContain('Exports of your collection, wish list and decks')
     expect(read).toContain('the progress of your imports')
-    // list_life_games / get_life_game and get_deck_records.
+    // list_life_games / get_life_game, get_deck_records, list_leagues / get_league.
     expect(read).toContain('life-counter games')
+    expect(read).toContain('leagues and standings')
     expect(read).toContain('win/loss records')
     // get_account (username, handle, display currency), get_sharing and list_price_alerts.
     expect(read).toContain(
@@ -181,6 +182,10 @@ describe('resource-kind wording', () => {
     expect(write).toContain('visible to anyone on the internet')
     // delete_life_game and the player tools,
     expect(write).toContain('Record, edit and delete life-counter games and their players')
+    // the league tools — create / update (finish, reopen) / delete_league, the roster tools,
+    // pair_league_round, add_league_match (attach included), delete_ / start_league_match,
+    expect(write).toContain('create, run and delete leagues')
+    expect(write).toContain('their players, pairings and tables, starting a table’s game')
     // create_price_alert / update_price_alert / delete_price_alert.
     expect(write).toContain('Create, change and delete price alerts')
     // join_play_room / load_play_deck / play_action / leave_play_room: a seat of its own.
@@ -230,14 +235,17 @@ describe('resource-kind wording', () => {
   it('describes an API app by every power an API key has (AuthUser / WritableUser)', () => {
     const api = accessDescriptions('api')
     const read = levelText(api.read)
-    // GET /api/auth/me returns the email; collection, wish list, sealed, decks, life counter.
+    // GET /api/auth/me returns the email; collection, wish list, sealed, decks, life counter,
+    // leagues.
     for (const covered of [
       'email address',
       'username and display settings',
       'collection, wish list and sealed products',
       'sharing settings',
       'decks and deck folders',
+      'binders',
       'life-counter games',
+      'leagues',
       'search the card catalog',
     ]) {
       expect(read).toContain(covered)
@@ -251,8 +259,12 @@ describe('resource-kind wording', () => {
       'save, restore and delete saved versions of a deck',
       'restoring one replaces the deck’s cards',
       'Change your username and display settings',
-      'Make your collection, wish list or decks public',
+      'Make your collection, wish list, decks or binders public',
+      // The binder routes: create/edit/delete/fill, and a linked placement's collection add.
+      'create, fill, edit and delete binders',
+      'adding a card to your collection when placing it in a binder',
       'life-counter games',
+      'create, edit and delete leagues',
     ]) {
       expect(write).toContain(covered)
     }

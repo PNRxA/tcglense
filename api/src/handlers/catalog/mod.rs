@@ -8,7 +8,7 @@
 //! The handlers are split across submodules by concern — [`status`] (game list +
 //! import status), [`sets`] (sets, set cards, by-drop), [`cards`] (card lists +
 //! detail + other printings), [`prices`] (price history), [`releases`] (the release
-//! calendar), and [`image`] (the image proxy) — with the shared query params and card
+//! calendar), [`trends`] (the catalog-wide market trends), and [`image`] (the image proxy) — with the shared query params and card
 //! helpers kept here.
 
 use std::collections::HashMap;
@@ -52,6 +52,8 @@ mod scan;
 mod sets;
 mod status;
 mod tags;
+/// Visible to the crate root so [`crate::state::AppState`] can hold the market-trends memo.
+pub(crate) mod trends;
 
 #[cfg(test)]
 pub(crate) mod card_page_tests;
@@ -113,6 +115,7 @@ pub use sets::{
 };
 pub(crate) use sets::{dress_sets_in, set_detail, set_drop_page, set_rows, set_subtype_page};
 pub use status::{ingest_status, list_games};
+pub use trends::market_trends;
 // The catalog-info cores the MCP `get_catalog_info` tool shares with the REST handlers:
 // the card-data import status and the sealed-product type vocabulary.
 pub(crate) use products::product_types;
@@ -147,6 +150,7 @@ pub use sets::{
     __path_list_sets,
 };
 pub use status::{__path_ingest_status, __path_list_games};
+pub use trends::__path_market_trends;
 
 /// 30 days, `immutable` — a deliberate trade-off, not a claim that card art never changes.
 /// The origin store refreshes an image when Scryfall's image version moves, but the public

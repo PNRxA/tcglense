@@ -9,9 +9,12 @@ import {
   Heart,
   Layers,
   Library,
+  LibraryBig,
+  NotebookTabs,
   Package,
   Scale,
   ScanLine,
+  TrendingUp,
   Wrench,
 } from '@lucide/vue'
 import type { Game } from '@/lib/api'
@@ -19,6 +22,7 @@ import { preconsPath } from '@/lib/precons'
 import { releasesPath } from '@/lib/releases'
 import { rulesPath } from '@/lib/rules'
 import { toolPath, toolsFor, toolsPath, type ToolStage } from '@/lib/tools'
+import { trendsPath } from '@/lib/trends'
 
 /**
  * The navigation registry — the one place the app's information architecture is written down.
@@ -121,7 +125,7 @@ export const NAV: readonly NavRoot[] = [
           {
             id: 'precons',
             // Catalog, not "Your library": a precon is published game data anyone can read,
-            // like a card or a sealed product — the library column is the per-user surfaces.
+            // like a card or a sealed product — the library menu is the per-user surfaces.
             // Its per-game rows point into the deck section, where the browser lives, so the
             // path comes from `lib/precons` rather than the usual `perGame(base)` (the one
             // item whose landing and rows sit under different prefixes).
@@ -129,6 +133,15 @@ export const NAV: readonly NavRoot[] = [
             icon: Boxes,
             landing: '/precons',
             gameLinks: (game) => [{ label: game.name, to: preconsPath(game.id) }],
+          },
+          {
+            id: 'trends',
+            // Catalog: market-wide price movement is published price data, the same for every
+            // visitor — the collection's own movers panel is the per-user twin.
+            label: 'Market trends',
+            icon: TrendingUp,
+            landing: '/trends',
+            gameLinks: (game) => [{ label: game.name, to: trendsPath(game.id) }],
           },
           {
             id: 'releases',
@@ -149,7 +162,7 @@ export const NAV: readonly NavRoot[] = [
           },
           {
             // Beside the glossary it explains: a keyword page links its rule, and the
-            // rulebook is published game data like the rest of this column.
+            // rulebook is published game data like the rest of this group.
             id: 'rules',
             label: 'Comprehensive Rules',
             icon: Scale,
@@ -158,6 +171,17 @@ export const NAV: readonly NavRoot[] = [
           },
         ],
       },
+    ],
+  },
+  {
+    // Your own stuff gets its own root rather than sharing Browse: browsing published game
+    // data and managing the per-user surfaces are different jobs. A signed-out visitor still
+    // sees it — the route does the sign-in prompting (`auth` is metadata, not visibility).
+    kind: 'menu',
+    id: 'library',
+    label: 'Your library',
+    icon: LibraryBig,
+    groups: [
       {
         id: 'library',
         label: 'Your library',
@@ -175,6 +199,13 @@ export const NAV: readonly NavRoot[] = [
             icon: BookCopy,
             landing: '/decks',
             gameLinks: perGame('/decks'),
+          },
+          {
+            id: 'binders',
+            label: 'Binders',
+            icon: NotebookTabs,
+            landing: '/binders',
+            gameLinks: perGame('/binders'),
           },
           {
             id: 'wishlist',
@@ -195,8 +226,8 @@ export const NAV: readonly NavRoot[] = [
     ],
   },
   {
-    // Tools keeps its own root rather than becoming a third Browse column: a play aid is not
-    // something you browse. One group, so the menu shape stays uniform for its consumers.
+    // Tools keeps its own root too: a play aid is neither catalog data nor something you own.
+    // One group, like Browse and Your library, so the menu shape stays uniform.
     kind: 'menu',
     id: 'tools',
     label: 'Tools',

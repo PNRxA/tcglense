@@ -87,6 +87,7 @@ pub(crate) async fn public_profile_for(
     if games.is_empty()
         && wishlists.is_empty()
         && !super::decks::user_has_public_deck(&state.db, user.id).await?
+        && !super::binders::user_has_public_binder(&state.db, user.id).await?
     {
         return Err(AppError::NotFound("collection not found".to_string()));
     }

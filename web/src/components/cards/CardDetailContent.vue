@@ -14,6 +14,7 @@ import CardCombos from '@/components/cards/CardCombos.vue'
 import CardRulings from '@/components/cards/CardRulings.vue'
 import CardSealedProducts from '@/components/products/CardSealedProducts.vue'
 import CardDecks from '@/components/decks/CardDecks.vue'
+import CardBinderRefs from '@/components/binders/CardBinderRefs.vue'
 import CardBuyLinks from '@/components/cards/CardBuyLinks.vue'
 import CardReferenceLinks from '@/components/cards/CardReferenceLinks.vue'
 import PriceChart from '@/components/cards/PriceChart.vue'
@@ -210,6 +211,10 @@ const alertFinishes = computed<AlertFinish[]>(() => cardAlertFinishes(card.value
             <!-- …and how many you want to buy — the wish-list twin (issue #167). Both
                  gate internally on auth, so signed-out visitors see the nudges. -->
             <CollectionControls :game="game" :card="card" list="wishlist" />
+
+            <!-- Which of your binders hold a copy of this exact printing, and on which page.
+                 Signed-in only; renders nothing until a binder holds it. -->
+            <CardBinderRefs :game="game" :id="card.id" />
           </div>
         </template>
         <template v-else>

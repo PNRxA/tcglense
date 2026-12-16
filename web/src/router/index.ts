@@ -275,6 +275,27 @@ const router = createRouter({
       component: () => import('@/views/DeckView.vue'),
       props: true,
     },
+    // Per-user binders: pages of card pockets, linked to the collection or standalone, with
+    // per-binder public sharing. The decks' route pattern — the hub and a game's shelf prompt a
+    // signed-out visitor in place; a single binder needs a session.
+    {
+      path: '/binders',
+      name: 'binders',
+      component: () => import('@/views/BindersView.vue'),
+    },
+    {
+      path: '/binders/:game',
+      name: 'game-binders',
+      component: () => import('@/views/GameBindersView.vue'),
+      props: true,
+    },
+    {
+      path: '/binders/:game/:id',
+      name: 'binder',
+      component: () => import('@/views/BinderView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
     // Public, shareable collections (issues #361/#362): a user's profile and the read-only
     // view of a game collection they've made public, addressed by their handle
     // (`{username}-{discriminator}`). No requiresAuth — anyone can view — and indexable, so
@@ -373,6 +394,14 @@ const router = createRouter({
       component: () => import('@/views/PublicDeckView.vue'),
       props: true,
     },
+    // A shared public binder — the static `binders` segment outranks `/u/:handle/:game` the
+    // same way `decks` does.
+    {
+      path: '/u/:handle/binders/:id',
+      name: 'public-binder',
+      component: () => import('@/views/PublicBinderView.vue'),
+      props: true,
+    },
     // Interactive public-API reference (issue #284). Public and indexable; linked from
     // the homepage, nav, and footer. Lazy-loaded — the Scalar bundle is heavy and must
     // stay out of the app's initial payload.
@@ -440,6 +469,22 @@ const router = createRouter({
       component: () => import('@/views/ReleaseCalendarView.vue'),
       props: true,
     },
+    // Market trends: the all-games hub and each game's catalog-wide price movement (gainers,
+    // losers, breadth, rarity / price-tier / set breakdowns). Public catalog data (no
+    // `requiresAuth`) and indexable — advertised in the sitemap (`pages_body` in
+    // api/src/handlers/sitemap.rs). The view state (window, singles/sealed, ranking, floor)
+    // rides the query string, so the canonical URL is the bare path.
+    {
+      path: '/trends',
+      name: 'trend-games',
+      component: () => import('@/views/TrendGamesView.vue'),
+    },
+    {
+      path: '/trends/:game',
+      name: 'game-trends',
+      component: () => import('@/views/TrendsView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and
@@ -472,6 +517,24 @@ const router = createRouter({
       name: 'life-session',
       component: () => import('@/views/LifeSessionView.vue'),
       props: true,
+    },
+    // Leagues: pairings + standings over life-counter games. Same two-level shape as the life
+    // counter (a list, then one league), but the pages are wholly per-user — there is nothing to
+    // show a signed-out visitor — so they take the router's sign-in guard instead of an in-place
+    // prompt.
+    {
+      path: '/tools/:game/leagues',
+      name: 'leagues',
+      component: () => import('@/views/LeaguesView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/tools/:game/leagues/:leagueId',
+      name: 'league',
+      component: () => import('@/views/LeagueView.vue'),
+      props: true,
+      meta: { requiresAuth: true },
     },
     // The play table (issue: online manual games). Same two-level shape as the life counter —
     // a hub, then one room — but neither page requires an account: a room is reached by its

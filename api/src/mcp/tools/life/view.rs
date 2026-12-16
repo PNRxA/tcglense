@@ -13,7 +13,7 @@ use crate::handlers::tools::life::counters::{
     COUNTER_COMMANDER_DAMAGE, COUNTER_ENERGY, COUNTER_EXPERIENCE, COUNTER_POISON,
 };
 use crate::handlers::tools::life::{
-    LifeCounterResponse, LifeEventResponse, LifeSeatResponse, LifeSessionDetail,
+    LifeCounterResponse, LifeEventResponse, LifeLeagueRef, LifeSeatResponse, LifeSessionDetail,
     LifeSessionResponse,
 };
 
@@ -105,6 +105,10 @@ pub struct LifeGameDetail {
     pub history_total: usize,
     /// Whether older changes exist before `history` — ask for the next `history_page`.
     pub history_truncated: bool,
+    /// The league table this game is played for (get_league); absent when none. Its result
+    /// counts in that league's standings once it is finished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub league: Option<LifeLeagueRef>,
 }
 
 /// One recorded change.
@@ -268,6 +272,7 @@ pub fn detail_page(links: &Links, detail: LifeSessionDetail, page: u32) -> LifeG
         session,
         events,
         counters,
+        league,
     } = detail;
     let names: HashMap<i32, String> = session
         .players
@@ -298,6 +303,7 @@ pub fn detail_page(links: &Links, detail: LifeSessionDetail, page: u32) -> LifeG
         history_page: page,
         history_total,
         history_truncated: start > 0,
+        league,
     }
 }
 
@@ -366,6 +372,7 @@ mod tests {
                 session: session(&[], vec![seat(1, "Ann"), seat(2, "Bo")]),
                 events,
                 counters: Vec::new(),
+                league: None,
             },
         );
         assert!(out.history_truncated);
@@ -381,6 +388,7 @@ mod tests {
                 session: session(&[], vec![seat(1, "Ann")]),
                 events: vec![event(1, 1)],
                 counters: Vec::new(),
+                league: None,
             },
         );
         assert!(!short.history_truncated);
@@ -396,6 +404,7 @@ mod tests {
                 session: session(&[], vec![seat(1, "Ann")]),
                 events: (1..=events).map(|id| event(id, 1)).collect(),
                 counters: Vec::new(),
+                league: None,
             },
             page,
         )
@@ -475,6 +484,7 @@ mod tests {
                 ),
                 events: Vec::new(),
                 counters: folded,
+                league: None,
             },
         );
         let ann = out.game.players[0].counters.as_ref().unwrap();

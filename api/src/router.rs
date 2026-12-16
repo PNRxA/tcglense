@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, header},
     middleware::{from_fn, from_fn_with_state, map_response},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post, put},
+    routing::{any, delete, get, patch, post, put},
 };
 use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 
@@ -26,6 +26,10 @@ use crate::{
             resend_verification, reset_password, set_accent, set_currency, set_username,
             username_available, verify_email,
         },
+        binders::{
+            binders_containing_card, create_binder, delete_binder, get_binder, list_binders,
+            move_binder_card, place_binder_cards, remove_binder_card, update_binder,
+        },
         cache::{
             conditional_request_layer, no_store_layer, public_cache_layer,
             public_holdings_cache_layer,
@@ -35,8 +39,8 @@ use crate::{
             card_prints, card_rulings, card_sealed, export_cards, export_set_cards, get_card,
             get_product, get_rule, get_set, ingest_status, list_art_tags, list_cards, list_games,
             list_keywords, list_oracle_tags, list_products, list_releases, list_rules,
-            list_set_cards, list_set_drops, list_set_subtypes, list_sets, open_product,
-            preview_cards, product_card_sections, product_cards, product_containers,
+            list_set_cards, list_set_drops, list_set_subtypes, list_sets, market_trends,
+            open_product, preview_cards, product_card_sections, product_cards, product_containers,
             product_contents, product_ev, product_facets, product_image, product_prices,
             scan_cards, set_icon,
         },
@@ -87,12 +91,12 @@ use crate::{
         },
         search::universal_search,
         sharing::{
-            get_collection_visibility, get_wishlist_visibility, public_deck, public_deck_bracket,
-            public_deck_combos, public_deck_goldfish, public_deck_legality, public_deck_mana,
-            public_deck_odds, public_deck_pricing, public_deck_roles, public_deck_stats,
-            public_deck_tokens, public_decks, public_list, public_owned_counts,
-            public_product_sets, public_product_summary, public_products, public_profile,
-            public_set_drops, public_set_subtypes, public_sets, public_summary,
+            get_collection_visibility, get_wishlist_visibility, public_binder, public_binders,
+            public_deck, public_deck_bracket, public_deck_combos, public_deck_goldfish,
+            public_deck_legality, public_deck_mana, public_deck_odds, public_deck_pricing,
+            public_deck_roles, public_deck_stats, public_deck_tokens, public_decks, public_list,
+            public_owned_counts, public_product_sets, public_product_summary, public_products,
+            public_profile, public_set_drops, public_set_subtypes, public_sets, public_summary,
             public_wishlist_list, public_wishlist_owned_counts, public_wishlist_product_sets,
             public_wishlist_product_summary, public_wishlist_products, public_wishlist_set_drops,
             public_wishlist_set_subtypes, public_wishlist_sets, public_wishlist_summary,
@@ -100,6 +104,11 @@ use crate::{
         },
         sitemap::{sitemap_child, sitemap_index},
         spa::serve_document,
+        tools::leagues::{
+            add_league_player, attach_match, create_league, create_match, create_round,
+            delete_league, delete_match, get_league, list_leagues, remove_league_player,
+            start_match, update_league, update_league_player,
+        },
         tools::life::{
             add_player, adjust_life, create_session, deck_records, delete_session, finish_session,
             get_session, list_sessions, remove_player, reorder_players, undo_life_event,
@@ -622,6 +631,33 @@ pub fn build_router(state: AppState) -> Router {
         // segment instead of a new top-level route family — the API mirror of the SPA's
         // `/tools` section.
         //
+        // Per-user binders (`/api/binders/{game}/...`): a container surface like decks — many
+        // binders per game, a slot has no `user_id`, so every nested route proves the binder is
+        // the caller's first (a foreign id is a 404). AuthUser reads, WritableUser writes,
+        // no-store, General class (a linked placement's collection add is one adjust's worth of
+        // work per copy, bounded by the 100-item batch). The static `containing` segment wins
+        // over `{binder_id}`, and `cards/move` over `cards/{position}`, in axum.
+        .route("/api/binders/{game}", get(list_binders).post(create_binder))
+        .route(
+            "/api/binders/{game}/containing/{id}",
+            get(binders_containing_card),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}",
+            get(get_binder).patch(update_binder).delete(delete_binder),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/cards",
+            post(place_binder_cards),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/cards/move",
+            post(move_binder_card),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/cards/{position}",
+            delete(remove_binder_card),
+        )
         // The life counter is a container surface like decks: many tracked games per user,
         // each with seats (`players`) and a life history (`events`) hanging off it, so its
         // routes nest a `{session_id}` and every seat/event route proves the parent session is
@@ -665,6 +701,48 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/tools/{game}/life/sessions/{session_id}/events/{event_id}",
             delete(undo_life_event),
+        )
+        // Leagues (`/api/tools/{game}/leagues/...`): a roster, rounds of pairings and derived
+        // standings on top of the life counter — a match is played as (or attached to) one of
+        // the caller's tracked games. The same container shape: a member and a match have no
+        // `user_id`, so every nested route proves the league is the caller's first (a foreign
+        // id is a 404). AuthUser reads, WritableUser writes, no-store. The static `attach`
+        // segment wins over the dynamic `{match_id}` in axum, so it never parses as an id.
+        .route(
+            "/api/tools/{game}/leagues",
+            get(list_leagues).post(create_league),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}",
+            get(get_league).patch(update_league).delete(delete_league),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/players",
+            post(add_league_player),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/players/{player_id}",
+            patch(update_league_player).delete(remove_league_player),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/rounds",
+            post(create_round),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches",
+            post(create_match),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches/attach",
+            post(attach_match),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches/{match_id}",
+            delete(delete_match),
+        )
+        .route(
+            "/api/tools/{game}/leagues/{league_id}/matches/{match_id}/start",
+            post(start_match),
         )
         // The **play table** (`/api/tools/{game}/play/...`): an online manual game of Magic.
         // Its routes are split across two groups, which is unusual and deliberate — the tool
@@ -805,6 +883,11 @@ pub fn build_router(state: AppState) -> Router {
         // every visitor, so CDN + ETag cached with the rest; another static sibling of
         // `cards`/`sets`.
         .route("/api/games/{game}/releases", get(list_releases))
+        // Catalog-wide market trends: what is moving across every card and sealed product
+        // over one window (`handlers::catalog::trends`). Computed once per price epoch from
+        // two date slices and memoised in-process; the same for every visitor, so CDN + ETag
+        // cached with the rest.
+        .route("/api/games/{game}/trends", get(market_trends))
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))
@@ -1015,6 +1098,10 @@ pub fn build_router(state: AppState) -> Router {
         // full detail, addressed by handle. `decks` is a static sibling of `{game}` (static
         // wins in axum), so it never collides with a game slug. Deck ids are globally unique,
         // so no game segment is needed. Same CDN-cache + ETag layers as the reads above.
+        // Per-binder public sharing: the deck model applied to binders (`binders` is a static
+        // sibling of `{game}` too). Never carries collection-derived fields.
+        .route("/api/u/{handle}/binders", get(public_binders))
+        .route("/api/u/{handle}/binders/{binder_id}", get(public_binder))
         .route("/api/u/{handle}/decks", get(public_decks))
         .route("/api/u/{handle}/decks/{deck_id}", get(public_deck))
         // The same analysis reads as the authed deck surface, for a deck whose owner

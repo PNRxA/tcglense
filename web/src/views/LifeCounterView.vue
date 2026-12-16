@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
-import { HeartPulse, Repeat2, Swords, Zap } from '@lucide/vue'
+import { HeartPulse, Repeat2, Swords, Trophy, Zap } from '@lucide/vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
@@ -12,7 +12,7 @@ import SessionRow from '@/components/life/SessionRow.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useLifeSessionsQuery, useStartLifeSessionMutation } from '@/composables/useLifeCounter'
 import type { StartLifeSessionBody } from '@/lib/api/life'
-import { lifeDeckStatsPath, lifePath, lifeSessionPath, toolsPath } from '@/lib/tools'
+import { leaguesPath, lifeDeckStatsPath, lifePath, lifeSessionPath, toolsPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 import { useLifeSetupStore } from '@/stores/lifeSetup'
@@ -138,12 +138,20 @@ usePageMeta({
         <section>
           <div class="mb-3 flex items-center justify-between">
             <h2 class="text-sm font-medium">Played</h2>
-            <RouterLink
-              :to="lifeDeckStatsPath(game)"
-              class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
-            >
-              <Swords class="size-4" aria-hidden="true" /> Deck records
-            </RouterLink>
+            <div class="flex items-center gap-4">
+              <RouterLink
+                :to="leaguesPath(game)"
+                class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
+              >
+                <Trophy class="size-4" aria-hidden="true" /> Leagues
+              </RouterLink>
+              <RouterLink
+                :to="lifeDeckStatsPath(game)"
+                class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
+              >
+                <Swords class="size-4" aria-hidden="true" /> Deck records
+              </RouterLink>
+            </div>
           </div>
           <div v-if="finished.length" class="space-y-2">
             <SessionRow v-for="s in finished" :key="s.id" :session="s" :game="game" />

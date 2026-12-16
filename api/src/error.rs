@@ -22,6 +22,14 @@ pub enum AppError {
     #[error("{0}")]
     Validation(String),
 
+    /// Input validation failed in a way a client is expected to branch on -> 422 with a
+    /// stable machine-readable `code` beside the message (`{"error": "...", "code": "..."}`,
+    /// the [`AppError::CredentialRefused`] body shape). The `code` strings are a wire
+    /// contract — e.g. `not_in_collection`, a linked binder placement the collection can't
+    /// cover (`handlers::binders::allocation`), which the SPA answers by offering to add it.
+    #[error("{message}")]
+    CodedValidation { code: &'static str, message: String },
+
     /// A conflicting resource already exists (e.g. duplicate email) -> 409.
     #[error("{0}")]
     Conflict(String),
@@ -110,12 +118,21 @@ impl IntoResponse for AppError {
             )
                 .into_response();
         }
+        if let AppError::CodedValidation { code, message } = &self {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": message, "code": code })),
+            )
+                .into_response();
+        }
         let (status, message) = match &self {
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             AppError::UnsupportedMediaType(msg) => {
                 (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.clone())
             }
-            AppError::Validation(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg.clone()),
+            AppError::Validation(msg) | AppError::CodedValidation { message: msg, .. } => {
+                (StatusCode::UNPROCESSABLE_ENTITY, msg.clone())
+            }
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             AppError::InvalidCredentials => (
                 StatusCode::UNAUTHORIZED,
