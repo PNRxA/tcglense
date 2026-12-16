@@ -29,6 +29,11 @@ import {
   BINDER_MAX_DIM,
   BINDER_MAX_NAME,
   BINDER_MIN_DIM,
+  MINIATURE_BORDER,
+  MINIATURE_BOX,
+  MINIATURE_GAP,
+  MINIATURE_PADDING,
+  pageMiniature,
 } from '@/lib/binderPages'
 
 // The "New binder" / "Edit binder" form. One dialog for both: create adds the kind choice
@@ -71,6 +76,21 @@ const form = reactive<BinderFormValues>({
 function step(dim: 'rows' | 'cols', delta: number) {
   form[dim] = Math.min(BINDER_MAX_DIM, Math.max(BINDER_MIN_DIM, form[dim] + delta))
 }
+
+// The live page miniature, scaled into a fixed box so the steppers beside it never move.
+const miniatureBox = { width: `${MINIATURE_BOX}px`, height: `${MINIATURE_BOX}px` }
+const miniature = computed(() => {
+  const m = pageMiniature(form.rows, form.cols)
+  return {
+    width: `${m.width}px`,
+    height: `${m.height}px`,
+    padding: `${MINIATURE_PADDING}px`,
+    gap: `${MINIATURE_GAP}px`,
+    borderWidth: `${MINIATURE_BORDER}px`,
+    gridTemplateColumns: `repeat(${form.cols}, ${m.cellWidth}px)`,
+    gridAutoRows: `${m.cellHeight}px`,
+  }
+})
 
 const valid = computed(
   () =>
@@ -241,8 +261,10 @@ const KINDS = [
 
         <fieldset class="space-y-2">
           <legend class="text-sm font-medium">Page layout</legend>
-          <div class="flex flex-wrap items-center gap-5">
-            <div class="space-y-2">
+          <!-- Fixed footprint whatever the shape: the miniature sits in a fixed square, and the
+               count has its own line, so nothing here moves as the steppers are clicked. -->
+          <div class="flex flex-wrap items-center gap-4">
+            <div class="shrink-0 space-y-2">
               <div
                 v-for="dim in ['rows', 'cols'] as const"
                 :key="dim"
@@ -277,20 +299,20 @@ const KINDS = [
                   <Plus class="size-3.5" />
                 </Button>
               </div>
+              <p class="text-muted-foreground text-xs tabular-nums">
+                {{ form.rows * form.cols }} cards per page
+              </p>
             </div>
-            <!-- A live miniature of one page. -->
+            <!-- A live miniature of one page, fitted into the box. -->
             <div
-              class="grid w-20 gap-0.5 rounded-sm border p-1"
-              :style="{ gridTemplateColumns: `repeat(${form.cols}, minmax(0, 1fr))` }"
+              class="flex shrink-0 items-center justify-center"
+              :style="miniatureBox"
               aria-hidden="true"
             >
-              <span
-                v-for="n in form.rows * form.cols"
-                :key="n"
-                class="bg-muted aspect-[61/85] rounded-[2px]"
-              />
+              <div class="grid rounded-sm border" :style="miniature">
+                <span v-for="n in form.rows * form.cols" :key="n" class="bg-muted rounded-[2px]" />
+              </div>
             </div>
-            <p class="text-muted-foreground text-xs">{{ form.rows * form.cols }} cards per page</p>
           </div>
         </fieldset>
 

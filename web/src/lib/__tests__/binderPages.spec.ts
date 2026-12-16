@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BINDER_MAX_DIM,
   BINDER_MAX_SLOTS,
+  BINDER_MIN_DIM,
+  CARD_ASPECT,
+  MINIATURE_BOX,
   clampPage,
   filledPageCount,
   maxPages,
   nextFreeSlot,
   pageCount,
   pageFromQuery,
+  pageMiniature,
   pageOf,
   pagePositions,
   pageSize,
@@ -112,5 +117,41 @@ describe('binderPages', () => {
     // 3×3 pages: slot 20 is on page 3, so three pages hold something, plus one to add to.
     expect(filledPageCount(usedPositions(binder), 3, 3)).toBe(3)
     expect(pageCount(usedPositions(binder), 3, 3)).toBe(4)
+  })
+
+  it('fits every page shape inside the same miniature box, card-shaped', () => {
+    const near = (a: number, b: number) => expect(a).toBeCloseTo(b, 6)
+    for (let rows = BINDER_MIN_DIM; rows <= BINDER_MAX_DIM; rows++) {
+      for (let cols = BINDER_MIN_DIM; cols <= BINDER_MAX_DIM; cols++) {
+        const m = pageMiniature(rows, cols)
+        expect(m.width).toBeLessThanOrEqual(MINIATURE_BOX + 1e-9)
+        expect(m.height).toBeLessThanOrEqual(MINIATURE_BOX + 1e-9)
+        expect(m.cellWidth).toBeGreaterThan(0)
+        near(m.cellWidth / m.cellHeight, CARD_ASPECT)
+        // The binding side fills the box: the page is as large as it can be.
+        near(Math.max(m.width, m.height), MINIATURE_BOX)
+      }
+    }
+  })
+
+  it('draws the extreme shapes as strips and squares within the box', () => {
+    // 1 × 1 and 3 × 3 and 6 × 6: a card is taller than wide, so height binds.
+    for (const n of [1, 3, 6]) {
+      const m = pageMiniature(n, n)
+      expect(m.height).toBeCloseTo(MINIATURE_BOX, 6)
+      expect(m.width).toBeLessThan(m.height)
+    }
+    expect(pageMiniature(1, 1).cellWidth).toBeCloseTo(86 * CARD_ASPECT, 6)
+    // 6 rows × 1 column: a tall thin strip.
+    const tall = pageMiniature(6, 1)
+    expect(tall.height).toBeCloseTo(MINIATURE_BOX, 6)
+    expect(tall.width).toBeLessThan(MINIATURE_BOX / 3)
+    // 1 row × 6 columns: a short wide strip.
+    const wide = pageMiniature(1, 6)
+    expect(wide.width).toBeCloseTo(MINIATURE_BOX, 6)
+    expect(wide.height).toBeLessThan(MINIATURE_BOX / 2)
+    expect(wide.cellWidth).toBeCloseTo((86 - 5 * 2) / 6, 6)
+    // A box of another size scales the same way.
+    expect(pageMiniature(6, 6, 48).height).toBeCloseTo(48, 6)
   })
 })

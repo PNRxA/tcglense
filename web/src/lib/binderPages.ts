@@ -94,6 +94,43 @@ export function pagesLabel(positions: readonly number[], rows: number, cols: num
   return [...new Set(positions.map((p) => pageOf(p, rows, cols) + 1))].sort((a, b) => a - b)
 }
 
+/** A card's width over its height (63 × 88 mm, the pocket's 61/85 as drawn). */
+export const CARD_ASPECT = 61 / 85
+/** The binder form's page miniature: the fixed square (px) it is drawn in, and the page's
+ * own geometry (px) — its border, its padding and the gap between pockets. */
+export const MINIATURE_BOX = 96
+export const MINIATURE_BORDER = 1
+export const MINIATURE_PADDING = 4
+export const MINIATURE_GAP = 2
+
+export interface PageMiniature {
+  /** One pocket, px; `cellWidth / cellHeight` is always `CARD_ASPECT`. */
+  cellWidth: number
+  cellHeight: number
+  /** The whole page (border included), px; never more than the box on either side. */
+  width: number
+  height: number
+}
+
+/** The largest page of `rows × cols` card-shaped pockets that fits a `box`-px square, so the
+ * miniature's footprint never depends on the shape (a 6 × 1 page is a tall strip, a 1 × 6 a
+ * wide one, both inside the same box — nothing beside it moves as the shape changes). */
+export function pageMiniature(rows: number, cols: number, box = MINIATURE_BOX): PageMiniature {
+  const r = Math.max(1, rows)
+  const c = Math.max(1, cols)
+  const inset = 2 * (MINIATURE_BORDER + MINIATURE_PADDING)
+  const byWidth = (box - inset - (c - 1) * MINIATURE_GAP) / c
+  const byHeight = ((box - inset - (r - 1) * MINIATURE_GAP) / r) * CARD_ASPECT
+  const cellWidth = Math.max(0, Math.min(byWidth, byHeight))
+  const cellHeight = cellWidth / CARD_ASPECT
+  return {
+    cellWidth,
+    cellHeight,
+    width: inset + c * cellWidth + (c - 1) * MINIATURE_GAP,
+    height: inset + r * cellHeight + (r - 1) * MINIATURE_GAP,
+  }
+}
+
 /** Which finishes a printing can be placed in, read off its prices (the shared `Card` carries
  * no finish list): a finish with a price exists; an entirely unpriced printing offers both,
  * since nothing says otherwise. */
