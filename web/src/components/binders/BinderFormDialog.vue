@@ -107,6 +107,7 @@ const importBlocked = computed(
   () =>
     importOn.value &&
     (!importer.spec.value ||
+      importer.previewPending.value ||
       importer.summary.value?.tone === 'error' ||
       !!importer.previewError.value ||
       !!importer.confirm.value),
@@ -354,7 +355,7 @@ const KINDS = [
         <BinderImportConsent
           v-if="importOn && importer.confirm.value"
           :count="importer.confirm.value.count"
-          :pending="importer.pending.value"
+          :pending="importer.pending.value || importer.previewPending.value"
           @confirm="importer.confirmAdd()"
           @cancel="importer.cancelConfirm()"
         />

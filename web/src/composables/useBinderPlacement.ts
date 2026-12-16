@@ -1,6 +1,12 @@
 import { computed, ref, type Ref } from 'vue'
 import { usePlaceBinderCardsMutation } from '@/composables/binderQueries'
-import { ApiError, BINDER_NOT_IN_COLLECTION, type BinderDetail, type Card } from '@/lib/api'
+import {
+  ApiError,
+  BINDER_NOT_IN_COLLECTION,
+  type BinderDetail,
+  type Card,
+  type PlaceBinderCardItem,
+} from '@/lib/api'
 import { nextFreeSlot, usedPositions } from '@/lib/binderPages'
 
 // Putting one copy into a binder slot, and the linked binder's consent step. A linked
@@ -9,19 +15,27 @@ import { nextFreeSlot, usedPositions } from '@/lib/binderPages'
 // request as `confirm` so the UI can ask "add it to your collection too?" — only an explicit
 // yes resends it with `add_to_collection`. Nothing is ever added to the collection silently.
 //
-// Reserved slots (an import's gaps) are never "free": the next slot skips them, and a card
-// placed without a slot the user chose goes to the gap reserved for that printing first — the
-// server's rule for a position-less item, applied here because the SPA always sends one.
+// Reserved slots (an import's gaps) are never "free": the next slot skips them. When the user
+// didn't pick the pocket — the target is just the lowest free slot — the item goes out with no
+// `position`, so the server applies its own rule (the slot reserved for the printing's grid
+// identity — a held foil-★ fills its base's gap — else the lowest slot neither filled nor
+// reserved, i.e. the target) and the slot is read back off the answer. A pocket the user
+// clicked — or a run continuing past the lowest free slot — is sent as that position and wins.
 
 export interface PendingPlacement {
   card: Card
   foil: boolean
-  position: number
-  /** The position is the card's own gap, not the target. */
-  gap?: boolean
+  /** The slot asked for; null = the server's choice (the printing's gap, else the lowest free). */
+  position: number | null
 }
 
 export type PlaceOutcome = 'placed' | 'needs-confirm' | 'failed'
+
+export interface PlaceOptions {
+  /** On a `not_in_collection` refusal, try once more in the other finish before asking (a free
+   * copy in that finish may cover it); a consent, if still needed, is for `foil` as asked. */
+  orOtherFinish?: boolean
+}
 
 export function useBinderPlacement(game: Ref<string>, binder: Ref<BinderDetail | undefined>) {
   const mutation = usePlaceBinderCardsMutation()
@@ -46,34 +60,34 @@ export function useBinderPlacement(game: Ref<string>, binder: Ref<BinderDetail |
     target.value = position ?? nextFreeSlot(occupied.value)
   }
 
-  /** The gap reserved for this printing, when the user didn't pick a slot. */
-  function gapFor(card: Card): number | null {
-    if (chosen.value) return null
-    return binder.value?.reserved.find((r) => r.card.id === card.id)?.position ?? null
-  }
+  type Attempt = 'placed' | 'uncovered' | 'failed'
 
-  async function send(pending: PendingPlacement, addToCollection: boolean): Promise<PlaceOutcome> {
-    const current = binder.value
-    if (!current) return 'failed'
+  async function attempt(
+    current: BinderDetail,
+    pending: PendingPlacement,
+    addToCollection: boolean,
+  ): Promise<Attempt> {
     error.value = ''
+    const item: PlaceBinderCardItem = { card_id: pending.card.id, foil: pending.foil }
+    if (pending.position != null) item.position = pending.position
     try {
       const res = await mutation.mutateAsync({
         game: game.value,
         binderId: current.id,
-        items: [{ card_id: pending.card.id, foil: pending.foil, position: pending.position }],
+        items: [item],
         addToCollection,
       })
       confirm.value = null
-      const placed = res.positions[0] ?? pending.position
+      const placed = res.positions[0] ?? pending.position ?? target.value ?? 0
       const finish = pending.foil ? 'foil ' : ''
       notice.value =
         res.added_to_collection > 0
           ? `Added ${finish}${pending.card.name} to slot ${placed + 1} — and to your collection.`
           : `Added ${finish}${pending.card.name} to slot ${placed + 1}.`
       // Advance to the next free slot after the one just filled, for adding several in a row —
-      // or, when the card went to its own gap, stay where the user was.
+      // or, when the card went to its own gap (not the target), stay where the user was.
       const used = new Set(usedPositions(res.binder))
-      const from = pending.gap ? (target.value ?? 0) : placed + 1
+      const from = placed === target.value ? placed + 1 : (target.value ?? 0)
       target.value = nextFreeSlot(used, from)
       chosen.value = false
       return 'placed'
@@ -84,24 +98,47 @@ export function useBinderPlacement(game: Ref<string>, binder: Ref<BinderDetail |
         current.linked &&
         !addToCollection
       ) {
-        confirm.value = pending
-        return 'needs-confirm'
+        return 'uncovered'
       }
       error.value = e instanceof ApiError ? e.message : 'Could not add the card. Please retry.'
       return 'failed'
     }
   }
 
-  /** Put `card` (in `foil` or regular) into the target slot. */
-  function place(card: Card, foil: boolean): Promise<PlaceOutcome> {
-    const gap = gapFor(card)
-    const position = gap ?? target.value ?? nextFreeSlot(occupied.value)
-    if (position == null) {
+  async function send(
+    pending: PendingPlacement,
+    addToCollection: boolean,
+    alternate?: PendingPlacement,
+  ): Promise<PlaceOutcome> {
+    const current = binder.value
+    if (!current) return 'failed'
+    let outcome = await attempt(current, pending, addToCollection)
+    if (outcome === 'uncovered' && alternate) {
+      outcome = await attempt(current, alternate, false)
+    }
+    if (outcome === 'uncovered') {
+      // Parked exactly as asked (position-less stays position-less); only a yes resends it.
+      confirm.value = pending
+      return 'needs-confirm'
+    }
+    return outcome
+  }
+
+  /** Put `card` (in `foil` or regular) into the target slot — or, unless the user picked the
+   * pocket, wherever the server's own rule puts it (its gap first). */
+  function place(card: Card, foil: boolean, opts: PlaceOptions = {}): Promise<PlaceOutcome> {
+    const lowest = nextFreeSlot(occupied.value)
+    // Not aimed yet, or aimed at the lowest free slot (null = none, a gap may still take it).
+    const auto = !chosen.value && (target.value == null || target.value === lowest)
+    const position = auto ? null : target.value
+    if (!auto && position == null) {
       error.value = 'This binder is full.'
       return Promise.resolve('failed')
     }
     notice.value = ''
-    return send(gap != null ? { card, foil, position, gap: true } : { card, foil, position }, false)
+    const pending: PendingPlacement = { card, foil, position }
+    const alternate = opts.orOtherFinish ? { ...pending, foil: !foil } : undefined
+    return send(pending, false, alternate)
   }
 
   /** The user agreed: place it and add the uncovered copy to the collection. */

@@ -39,8 +39,13 @@ watch(open, (isOpen) => {
 })
 
 const empty = computed(() => props.binder.slots.length === 0 && props.binder.reserved.length === 0)
+// Nothing goes out on a dry run that isn't the live form's yet (mid-debounce or fetching).
 const blocked = computed(
-  () => !engine.spec.value || engine.summary.value?.tone === 'error' || !!engine.previewError.value,
+  () =>
+    !engine.spec.value ||
+    engine.previewPending.value ||
+    engine.summary.value?.tone === 'error' ||
+    !!engine.previewError.value,
 )
 
 function finish(result: ImportBinderResponse | null) {
@@ -81,7 +86,7 @@ async function confirmAdd() {
         <BinderImportConsent
           v-if="engine.confirm.value"
           :count="engine.confirm.value.count"
-          :pending="engine.pending.value"
+          :pending="engine.pending.value || engine.previewPending.value"
           @confirm="confirmAdd"
           @cancel="engine.cancelConfirm()"
         />

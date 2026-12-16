@@ -2278,7 +2278,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the held rows of every entry's grid identity (`lock_collection_rows`, ascending) before
   reading owned/allocated, and covers each entry from the **free** copies (owned − allocated
   across all linked binders; a held ★ covers its base and is the copy placed; each copy used
-  once). **The real import refuses exactly what the plan reports**: nothing placed or reserved,
+  once; every entry's exact printing is matched before any grid-row fallback, so a fallback
+  never takes a later entry's own copy). **The real import refuses exactly what the plan reports**: nothing placed or reserved,
   `fits: false` (never truncated to the slot cap), or `uncovered > 0` without
   `add_to_collection` (`not_in_collection`); the dry run writes nothing and runs the same
   planner (`apply::compute_plan`), unlocked. A **standalone** binder can only `fill: "all"`
@@ -2294,9 +2295,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   A set/product import is the same rule (`composables/useBinderImport.ts`, both the import
   dialog and create-with-import): sent without `add_to_collection`; when the dry run already
   shows `uncovered > 0` (linked, `fill: "all"`) or the server answers `not_in_collection`, it
-  stops on "Add N cards to your collection?" and only `confirmAdd` resends with the flag. A
-  reserved pocket's "Place this card" is the ordinary placement (its consent included); a
-  position-less pick goes to the card's own gap and the next free slot skips gaps.
+  stops on "Add N cards to your collection?" and only `confirmAdd` resends with the flag — the
+  exact request the yes was asked about (a snapshot of spec + target; any change to either drops
+  it), and the dry run feeding that decision is only ever the live form's (`plan` is null and
+  submit/yes blocked while it is mid-debounce or fetching). A reserved pocket's "Place this
+  card" is the ordinary placement (its consent included; in a linked binder an uncovered finish
+  tries the printing's other finish once before asking, the yes for the finish first
+  intended). A pick into a slot the user didn't choose goes out **without a `position`** — the
+  server's own rule places it (its grid identity's gap, else the lowest free slot), never a
+  client copy of that rule — and the slot is read off the answer; a clicked pocket is sent as
+  that position and wins, and the next free slot skips gaps.
   Pages are derived client-side only (`lib/binderPages.ts`, reserved slots counted via
   `usedPositions`, so trailing gap pages are reachable); a placement or removal marks every
   other binder's detail stale (the missing flags span all linked binders) and a placement that

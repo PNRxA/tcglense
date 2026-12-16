@@ -8,9 +8,10 @@
 //!   an artifact creature files under Artifact) in [`TYPE_ORDER`], other types after them
 //!   alphabetically, a line naming no type last; then name.
 //! - **Fill** ([`plan`]): a standalone binder places every entry as stated; a linked binder
-//!   covers an entry from the free copies of its grid identity ([`Inventory::take`]) — the
-//!   exact printing first, then a held foil-★ or base of the same grid row, the entry's stated
-//!   finish before the other — each free copy consumed once; `owned` leaves an uncovered entry
+//!   covers an entry from the free copies of its grid identity ([`Inventory::cover`], two
+//!   passes: every entry's exact printing first, then — for the entries still uncovered — a
+//!   held foil-★ or base of the same grid row; the entry's stated finish before the other) —
+//!   each free copy consumed once, so a fallback never takes a later entry's own copy; `owned` leaves an uncovered entry
 //!   unplaced, `all` places the entry's own printing as stated and counts it `uncovered`.
 //! - **Layout**: [`start_position`] — `0` for an empty binder, else one past the last filled
 //!   or reserved slot (`next_slot`) or the first slot of the following page (`next_page`).
@@ -141,25 +142,55 @@ impl Inventory {
         Self { free, by_grid }
     }
 
-    /// Consume one free copy covering `entry`, if any: the exact printing in the stated
-    /// finish, then in the other, then each other held printing of the same grid row
-    /// (ascending id) the same way.
-    pub(crate) fn take(&mut self, entry: &Entry) -> Option<FinishKey> {
-        let mut printings = vec![entry.card_id];
-        if let Some(ids) = self.by_grid.get(&entry.grid_id) {
-            printings.extend(ids.iter().copied().filter(|id| *id != entry.card_id));
-        }
-        for card_id in printings {
-            for foil in [entry.foil, !entry.foil] {
-                if let Some(count) = self.free.get_mut(&(card_id, foil))
-                    && *count > 0
-                {
-                    *count -= 1;
-                    return Some((card_id, foil));
-                }
+    /// Consume one free copy of `card_id` itself, if any: the stated finish, then the other.
+    fn take_printing(&mut self, card_id: i32, stated_foil: bool) -> Option<FinishKey> {
+        for foil in [stated_foil, !stated_foil] {
+            if let Some(count) = self.free.get_mut(&(card_id, foil))
+                && *count > 0
+            {
+                *count -= 1;
+                return Some((card_id, foil));
             }
         }
         None
+    }
+
+    /// Consume one free copy of `entry`'s **exact** printing, if any (stated finish first).
+    fn take_exact(&mut self, entry: &Entry) -> Option<FinishKey> {
+        self.take_printing(entry.card_id, entry.foil)
+    }
+
+    /// Consume one free copy of **another** held printing of `entry`'s grid row (a held
+    /// foil-★ for its base, or the base for a listed ★), ascending id, each in the stated
+    /// finish first.
+    fn take_fallback(&mut self, entry: &Entry) -> Option<FinishKey> {
+        let others: Vec<i32> = self
+            .by_grid
+            .get(&entry.grid_id)
+            .map(|ids| {
+                ids.iter()
+                    .copied()
+                    .filter(|id| *id != entry.card_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        others
+            .into_iter()
+            .find_map(|card_id| self.take_printing(card_id, entry.foil))
+    }
+
+    /// Cover every entry in two passes, so a fallback never takes a copy a later entry needs
+    /// as its own: pass 1 gives each entry only its exact printing, pass 2 runs the grid-row
+    /// fallback for the entries still uncovered (both in entry order).
+    pub(crate) fn cover(&mut self, entries: &[Entry]) -> Vec<Option<FinishKey>> {
+        let mut covers: Vec<Option<FinishKey>> =
+            entries.iter().map(|e| self.take_exact(e)).collect();
+        for (entry, cover) in entries.iter().zip(covers.iter_mut()) {
+            if cover.is_none() {
+                *cover = self.take_fallback(entry);
+            }
+        }
+        covers
     }
 }
 
@@ -221,7 +252,13 @@ pub(crate) fn plan(
     let mut reservations = Vec::new();
     let mut uncovered = 0i64;
     let mut next = start;
-    for (i, entry) in entries.iter().enumerate() {
+    // The collection's cover for each entry, decided before the layout (which keeps entry
+    // order); a standalone binder reads none.
+    let covers = match fill {
+        Fill::Standalone => vec![None; entries.len()],
+        Fill::LinkedOwned | Fill::LinkedAll => inventory.cover(entries),
+    };
+    for (i, (entry, cover)) in entries.iter().zip(covers).enumerate() {
         let slot = if leave_gaps {
             start + i32::try_from(i).unwrap_or(i32::MAX - start)
         } else {
@@ -229,8 +266,8 @@ pub(crate) fn plan(
         };
         let copy = match fill {
             Fill::Standalone => Some((entry.card_id, entry.foil)),
-            Fill::LinkedOwned => inventory.take(entry),
-            Fill::LinkedAll => Some(inventory.take(entry).unwrap_or_else(|| {
+            Fill::LinkedOwned => cover,
+            Fill::LinkedAll => Some(cover.unwrap_or_else(|| {
                 uncovered += 1;
                 (entry.card_id, entry.foil)
             })),
@@ -385,6 +422,26 @@ mod tests {
             p.placements,
             [(0, (50, true)), (1, (2, false)), (2, (2, true))]
         );
+    }
+
+    #[test]
+    fn an_exact_printing_is_never_handed_to_an_earlier_entrys_fallback() {
+        // A product lists base X (id 1) then its folded ★ S (id 50), one grid row; only S is
+        // held, once. S's entry gets its own copy; X's fallback finds nothing left.
+        let entries = vec![
+            entry(1, "1", "x", ""),
+            Entry {
+                grid_id: 1,
+                ..entry(50, "1★", "x", "")
+            },
+        ];
+        let mut inv = inventory(&[(50, 1)], &[((50, false), 1)]);
+        let p = plan(&entries, Fill::LinkedOwned, &mut inv.clone(), true, 0);
+        assert_eq!(p.placements, [(1, (50, false))]);
+        assert_eq!(p.reservations, [(0, 1)]);
+        let p = plan(&entries, Fill::LinkedAll, &mut inv, true, 0);
+        assert_eq!(p.placements, [(0, (1, false)), (1, (50, false))]);
+        assert_eq!(p.uncovered, 1);
     }
 
     #[test]

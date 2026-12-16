@@ -3008,7 +3008,8 @@ instant, sorcery, artifact, enchantment, land, then other types alphabetically, 
 artifact creature is an artifact — the breakdown's reading; then name); `fill` `owned` (linked
 default: an entry is placed only from a **free** copy — owned minus what all your linked
 binders hold, per printing and finish; a held foil-★ covers its base and is the copy placed;
-each copy used once; regular preferred unless the entry states foil) | `all` (standalone
+each copy used once, every entry's own printing matched before another printing of its grid
+row; regular preferred unless the entry states foil) | `all` (standalone
 default and its only option: every entry; on a linked binder the copies not covered are
 `uncovered` → `not_in_collection` unless `add_to_collection`, which adds exactly them);
 `leave_gaps` (default `false`): entry *i* sits at `start + i` and every unplaced entry gets a

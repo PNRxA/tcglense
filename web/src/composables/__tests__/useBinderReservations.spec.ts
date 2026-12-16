@@ -21,8 +21,12 @@ vi.mock('@/composables/binderQueries', async () => {
 })
 
 const drake = makeCard('drake', { name: 'Blue Drake' })
+const both = makeCard('both', {
+  name: 'Shiny Drake',
+  prices: { usd: '0.25', usd_foil: '1.00', usd_etched: null, eur: null, tix: null },
+})
 
-function detail(): BinderDetail {
+function detail(over: Partial<BinderDetail> = {}): BinderDetail {
   return {
     id: 4,
     game: 'mtg',
@@ -45,11 +49,12 @@ function detail(): BinderDetail {
     reserved: [{ position: 7, card: drake }],
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
+    ...over,
   }
 }
 
-function setup() {
-  const b = ref(detail())
+function setup(over: Partial<BinderDetail> = {}) {
+  const b = ref(detail(over))
   return useBinderReservations(
     computed(() => 'mtg'),
     computed(() => b.value),
@@ -73,6 +78,47 @@ describe('useBinderReservations', () => {
       }),
     )
     expect(gaps.placement.confirm.value).toMatchObject({ card: drake, position: 7 })
+  })
+
+  it('tries the other finish once before asking, and asks for the finish first intended', async () => {
+    const reserved = [{ position: 7, card: both }]
+    // A free foil copy covers it: placed foil, no question.
+    let gaps = setup({ reserved })
+    mocks.place
+      .mockRejectedValueOnce(new ApiError('not covered', 422, 'not_in_collection'))
+      .mockResolvedValueOnce({ positions: [7], added_to_collection: 0, binder: detail() })
+    await gaps.fill(7)
+    expect(mocks.place.mock.calls.map((c) => (c[0] as { items: unknown }).items)).toEqual([
+      [{ card_id: 'both', foil: false, position: 7 }],
+      [{ card_id: 'both', foil: true, position: 7 }],
+    ])
+    expect(gaps.placement.confirm.value).toBeNull()
+    expect(gaps.notice.value).toContain('foil Shiny Drake')
+
+    // Neither finish covered: the yes is for the regular copy, and only it is resent.
+    mocks.place.mockReset()
+    gaps = setup({ reserved })
+    mocks.place.mockRejectedValue(new ApiError('not covered', 422, 'not_in_collection'))
+    await gaps.fill(7)
+    expect(mocks.place).toHaveBeenCalledTimes(2)
+    expect(gaps.placement.confirm.value).toEqual({ card: both, foil: false, position: 7 })
+    mocks.place.mockReset()
+    mocks.place.mockResolvedValueOnce({ positions: [7], added_to_collection: 1, binder: detail() })
+    await gaps.placement.confirmAdd()
+    expect(mocks.place).toHaveBeenCalledTimes(1)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        items: [{ card_id: 'both', foil: false, position: 7 }],
+        addToCollection: true,
+      }),
+    )
+
+    // A standalone binder never retries (nothing to cover).
+    mocks.place.mockReset()
+    gaps = setup({ reserved, linked: false })
+    mocks.place.mockRejectedValueOnce(new ApiError('nope', 409))
+    await gaps.fill(7)
+    expect(mocks.place).toHaveBeenCalledTimes(1)
   })
 
   it('clears one gap or all of them', async () => {

@@ -1,9 +1,10 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import { useBinderImportPreviewQuery } from '@/composables/binderQueries'
 import { useDebounced } from '@/composables/useDebounced'
 import {
   ApiError,
   BINDER_NOT_IN_COLLECTION,
+  type BinderImportSpec,
   type ImportBinderRequest,
   type PreviewBinderImportRequest,
 } from '@/lib/api'
@@ -23,6 +24,13 @@ import {
 // match), the flow parks on `confirm` so the UI can ask "Add N cards to your collection?", and
 // only the explicit yes (`confirmAdd`) resends with the flag. `send` is the caller's write (the
 // import mutation, or the create mutation with `import`), so both flows share every rule here.
+//
+// The yes is bound to exactly the import it was asked about: `confirm` snapshots the request
+// (and the target it was for) when it is parked, `confirmAdd` sends that snapshot — never the
+// form as it stands — and any change to the spec or the target drops it. Likewise `plan` (and
+// so `wouldAdd` and the consent's count) is only ever the dry run of the live form: during the
+// debounce or while the new key fetches it is null and `previewPending` holds, and neither
+// `submit` nor `confirmAdd` sends then.
 
 /** Where the import goes: an existing binder (`binderId`), or a new one with this shape. */
 export interface BinderImportTarget {
@@ -34,9 +42,11 @@ export interface BinderImportTarget {
   empty: boolean
 }
 
-/** The collection yes the flow is waiting on; `count` is null when no dry run said how many. */
+/** The collection yes the flow is waiting on; `count` is null when no dry run said how many.
+ * `request` is the exact import the yes is for (sent as is, with `add_to_collection`). */
 export interface ImportConfirm {
   count: number | null
+  request: BinderImportSpec
 }
 
 export interface UseBinderImportOptions<T> {
@@ -67,10 +77,16 @@ export function useBinderImport<T>(opts: UseBinderImportOptions<T>) {
   const body = useDebounced(() => liveBody.value, PREVIEW_DEBOUNCE_MS)
   const preview = useBinderImportPreviewQuery(opts.game, body)
 
-  /** The dry run for the form as it stands (null while none is chosen or it hasn't answered). */
-  const plan = computed(() => (liveBody.value ? (preview.data.value ?? null) : null))
+  /** The dry run is still catching up with the form: mid-debounce, or the key is fetching. */
   const previewPending = computed(
     () => liveBody.value != null && (preview.isFetching.value || body.value !== liveBody.value),
+  )
+  /** The dry run for the form as it stands — null while none is chosen, while it is pending
+   * (never the previous form's answer) or when it failed. */
+  const plan = computed(() =>
+    liveBody.value && !previewPending.value && !preview.error.value
+      ? (preview.data.value ?? null)
+      : null,
   )
   const previewError = computed(() =>
     liveBody.value && preview.error.value ? preview.error.value.message : '',
@@ -89,14 +105,23 @@ export function useBinderImport<T>(opts: UseBinderImportOptions<T>) {
   const error = ref('')
   const pending = ref(false)
 
+  /** What a yes is bound to: the spec plus the target it goes into. */
+  function keyOf(s: BinderImportSpec | null): string {
+    const t = opts.target.value
+    return JSON.stringify([s, t.binderId ?? null, t.linked, t.rows, t.cols])
+  }
+  const liveKey = computed(() => keyOf(spec.value))
+  // Any change to the import or where it goes drops a parked yes — it was for the old one.
+  watch(liveKey, () => (confirm.value = null), { flush: 'sync' })
+
   /** A linked binder taking the whole list, whose dry run says copies would be added. */
   const wouldAdd = computed(
     () => ctx.value.linked && form.value.fill === 'all' && (plan.value?.uncovered ?? 0) > 0,
   )
 
-  async function send(addToCollection: boolean): Promise<T | null> {
-    const s = spec.value
-    if (!s || pending.value) return null
+  async function send(s: BinderImportSpec, addToCollection: boolean): Promise<T | null> {
+    if (pending.value) return null
+    const key = keyOf(s)
     error.value = ''
     pending.value = true
     try {
@@ -108,9 +133,12 @@ export function useBinderImport<T>(opts: UseBinderImportOptions<T>) {
         e instanceof ApiError &&
         e.code === BINDER_NOT_IN_COLLECTION &&
         ctx.value.linked &&
-        !addToCollection
+        !addToCollection &&
+        // Only park the yes for the import still on show; one changed mid-flight is a plain
+        // refusal (the user submits the new one afresh).
+        liveKey.value === key
       ) {
-        confirm.value = { count: plan.value?.uncovered || null }
+        confirm.value = { count: plan.value?.uncovered || null, request: s }
         return null
       }
       confirm.value = null
@@ -124,18 +152,22 @@ export function useBinderImport<T>(opts: UseBinderImportOptions<T>) {
   /** Run the import — or, when it would add to the collection, stop for the yes first. Resolves
    * with the caller's answer once done, `null` otherwise (see `confirm` / `error`). */
   function submit(): Promise<T | null> {
+    const s = spec.value
+    if (!s || previewPending.value) return Promise.resolve(null)
     if (wouldAdd.value) {
       error.value = ''
-      confirm.value = { count: plan.value?.uncovered ?? null }
+      confirm.value = { count: plan.value?.uncovered ?? null, request: s }
       return Promise.resolve(null)
     }
-    return send(false)
+    return send(s, false)
   }
 
-  /** The user agreed: import and add the copies the collection lacks. */
+  /** The user agreed: import exactly what they said yes to, adding the copies the collection
+   * lacks. */
   function confirmAdd(): Promise<T | null> {
-    if (!confirm.value) return Promise.resolve(null)
-    return send(true)
+    const parked = confirm.value
+    if (!parked || previewPending.value) return Promise.resolve(null)
+    return send(parked.request, true)
   }
 
   function cancelConfirm() {

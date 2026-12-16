@@ -19,14 +19,20 @@ export function useBinderReservations(game: Ref<string>, binder: Ref<BinderDetai
   const clearAllOpen = ref(false)
 
   /** Place the gap's own card into it — in the regular finish unless the printing is foil-only
-   * (an import's rule for its entries). */
+   * (an import's rule for its entries). In a linked binder whose collection can't cover that
+   * finish, the other finish (when the printing has it) is tried once before asking — a free
+   * foil copy fills the gap without touching the collection; the yes, if still needed, is for
+   * the finish first intended. */
   async function fill(position: number) {
-    const gap = binder.value?.reserved.find((r) => r.position === position)
-    if (!gap) return
+    const current = binder.value
+    const gap = current?.reserved.find((r) => r.position === position)
+    if (!current || !gap) return
     clearError.value = ''
     placement.aim(position)
     const finishes = placeableFinishes(gap.card)
-    await placement.place(gap.card, !finishes.regular && finishes.foil)
+    const foil = !finishes.regular && finishes.foil
+    const other = foil ? finishes.regular : finishes.foil
+    await placement.place(gap.card, foil, { orOtherFinish: current.linked && other })
   }
 
   /** Clear one gap, or every gap when `position` is omitted. */
