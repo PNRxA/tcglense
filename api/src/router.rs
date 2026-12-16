@@ -117,8 +117,8 @@ use crate::{
         },
         tools::life::{
             add_player, adjust_life, create_session, deck_records, delete_session, finish_session,
-            get_session, list_sessions, remove_player, reorder_players, undo_life_event,
-            update_player, update_session,
+            get_session, list_sessions, play_stats, remove_player, reorder_players,
+            undo_life_event, update_player, update_session,
         },
         tools::play::{
             create_room, delete_room, get_room, join_room, leave_seat, list_rooms, load_seat_deck,
@@ -697,6 +697,8 @@ pub fn build_router(state: AppState) -> Router {
         // The per-deck win/loss record derived from finished games. A static sibling of
         // `sessions`, not nested under it — it spans every session rather than belonging to one.
         .route("/api/tools/{game}/life/decks", get(deck_records))
+        // Personal play stats over finished games — a whole-history aggregate (Analytics class).
+        .route("/api/tools/{game}/life/stats", get(play_stats))
         .route(
             "/api/tools/{game}/life/sessions/{session_id}",
             get(get_session).put(update_session).delete(delete_session),

@@ -130,6 +130,15 @@ impl UserRoute {
             }
         }
 
+        // The life counter's play stats: every finished game's seats plus a grouped aggregate
+        // over their whole event history — a whole-history scan, so the analytics bucket. The
+        // per-deck record beside it (`life/decks`) predates the class and stays General.
+        if let Some(rest) = path.strip_prefix("/api/tools/")
+            && let Some((_game, "life/stats")) = rest.split_once('/')
+        {
+            return Self::Analytics;
+        }
+
         if let Some(rest) = path.strip_prefix("/api/decks/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
@@ -673,6 +682,8 @@ mod tests {
             "/api/decks/mtg/7/pricing",
             "/api/decks/mtg/7/combos",
             "/api/decks/mtg/7/suggestions",
+            // Personal play stats over every finished life-counter game.
+            "/api/tools/mtg/life/stats",
         ] {
             assert_eq!(
                 UserRoute::from_path(analytics),
@@ -696,6 +707,8 @@ mod tests {
             "/api/wishlist/mtg",
             "/api/wishlist/mtg/counts",
             "/api/wishlist/mtg/cards/some-external-id",
+            "/api/tools/mtg/life/decks",
+            "/api/tools/mtg/life/sessions",
             "/api/auth/me",
         ] {
             assert_eq!(

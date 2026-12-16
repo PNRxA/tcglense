@@ -2,6 +2,7 @@ import { request } from './client'
 import type {
   LifeChange,
   LifeDeckRecord,
+  LifePlayStats,
   LifeSeat,
   LifeSession,
   LifeSessionDetail,
@@ -25,9 +26,23 @@ export type {
   LifeChange,
   LifeCounter,
   LifeDeckRecord,
+  LifeCombatStats,
+  LifeCommanderRecord,
+  LifeDeckSeatStats,
   LifeEvent,
+  LifeFormatCount,
+  LifeFormatRecord,
+  LifeLethalSource,
+  LifeLossCauses,
+  LifeMonthCount,
+  LifePlayStats,
+  LifePodSizeCount,
+  LifePodSizeRecord,
   LifeSeat,
   LifeSeatInput,
+  LifeSeatPositionRecord,
+  LifeTrackedGames,
+  LifeWinRecord,
   LifeSession,
   LifeSessionDetail,
   ReorderLifeSeatsRequest,
@@ -290,4 +305,14 @@ export function getLifeDeckRecords(
 ): Promise<{ data: LifeDeckRecord[] }> {
   const suffix = deckId === undefined ? '' : `?deck_id=${deckId}`
   return request<{ data: LifeDeckRecord[] }>(`${base(game)}/decks${suffix}`, { token })
+}
+
+// ----- Play stats -----
+
+/**
+ * The caller's play stats over their finished games: every game they tracked, the seats that
+ * played their decks (the deck records' seats), and commander damage / knockouts.
+ */
+export function getLifePlayStats(token: string, game: string): Promise<LifePlayStats> {
+  return request<LifePlayStats>(`${base(game)}/stats`, { token })
 }
