@@ -15,11 +15,13 @@ use crate::entities::{collection_visibility as vis, user};
 use crate::error::AppError;
 use crate::state::AppState;
 
+pub mod binders;
 pub mod decks;
 pub mod public;
 pub mod visibility;
 pub mod wishlist_visibility;
 
+pub use binders::{public_binder, public_binders};
 pub use decks::{
     public_deck, public_deck_bracket, public_deck_combos, public_deck_goldfish,
     public_deck_legality, public_deck_mana, public_deck_odds, public_deck_pricing,
@@ -37,6 +39,7 @@ pub use wishlist_visibility::{get_wishlist_visibility, set_wishlist_visibility};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::sharing::__path_<fn>`.
+pub use binders::{__path_public_binder, __path_public_binders};
 pub use decks::{
     __path_public_deck, __path_public_deck_bracket, __path_public_deck_combos,
     __path_public_deck_goldfish, __path_public_deck_legality, __path_public_deck_mana,

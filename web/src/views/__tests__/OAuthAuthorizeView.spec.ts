@@ -185,7 +185,7 @@ describe('OAuthAuthorizeView', () => {
     expect(write.text()).toContain('Import into your collection, or replace it entirely')
     expect(write.text()).toContain('Create, edit, copy and delete decks and deck folders')
     expect(write.text()).toContain('Change your username and display settings')
-    expect(write.text()).toContain('Make your collection, wish list or decks public')
+    expect(write.text()).toContain('Make your collection, wish list, decks or binders public')
     expect(write.text()).toContain('It can view, but not change anything.')
     expect(mocks.decide).not.toHaveBeenCalled()
   })

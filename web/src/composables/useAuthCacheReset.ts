@@ -5,8 +5,8 @@ import { useAuthStore } from '@/stores/auth'
 
 /**
  * Whether a query key addresses per-user data. Every per-user family is namespaced under
- * a `collection*` / `wishlist*` / `life*` / `league*` / `play*` prefix (or the `import-job` poll); no
- * public catalog key uses those, so this never matches shared data.
+ * a `collection*` / `wishlist*` / `life*` / `league*` / `binder*` / `play*` prefix (or the
+ * `import-job` poll); no public catalog key uses those, so this never matches shared data.
  *
  * This is a belt to the `meta.authed` tag's braces: `useAuthedQuery` tags every per-user
  * *read*, but the per-card entry mutations write their result straight into the cache with
@@ -24,6 +24,9 @@ function isPerUserQueryKey(key: readonly unknown[]): boolean {
       head.startsWith('life') ||
       // Leagues are wholly per-user; their detail is seeded by `setQueryData` (no meta).
       head.startsWith('league') ||
+      // Binders: the detail is seeded by every slot write's `setQueryData` (no meta). The
+      // public mirrors live under `public-binder*`, so they never match.
+      head.startsWith('binder') ||
       // The play table's room list is per-user (rooms you host or hold a seat in); the
       // single-room read is public, but it shares the family head, and dropping a public
       // room summary on an identity change costs one refetch and keeps the rule one line.

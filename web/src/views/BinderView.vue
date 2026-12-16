@@ -1,0 +1,149 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import { ArrowLeft, Pencil, Plus, Trash2, X } from '@lucide/vue'
+import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import BinderCardPicker from '@/components/binders/BinderCardPicker.vue'
+import BinderFormDialog from '@/components/binders/BinderFormDialog.vue'
+import BinderShareButton from '@/components/binders/BinderShareButton.vue'
+import BinderSpread from '@/components/binders/BinderSpread.vue'
+import BinderSummaryLine from '@/components/binders/BinderSummaryLine.vue'
+import LoadingRow from '@/components/cards/LoadingRow.vue'
+import { useBinderQuery } from '@/composables/binderQueries'
+import { useBinderEditor } from '@/composables/useBinderEditor'
+import { usePageMeta } from '@/lib/seo'
+
+// The owner's binder: header (facts, share, edit, delete) over the open binder. Adding goes
+// through the picker (an empty pocket aims it at that slot, "Add cards" at the first free one);
+// moving, removing, editing and deleting are `useBinderEditor`'s.
+const props = defineProps<{ game: string; id: string }>()
+const game = computed(() => props.game)
+const binderId = computed(() => Number(props.id))
+
+const query = useBinderQuery(game, binderId)
+const binder = computed(() => query.data.value)
+usePageMeta({ title: computed(() => binder.value?.name ?? 'Binder'), noindex: true })
+
+const editor = useBinderEditor(game, binder)
+const picker = ref<InstanceType<typeof BinderCardPicker> | null>(null)
+const pickerOpen = ref(false)
+function openPicker(position?: number) {
+  editor.cancelMove()
+  picker.value?.openAt(position ?? null)
+}
+</script>
+
+<template>
+  <div class="mx-auto max-w-7xl px-4 py-8">
+    <RouterLink
+      :to="`/binders/${game}`"
+      class="text-muted-foreground hover:text-foreground mb-4 inline-flex items-center gap-1.5 text-sm"
+    >
+      <ArrowLeft class="size-4" /> All binders
+    </RouterLink>
+
+    <LoadingRow v-if="query.isPending.value" label="Loading binder…" />
+    <div v-else-if="query.isError.value" class="py-16 text-center">
+      <h1 class="text-xl font-semibold">Binder not found</h1>
+      <p class="text-muted-foreground mt-2">It may have been deleted.</p>
+    </div>
+
+    <template v-else-if="binder">
+      <header class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div class="min-w-0 space-y-2">
+          <h1 class="text-2xl font-semibold tracking-tight break-words">{{ binder.name }}</h1>
+          <p
+            v-if="binder.description"
+            class="text-muted-foreground max-w-prose text-sm whitespace-pre-line"
+          >
+            {{ binder.description }}
+          </p>
+          <BinderSummaryLine :binder="binder" />
+        </div>
+        <div class="flex shrink-0 flex-wrap gap-2">
+          <Button size="sm" @click="openPicker()"><Plus class="size-4" /> Add cards</Button>
+          <BinderShareButton :game="game" :binder="binder" />
+          <Button variant="outline" size="sm" @click="editor.openEdit">
+            <Pencil class="size-4" /> Edit
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="Delete binder"
+            @click="editor.deleteOpen.value = true"
+          >
+            <Trash2 class="size-4" />
+          </Button>
+        </div>
+      </header>
+
+      <div
+        v-if="editor.moving.value != null"
+        class="bg-primary/10 mb-3 flex items-center justify-between gap-2 rounded-md px-3 py-2 text-sm"
+        role="status"
+      >
+        <span
+          >Pick a pocket to move the card to — a filled one swaps. Turn pages with the arrows.</span
+        >
+        <Button variant="ghost" size="sm" @click="editor.cancelMove"
+          ><X class="size-4" /> Cancel</Button
+        >
+      </div>
+      <p v-if="editor.slotError.value" class="text-destructive mb-3 text-sm" aria-live="polite">
+        {{ editor.slotError.value }}
+      </p>
+
+      <BinderSpread
+        :game="game"
+        :binder="binder"
+        :moving="editor.moving.value"
+        :busy="editor.slotBusy.value"
+        @add="openPicker"
+        @remove="editor.removeAt"
+        @pick-up="editor.pickUp"
+        @drag-start="editor.startDrag"
+        @drag-end="editor.endDrag"
+        @drop="editor.drop"
+      />
+
+      <BinderCardPicker ref="picker" v-model:open="pickerOpen" :game="game" :binder="binder" />
+      <BinderFormDialog
+        v-model:open="editor.editOpen.value"
+        mode="edit"
+        :initial="binder"
+        :pending="editor.editPending.value"
+        :error="editor.editError.value"
+        @submit="editor.submitEdit"
+      />
+      <Dialog v-model:open="editor.deleteOpen.value">
+        <DialogContent class="bg-background w-[min(92vw,24rem)] rounded-xl border p-6 shadow-xl">
+          <DialogTitle>Delete {{ binder.name }}?</DialogTitle>
+          <DialogDescription class="text-muted-foreground mt-1 text-sm">
+            This removes the binder and empties its pages.
+            {{ binder.linked ? 'Your collection keeps every card.' : '' }} This can't be undone.
+          </DialogDescription>
+          <p v-if="editor.deleteError.value" class="text-destructive mt-3 text-sm">
+            {{ editor.deleteError.value }}
+          </p>
+          <div class="mt-5 flex justify-end gap-2">
+            <DialogClose :class="buttonVariants({ variant: 'ghost' })">Cancel</DialogClose>
+            <Button
+              variant="destructive"
+              :disabled="editor.deletePending.value"
+              @click="editor.confirmDelete"
+            >
+              Delete binder
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </template>
+  </div>
+</template>

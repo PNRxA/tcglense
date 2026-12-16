@@ -191,6 +191,7 @@ describe('the menu roots', () => {
     expect(library.groups[0]?.items.map((item) => item.id)).toEqual([
       'collection',
       'decks',
+      'binders',
       'wishlist',
       'scan',
     ])
@@ -209,6 +210,7 @@ describe('the menu roots', () => {
       'rules',
       'collection',
       'decks',
+      'binders',
       'wishlist',
       'tools',
     ])

@@ -2079,6 +2079,38 @@ page of its own). Two choices to keep:
     edit would be gone the one time it mattered. A preview takes none — nothing changes, and a
     preview would otherwise spend the window.
 
+## Binders
+
+- **One row per copy per slot**, not a `(card, quantity)` row like a deck or holding: a binder
+  *is* a physical arrangement, so the slot is the unit — placing, moving and swapping are row
+  updates, "which page is my Sol Ring on" is a position, and a page is derived
+  (`position / (rows * cols)`) so changing the page shape rewrites nothing. The cost is more rows
+  (bounded: 1,080 slots × 100 binders per game, which is why the binder cap is a tenth of the
+  deck cap).
+- **Over-allocation is tolerated, not repaired.** When the collection shrinks below what linked
+  binders hold we flag the excess (`missing_from_collection`) rather than delete slots or block
+  the collection write: the collection and the binder are edited from different pages (and by
+  imports), and silently emptying a slot someone arranged is worse than a visible badge. The
+  answer is stable and per slot: the most recently placed copies are the covered ones and the
+  oldest are flagged. Flagging the latest instead reads naturally for a shrink ("the last one
+  in is the excess") but contradicts the charging rule: placing into an already
+  over-allocated card with `add_to_collection` adds exactly the new copy (the user consented
+  to that number, so the older shortfall is never charged), and oldest-covered would hand that
+  copy to an older slot — reporting "added to your collection" beside a freshly placed slot
+  still flagged. Newest-covered keeps every placement's own slots covered and moves no other
+  slot's flag; which older slot wears a flag after a shrink is arbitrary either way, and the
+  missing count is the same under both.
+- **`linked` is immutable.** Flipping a standalone buy list to linked would need every slot
+  re-judged against the collection (refuse? add?), and flipping linked → standalone would
+  silently free allocation; both are cleaner as "make a new binder".
+- **Placing with `add_to_collection` writes the collection through the adjust engine on the
+  binder's transaction** — the same statements and side effects as `…/cards/{id}/adjust`, so a
+  binder can never leave a slot without its copy (or a copy without its slot) and no second
+  collection write path exists. It rides the General rate class: each copy is one adjust's work
+  and the batch is capped at 100.
+- **No MCP tools yet.** The tool list has pinned counts, a byte budget and a confirmation rule per
+  write; binder tools belong in their own change once the REST shapes settle.
+
 ## Preconstructed decks (issue #363's catalog sibling)
 
 - **The grouped listings ship every deck in a group, uncapped — deliberately.** A review

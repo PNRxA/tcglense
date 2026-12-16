@@ -1,0 +1,201 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { ArrowRightLeft, ExternalLink, ImageOff, Plus, Trash2 } from '@lucide/vue'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import CardImage from '@/components/cards/CardImage.vue'
+import { useCurrency } from '@/composables/useCurrency'
+import type { BinderSlot } from '@/lib/api'
+
+// One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
+// dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil sheen, its price, and for the owner a menu — view,
+// move (pick it up, then click where it goes; or drag it there), remove. While a card is
+// picked up, every other pocket is a drop target and a click lands it there (swapping with a
+// card already in it). `missing_from_collection` (owner's linked binder only) gets the warning
+// badge. Public binders pass `readonly`: a filled pocket is just a link to the card.
+const props = defineProps<{
+  game: string
+  position: number
+  pocket?: BinderSlot
+  readonly?: boolean
+  /** The position of the card currently picked up to move, if any. */
+  moving?: number | null
+  busy?: boolean
+}>()
+const emit = defineEmits<{
+  add: [position: number]
+  remove: [position: number]
+  pickUp: [position: number]
+  /** A drag picks the card up without toggling (the menu's "Move…" toggles). */
+  dragStart: [position: number]
+  /** The drag is over — dropped (the drop has already landed it) or cancelled. */
+  dragEnd: []
+  drop: [position: number]
+}>()
+
+const router = useRouter()
+const money = useCurrency()
+const price = computed(() => money.formatUsd(props.pocket?.price_usd ?? null))
+const card = computed(() => props.pocket?.card ?? null)
+const isSource = computed(() => props.moving != null && props.moving === props.position)
+const isTarget = computed(() => props.moving != null && props.moving !== props.position)
+const cardPath = computed(() => (card.value ? `/cards/${props.game}/cards/${card.value.id}` : ''))
+const label = computed(() => `Slot ${props.position + 1}`)
+
+function onDragStart(event: DragEvent) {
+  if (props.readonly || !props.pocket) return
+  event.dataTransfer?.setData('text/plain', String(props.position))
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  emit('dragStart', props.position)
+}
+function onDragEnd() {
+  if (props.readonly || !props.pocket) return
+  emit('dragEnd')
+}
+function onDragOver(event: DragEvent) {
+  if (!props.readonly && props.moving != null) event.preventDefault()
+}
+function onDrop(event: DragEvent) {
+  if (props.readonly || props.moving == null) return
+  event.preventDefault()
+  if (props.moving !== props.position) emit('drop', props.position)
+}
+</script>
+
+<template>
+  <div class="relative" :data-slot-position="position" @dragover="onDragOver" @drop="onDrop">
+    <!-- A card is picked up: every other pocket is a landing spot. -->
+    <button
+      v-if="isTarget"
+      type="button"
+      class="border-primary/60 bg-primary/5 hover:bg-primary/15 absolute inset-0 z-20 flex aspect-[61/85] items-center justify-center rounded-[4.76%_/_3.42%] border-2 border-dashed text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      :disabled="busy"
+      :aria-label="`Move here — ${label}${pocket ? ' (swap)' : ''}`"
+      @click="emit('drop', position)"
+    >
+      <span class="bg-background/90 text-foreground rounded px-1.5 py-0.5 shadow-sm">
+        {{ pocket ? 'Swap' : 'Move here' }}
+      </span>
+    </button>
+
+    <!-- Empty pocket. -->
+    <template v-if="!pocket">
+      <button
+        v-if="!readonly"
+        type="button"
+        class="text-muted-foreground hover:border-primary/60 hover:text-foreground flex aspect-[61/85] w-full items-center justify-center rounded-[4.76%_/_3.42%] border border-dashed outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        :aria-label="`Add a card to ${label}`"
+        @click="emit('add', position)"
+      >
+        <Plus class="size-5" aria-hidden="true" />
+      </button>
+      <div
+        v-else
+        class="aspect-[61/85] rounded-[4.76%_/_3.42%] border border-dashed opacity-60"
+        aria-hidden="true"
+      />
+    </template>
+
+    <template v-else>
+      <div
+        class="relative"
+        :class="
+          isSource ? 'ring-primary rounded-[4.76%_/_3.42%] opacity-50 ring-2 ring-offset-2' : ''
+        "
+        :draggable="!readonly"
+        @dragstart="onDragStart"
+        @dragend="onDragEnd"
+      >
+        <RouterLink
+          v-if="readonly && card"
+          :to="cardPath"
+          class="block rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <CardImage :game="game" :id="card.id" :name="card.name" :has-image="card.has_image" />
+        </RouterLink>
+        <DropdownMenu v-else-if="!readonly">
+          <DropdownMenuTrigger
+            class="block w-full rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :aria-label="`${card?.name ?? 'Missing card'} — ${label}, actions`"
+          >
+            <CardImage
+              v-if="card"
+              :game="game"
+              :id="card.id"
+              :name="card.name"
+              :has-image="card.has_image"
+            />
+            <div
+              v-else
+              class="bg-muted text-muted-foreground flex aspect-[61/85] flex-col items-center justify-center gap-1 rounded-[4.76%_/_3.42%] p-2 text-center text-[0.7rem]"
+            >
+              <ImageOff class="size-5" aria-hidden="true" />
+              No longer in the catalog
+            </div>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="center" class="w-48">
+            <DropdownMenuLabel class="truncate">{{
+              card?.name ?? 'Missing card'
+            }}</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem v-if="card" @click="router.push(cardPath)">
+              <ExternalLink class="size-4" /> View card
+            </DropdownMenuItem>
+            <DropdownMenuItem @click="emit('pickUp', position)">
+              <ArrowRightLeft class="size-4" /> Move…
+            </DropdownMenuItem>
+            <DropdownMenuItem variant="destructive" @click="emit('remove', position)">
+              <Trash2 class="size-4" /> Remove from binder
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <div
+          v-else
+          class="bg-muted text-muted-foreground flex aspect-[61/85] items-center justify-center rounded-[4.76%_/_3.42%] p-2 text-center text-[0.7rem]"
+        >
+          No longer in the catalog
+        </div>
+
+        <!-- Foil sheen over the art, in the foil token. -->
+        <div
+          v-if="pocket.foil"
+          class="from-foil/35 to-foil/25 pointer-events-none absolute inset-0 rounded-[4.76%_/_3.42%] bg-gradient-to-br via-transparent mix-blend-overlay"
+          aria-hidden="true"
+        />
+        <div class="pointer-events-none absolute inset-x-1 top-1 flex flex-wrap gap-1">
+          <span
+            v-if="pocket.foil"
+            class="bg-background/90 text-foil rounded px-1 text-[0.6rem] font-semibold uppercase shadow-sm"
+            >Foil</span
+          >
+          <span
+            v-if="pocket.missing_from_collection"
+            class="bg-warning text-warning-foreground rounded px-1 text-[0.6rem] font-semibold shadow-sm"
+            title="Your collection doesn't hold this copy — your linked binders have more copies than you own."
+            >Not in collection</span
+          >
+        </div>
+      </div>
+    </template>
+
+    <!-- The caption row — on an empty pocket too (blank), so every pocket is one height and
+         the two pages of a spread line up whatever they hold. -->
+    <p
+      class="text-muted-foreground mt-1 flex items-center justify-between gap-1 px-0.5 text-[0.7rem]"
+      :aria-hidden="pocket ? undefined : 'true'"
+    >
+      <template v-if="pocket">
+        <span class="truncate" :title="card?.name">{{ card?.name ?? '—' }}</span>
+        <span v-if="price" class="shrink-0 tabular-nums">{{ price }}</span>
+      </template>
+      <span v-else>&nbsp;</span>
+    </p>
+  </div>
+</template>

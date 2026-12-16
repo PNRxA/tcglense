@@ -129,10 +129,11 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   seats to the roster) and starting a table's life-counter game — **taking an assistant seat of its own at the user's online play
   tables and playing it against them**, and creating, changing and deleting price alerts); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
-  products, decks, the life counter, catalog search) and **every `WritableUser` route**
+  products, decks, binders, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
-  decks, restoring and deleting deck snapshots, changing the username and display settings, and making the collection, wish list
-  or decks public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
+  decks, restoring and deleting deck snapshots, creating, editing and deleting binders —
+  placing a card in a linked binder can add it to the collection — changing the username and
+  display settings, and making the collection, wish list, decks or binders public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
   revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
   the grant can **never** do (`notGranted`: the email address, changing account settings
@@ -1609,6 +1610,15 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`bump_surface_holdings` for the surface — the wish list's too). `apply_delta` is now the
   thin begin/commit wrapper over `apply_delta_in`; a new composed holdings write reuses
   `apply_delta_in` inside its own transaction rather than opening one per delta.
+- **Every multi-row `collection_items` writer locks in ascending card id.** A transaction that
+  writes more than one holding row takes its row locks lowest `card_id` first, so any two of
+  them queue instead of deadlocking on Postgres (40P01; SQLite's single writer serialises them
+  anyway): the printing move (lower id first, above), the binder placement
+  (`binders::allocation::lock_collection_rows`, then its `apply_delta_in` adds sorted the
+  same way) and the import's `collection_import::reconcile::apply_plan` (its plan is built
+  from `HashMap`s, so it sorts — upserts and Replace-mode deletes interleaved in one ascending
+  pass, one statement per row, never a multi-row `IN (…)` delete whose lock order the planner
+  picks). A new multi-row holdings writer sorts the same way.
 - **The sealed-product `adjust` is the product twin of the card one, on the same engine.**
   `handlers::shared::adjust_product_holding` (`shared/product_holdings_adjust.rs`) moves one
   product's counts by a signed delta on either surface — one core dispatched by
@@ -2184,6 +2194,72 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   read through it); `import_deck_for` is the two in a row. The MCP `import_deck` / `export_deck`
   call the same bodies (the two halves — a preview runs `finish_deck_import` in a transaction it
   rolls back; `deck_export_rows` + `render_deck_export`), the export paged by card rows.
+
+## Binders
+
+- **A binder is a container surface, like a deck — not a holdings twin** (`/api/binders/{game}`,
+  `api/src/handlers/binders/`; tables `binders` / `binder_cards`). A slot has **no `user_id`**,
+  so every route proves the binder is the caller's first — reads `load_binder`, slot writes
+  `begin_binder_write` — and a foreign/unknown/other-game binder is a **404, never 403**, on
+  every route. Reads take `AuthUser`, writes `WritableUser` (a read-only key is 403
+  `read_only_credential`), all in the router's `private` group (no-store, General class).
+- **One row is one physical copy in one slot.** `binder_cards.position` is the 0-based linear
+  slot (`< MAX_BINDER_SLOTS`, 1,080), unique per binder; a page is `position / (rows * cols)`
+  and is **derived client-side** — re-shaping (`rows`/`cols`, each 1–6) never rewrites a slot.
+  `card_id` is the internal `cards.id`, **FK-less and orphan-tolerant** (a slot whose card is
+  gone reads `card: null`, counts as a copy, values nothing and stays removable).
+- **Every slot write is one transaction that locks the binder row by a write first**
+  (`begin_binder_write`: `UPDATE binders SET updated_at` filtered on owner + game, then the
+  load through that transaction — `begin_league_write`'s shape), so the occupancy read, "lowest
+  free slot" assignment and the insert can't interleave with another writer on either backend.
+  A placement is all or nothing (≤ 100 items; a filled slot 409, a repeated/out-of-range slot
+  422, a full binder 422). A swap parks the source at `-1` so the unique `(binder_id, position)`
+  index never sees two rows on one slot.
+- **`linked` is fixed at creation** (the PATCH body is `deny_unknown_fields`, so sending it is a
+  422). A **linked** binder's copies are the collection's, decided once in
+  `binders/allocation.rs`: per `(card, finish)` *allocated* = slots across **all** the owner's
+  linked binders of the game, *owned* = the collection's count for that finish (etched is held
+  as foil). A placement whose new copies aren't covered is a **422 with `code:
+  "not_in_collection"`** (`AppError::CodedValidation` — a wire contract) unless
+  `add_to_collection`, which adds **exactly the uncovered new copies** (`uncovered_new_copies` —
+  a slot already uncovered is never charged again) through the collection's own additive engine
+  (`holdings_adjust::apply_delta_in`) **on the placement's transaction**, then pays the adjust's
+  side effect (`bump_surface_holdings(Collection, …)`) after commit — never a hand-rolled
+  collection write. Before reading owned/allocated, a linked placement write-locks the caller's
+  collection rows for the placed cards (`lock_collection_rows`, a no-op `UPDATE`, ascending
+  card id — the order every multi-row `collection_items` writer locks in) so two placements of one card into different linked binders queue. A **standalone**
+  binder takes any card of the game and never reads or writes the collection
+  (`add_to_collection` there is a 422); its copies never count toward the allocation.
+- **Over-allocation is tolerated, never repaired.** Removing a slot or deleting a binder never
+  touches the collection, and a collection that later shrinks deletes and refuses nothing: the
+  owner's detail flags the excess per slot (`missing_from_collection`, `missing_slot_ids` — per
+  `(card, finish)` the `owned` **most recently** placed copies by `binder_cards.id` (kept
+  across moves and swaps) are covered, the older ones missing) and counts it
+  (`summary.missing_count`). Newest-first is what makes the two rules agree: with the
+  charging rule (an `add_to_collection` placement adds only its own uncovered new copies) a
+  placement's own slots always read covered and **no other slot's flag moves** — so "added to
+  your collection" is never answered with the new slot flagged (pinned exhaustively in
+  `allocation.rs`'s tests and by `security_tests::binders::adding_a_copy_to_an_over_allocated_card_covers_exactly_the_new_slot`).
+  The missing count is what matters; which older slot carries a flag is deterministic but
+  arbitrary. Standalone: always `false` / `0`.
+- **Public sharing is the deck model** (`handlers/sharing/binders.rs`): an `is_public` column
+  (username-first `409`, on create and PATCH), `/api/u/{handle}/binders{,/{id}}` in the
+  `public_holdings` group, every miss one `"binder not found"` 404. The public read shapes
+  through the owner's `binder_detail` with `BinderViewer::Public`, which **reads no collection
+  data** — `missing_from_collection` and `missing_count` are `null` — and a public binder lets
+  the profile resolve (`user_has_public_binder`), shape unchanged.
+- **The containing lookup** (`…/containing/{id}`) matches the **exact printing** (a slot is a
+  physical copy), not gameplay identity as the deck lookup does.
+- **The SPA never adds to the collection on its own** (`web/src/composables/useBinderPlacement.ts`):
+  a linked placement is sent without `add_to_collection`; a `not_in_collection` refusal (read
+  off `ApiError.code`, never the message) parks the request and the picker asks "add it to
+  this binder **and** to your collection?" — only that explicit yes resends it with the flag.
+  Pages are derived client-side only (`lib/binderPages.ts`); a placement or removal marks every
+  other binder's detail stale (the missing flags span all linked binders) and a placement that
+  added copies runs the collection's own invalidation (`composables/binderQueries.ts`). The
+  cover colour is the one inline-style colour (`docs/design-system.md`).
+- **No MCP tool reads or writes binders yet** — adding one means the MCP rules (§ MCP server:
+  counts, budgets, consent wording) and the allocation seam, never a second write path.
 
 ## Preconstructed decks
 

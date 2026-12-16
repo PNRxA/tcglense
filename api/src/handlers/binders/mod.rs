@@ -1,0 +1,205 @@
+//! Authenticated, per-user **binders** (`/api/binders/{game}/...`).
+//!
+//! A binder is a named, coloured grid of card slots — `rows` × `cols` slots per page — that a
+//! user fills one copy at a time. It is a **container surface** like decks, not a holdings
+//! twin: a user has many binders per game, a slot (`binder_cards`) has no `user_id`, and so
+//! every binder-scoped route first proves the binder is the caller's ([`load_binder`] /
+//! [`begin_binder_write`]) — a binder that isn't theirs is a `404` (never `403`).
+//!
+//! **One row per copy per slot.** `position` is a linear 0-based slot index; a page is
+//! `position / (rows * cols)`, derived client-side, so re-shaping a binder never rewrites a
+//! slot. Two kinds, fixed at creation (`linked` is immutable):
+//!
+//! - a **linked** binder holds copies of the owner's collection. Placing a copy the
+//!   collection can't cover is refused (`422`, code `not_in_collection`) unless the caller
+//!   opts in with `add_to_collection`, which adds exactly the uncovered copies through the
+//!   collection's own additive engine in the same transaction (see [`allocation`]). Reads are
+//!   tolerant: a collection that later shrinks deletes and refuses nothing — the detail flags
+//!   the uncovered slots (`missing_from_collection`);
+//! - a **standalone** binder (a buy list to share) is any card of the game and never touches
+//!   the collection (`add_to_collection` there is a `422`).
+//!
+//! Every slot write runs in one transaction that **locks the binder row by a write first**
+//! ([`begin_binder_write`], the leagues' `begin_league_write` shape), so concurrent placements
+//! into one binder serialise on both backends (the "first free slot" can't be handed out
+//! twice); a linked placement additionally write-locks the caller's collection rows for the
+//! cards it places before reading the allocation (see [`allocation`]).
+//!
+//! Per-binder public sharing (`is_public`, like a deck's) is the read-only mirror in
+//! `handlers::sharing::binders`. Every route here is in the router's `private` group
+//! (`AuthUser` reads / `WritableUser` writes, `no-store`, the per-user General class). No MCP
+//! tool reads or writes binders yet.
+
+use chrono::Utc;
+use sea_orm::prelude::DateTimeUtc;
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    QueryFilter, TransactionTrait,
+};
+
+use crate::entities::binder;
+use crate::entities::prelude::Binder;
+use crate::error::AppError;
+
+pub(crate) mod allocation;
+mod cards;
+mod containing;
+mod dto;
+mod read;
+mod write;
+
+pub use cards::{move_binder_card, place_binder_cards, remove_binder_card};
+pub use containing::binders_containing_card;
+pub use dto::{
+    BinderDetail, BinderPreviewCard, BinderResponse, BinderSlot, BinderSummary, CardBinderRef,
+    CreateBinderRequest, MoveBinderCardRequest, PlaceBinderCardsRequest, PlaceBinderCardsResponse,
+    UpdateBinderRequest,
+};
+pub use read::{get_binder, list_binders};
+pub use write::{create_binder, delete_binder, update_binder};
+
+// The `#[utoipa::path]`-generated route metadata structs, re-exported so
+// `crate::openapi::ApiDoc` can name them at `crate::handlers::binders::__path_<fn>`.
+pub use cards::{__path_move_binder_card, __path_place_binder_cards, __path_remove_binder_card};
+pub use containing::__path_binders_containing_card;
+pub use read::{__path_get_binder, __path_list_binders};
+pub use write::{__path_create_binder, __path_delete_binder, __path_update_binder};
+
+// The shaping cores the public mirror (`handlers::sharing::binders`) reads through, so a
+// shared binder is the identical query and shape its owner sees — minus the collection.
+pub(crate) use read::{BinderViewer, binder_detail, binder_headers};
+
+// ---------- Limits + defaults ----------
+
+/// Binders per `(user, game)`. Lower than the deck cap (1,000) because each binder can hold
+/// [`MAX_BINDER_SLOTS`] rows — this bounds one account at ~108k slot rows per game.
+pub(crate) const MAX_BINDERS_PER_GAME: u64 = 100;
+/// Slots per binder: `position` is `0..MAX_BINDER_SLOTS`. 30 pages of the largest (6 × 6)
+/// page, 120 pages of the default 3 × 3.
+pub(crate) const MAX_BINDER_SLOTS: i32 = 1_080;
+/// Copies one placement request may carry.
+pub(crate) const MAX_PLACE_ITEMS: usize = 100;
+/// The page-shape bounds, both dimensions.
+pub(crate) const MIN_BINDER_DIM: i32 = 1;
+pub(crate) const MAX_BINDER_DIM: i32 = 6;
+/// The default page shape.
+pub(crate) const DEFAULT_BINDER_DIM: i32 = 3;
+/// The default cover colour (a neutral slate grey).
+pub(crate) const DEFAULT_BINDER_COLOR: &str = "#64748b";
+pub(crate) const MAX_BINDER_NAME: usize = 200;
+pub(crate) const MAX_BINDER_DESCRIPTION: usize = 2_000;
+/// Slots a list tile previews.
+pub(crate) const BINDER_PREVIEW_CARDS: usize = 4;
+
+// ---------- Shared helpers ----------
+
+/// Load a binder by id, proving it belongs to `user_id` for `game`. A binder that doesn't
+/// exist, belongs to another user, or is for another game is a **404** (never 403).
+pub(crate) async fn load_binder<C: ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    binder_id: i32,
+) -> Result<binder::Model, AppError> {
+    Binder::find_by_id(binder_id)
+        .filter(binder::Column::UserId.eq(user_id))
+        .filter(binder::Column::Game.eq(game))
+        .one(db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("binder not found".to_string()))
+}
+
+/// Open a binder-slot write: begin a transaction whose **first statement** bumps the binder's
+/// `updated_at` (filtered on the owner and game), so the binder row is write-locked — a
+/// Postgres row lock / SQLite's writer lock — before anything is read, then load it through
+/// that transaction. Concurrent writers to one binder queue here, so the slot reads that
+/// follow (free slots, occupancy) are their own. A foreign/unknown binder is the 404, nothing
+/// written.
+pub(crate) async fn begin_binder_write(
+    db: &DatabaseConnection,
+    user_id: i32,
+    game: &str,
+    binder_id: i32,
+    now: DateTimeUtc,
+) -> Result<(DatabaseTransaction, binder::Model), AppError> {
+    let txn = db.begin().await?;
+    let locked = Binder::update_many()
+        .col_expr(binder::Column::UpdatedAt, Expr::value(now))
+        .filter(binder::Column::Id.eq(binder_id))
+        .filter(binder::Column::UserId.eq(user_id))
+        .filter(binder::Column::Game.eq(game))
+        .exec(&txn)
+        .await?;
+    if locked.rows_affected == 0 {
+        return Err(AppError::NotFound("binder not found".to_string()));
+    }
+    let binder = load_binder(&txn, user_id, game, binder_id).await?;
+    Ok((txn, binder))
+}
+
+/// Validate and normalise a cover colour: exactly `#` + six hex digits, stored lowercase.
+pub(crate) fn validate_color(value: &str) -> Result<String, AppError> {
+    let value = value.trim();
+    let valid = value.len() == 7
+        && value.starts_with('#')
+        && value[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if !valid {
+        return Err(AppError::Validation(
+            "color must be a hex colour like #1f6feb".to_string(),
+        ));
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
+/// Validate one page dimension (`rows` or `cols`).
+pub(crate) fn validate_dim(value: i32, field: &str) -> Result<i32, AppError> {
+    if !(MIN_BINDER_DIM..=MAX_BINDER_DIM).contains(&value) {
+        return Err(AppError::Validation(format!(
+            "{field} must be between {MIN_BINDER_DIM} and {MAX_BINDER_DIM}"
+        )));
+    }
+    Ok(value)
+}
+
+/// Validate a slot index.
+pub(crate) fn validate_position(value: i32, field: &str) -> Result<i32, AppError> {
+    if !(0..MAX_BINDER_SLOTS).contains(&value) {
+        return Err(AppError::Validation(format!(
+            "{field} must be between 0 and {}",
+            MAX_BINDER_SLOTS - 1
+        )));
+    }
+    Ok(value)
+}
+
+/// "Now", for a write's timestamps.
+pub(crate) fn now() -> DateTimeUtc {
+    Utc::now()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_are_six_hex_digits_normalised_lowercase() {
+        assert_eq!(validate_color("#1F6FEB").ok().as_deref(), Some("#1f6feb"));
+        assert_eq!(validate_color(" #abcdef ").ok().as_deref(), Some("#abcdef"));
+        for bad in ["", "#abc", "1f6feb", "#1f6feg", "#1f6feb0", "red", "#ééé"] {
+            assert!(validate_color(bad).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn dimensions_and_positions_are_bounded() {
+        assert!(validate_dim(1, "rows").is_ok());
+        assert!(validate_dim(6, "rows").is_ok());
+        assert!(validate_dim(0, "rows").is_err());
+        assert!(validate_dim(7, "cols").is_err());
+        assert!(validate_position(0, "position").is_ok());
+        assert!(validate_position(MAX_BINDER_SLOTS - 1, "position").is_ok());
+        assert!(validate_position(MAX_BINDER_SLOTS, "position").is_err());
+        assert!(validate_position(-1, "position").is_err());
+    }
+}
