@@ -1,35 +1,28 @@
 //! The precon catalog stats' process-local memo: one serialized body per game, shared by every
-//! visitor until the data it was folded from can have changed — the market trends' memo
-//! (`handlers::catalog::trends::cache`) and the "what can I build" catalog memo
-//! (`handlers::collection::buildable::catalog`) restated for one body per game.
+//! visitor until the data it was folded from can have changed — a configuration of the shared
+//! [`EpochMemo`] (single-flight per game, an error never memoised, the TTL backstop; see that
+//! module for the mechanics) that keeps only some of what it computes.
 //!
 //! **Keyed on two things, both cheap to read per request:** the game's analytics **price
 //! epoch** (every pass that writes card prices — and so `precon_decks.price_cents`, refolded in
 //! the same tick — bumps it when it finishes) and the precon catalog's **version**
 //! (`MAX(precon_decks.id)`, which moves with every wholesale rebuild). Either moving recomputes.
+//! [`BODY_TTL`] is the backstop (MSRP edits, for one, ride the products sweep and move
+//! neither); a degraded backend (`None` epoch) keys on the version + TTL alone.
 //!
-//! **[`BODY_TTL`] stays as a backstop**, for the trends' reasons: the in-process epoch moves only
-//! on the instance that ran the pass, a failed Redis bump is only logged, and MSRP edits ride
-//! the products sweep. A degraded backend (`None` epoch) keys on the version + TTL alone —
-//! never a per-request recompute of a public, unauthed read.
+//! Only a [`Snapshot::Keyed`] body — one whose fold saw the catalog version the key names
+//! before and after it — is kept. A body consistent with a later version ([`Snapshot::Moved`])
+//! is served but not kept under a key it doesn't answer; a torn one ([`Snapshot::Torn`]: the
+//! version moved under the fold itself) is served to its own request only, and the caller marks
+//! it `no-store` ([`Served::shareable`] is `false`).
 //!
-//! **Single-flight per game**: a miss takes the game's async gate and re-checks under it, so a
-//! cold burst computes once; a hit never touches the gate; a cancelled leader drops it; an
-//! error is returned and never memoised. Only a [`Snapshot::Keyed`] body — one whose fold saw
-//! the catalog version the key names before and after it — is kept. A body consistent with a
-//! later version ([`Snapshot::Moved`]) is served but not kept under a key it doesn't answer; a
-//! torn one ([`Snapshot::Torn`]: the version moved under the fold itself) is served to its own
-//! request only, and the caller marks it `no-store` ([`Served::shareable`] is `false`).
-//!
-//! Bounded: one body per registered game. Held per-[`crate::state::AppState`] because the test
-//! suites build many independent states in one process.
+//! Bounded: one body per registered game.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::Arc;
 
 use crate::analytics_cache::BODY_TTL;
 use crate::error::AppError;
+use crate::handlers::shared::epoch_memo::{EpochMemo, Fresh};
 
 /// How a computed body relates to the precon catalog version it was read under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,15 +51,6 @@ pub(super) struct Served {
     pub shareable: bool,
 }
 
-impl Served {
-    fn memo(body: Arc<Vec<u8>>) -> Self {
-        Self {
-            body,
-            shareable: true,
-        }
-    }
-}
-
 /// The memo key a read is answered under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Key {
@@ -74,34 +58,20 @@ pub(super) struct Key {
     pub version: Option<i32>,
 }
 
-struct Memo {
-    key: Key,
-    computed_at: Instant,
-    body: Arc<Vec<u8>>,
-}
-
-impl Memo {
-    fn answers(&self, key: Key, now: Instant) -> bool {
-        self.key == key && now.saturating_duration_since(self.computed_at) < BODY_TTL
-    }
-}
-
 /// The memo handle held in [`crate::state::AppState`].
-#[derive(Default)]
 pub struct PreconStatsCache {
-    entries: Mutex<HashMap<String, Memo>>,
-    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    memo: EpochMemo<Key, Vec<u8>>,
+}
+
+impl Default for PreconStatsCache {
+    fn default() -> Self {
+        Self {
+            memo: EpochMemo::new(BODY_TTL),
+        }
+    }
 }
 
 impl PreconStatsCache {
-    fn hit(&self, game: &str, key: Key) -> Option<Arc<Vec<u8>>> {
-        let entries = self.entries.lock().expect("precon stats memo mutex");
-        entries
-            .get(game)
-            .filter(|memo| memo.answers(key, Instant::now()))
-            .map(|memo| memo.body.clone())
-    }
-
     /// The body for `game` under `key`, from the memo or computed now (at most once across
     /// concurrent callers of the same game).
     pub(super) async fn get_or_compute<F, Fut>(
@@ -114,36 +84,21 @@ impl PreconStatsCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Computed, AppError>>,
     {
-        if let Some(body) = self.hit(game, key) {
-            return Ok(Served::memo(body));
-        }
-        let gate = {
-            let mut gates = self.gates.lock().expect("precon stats gates mutex");
-            gates.entry(game.to_string()).or_default().clone()
-        };
-        let _held = gate.lock().await;
-        if let Some(body) = self.hit(game, key) {
-            return Ok(Served::memo(body));
-        }
-        let computed_at = Instant::now();
-        let computed = compute().await?;
-        let body = Arc::new(computed.body);
-        if computed.snapshot == Snapshot::Keyed {
-            self.entries
-                .lock()
-                .expect("precon stats memo mutex")
-                .insert(
-                    game.to_string(),
-                    Memo {
-                        key,
-                        computed_at,
-                        body: body.clone(),
-                    },
-                );
-        }
+        let (body, snapshot) = self
+            .memo
+            .get_or_compute_kept(game, (), key, || async {
+                let computed = compute().await?;
+                Ok(Fresh {
+                    value: computed.body,
+                    keep: computed.snapshot == Snapshot::Keyed,
+                    note: computed.snapshot,
+                })
+            })
+            .await?;
+        // A memo hit (no snapshot) is always a keyed body.
         Ok(Served {
             body,
-            shareable: computed.snapshot != Snapshot::Torn,
+            shareable: snapshot != Some(Snapshot::Torn),
         })
     }
 }
@@ -151,6 +106,7 @@ impl PreconStatsCache {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
 
     use super::*;
 
@@ -171,18 +127,18 @@ mod tests {
 
     #[test]
     fn a_memo_answers_its_own_key_only_within_the_body_ttl() {
+        let cache = PreconStatsCache::default();
         let now = Instant::now();
-        let memo = Memo {
-            key: key(Some(3), Some(7)),
-            computed_at: now,
-            body: Arc::new(vec![]),
-        };
-        assert!(memo.answers(key(Some(3), Some(7)), now + BODY_TTL / 2));
-        assert!(!memo.answers(key(Some(4), Some(7)), now), "a price bump");
-        assert!(!memo.answers(key(Some(3), Some(8)), now), "a rebuild");
-        assert!(!memo.answers(key(None, Some(7)), now));
+        cache
+            .memo
+            .store("mtg", (), key(Some(3), Some(7)), now, Arc::new(vec![]));
+        let answers = |k: Key, at: Instant| cache.memo.hit_at("mtg", &(), &k, at).is_some();
+        assert!(answers(key(Some(3), Some(7)), now + BODY_TTL / 2));
+        assert!(!answers(key(Some(4), Some(7)), now), "a price bump");
+        assert!(!answers(key(Some(3), Some(8)), now), "a rebuild");
+        assert!(!answers(key(None, Some(7)), now));
         assert!(
-            !memo.answers(key(Some(3), Some(7)), now + BODY_TTL),
+            !answers(key(Some(3), Some(7)), now + BODY_TTL),
             "the TTL backstop"
         );
     }
@@ -251,7 +207,7 @@ mod tests {
             .unwrap();
         assert!(!torn.shareable, "the caller must mark it no-store");
         assert_eq!(body(torn), [7]);
-        assert!(cache.entries.lock().unwrap().is_empty(), "kept nothing");
+        assert_eq!(cache.memo.len(), 0, "kept nothing");
         // The next read computes afresh.
         let next = cache
             .get_or_compute("mtg", k, || async { computed(8, Snapshot::Keyed) })
@@ -259,37 +215,5 @@ mod tests {
             .unwrap();
         assert!(next.shareable);
         assert_eq!(body(next), [8]);
-    }
-
-    #[tokio::test]
-    async fn concurrent_misses_compute_once_and_errors_are_not_memoised() {
-        let cache = Arc::new(PreconStatsCache::default());
-        let failed = cache
-            .get_or_compute("mtg", key(None, None), || async {
-                Err(AppError::Internal("boom".into()))
-            })
-            .await;
-        assert!(failed.is_err());
-        assert!(cache.entries.lock().unwrap().is_empty());
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            let (cache, calls) = (cache.clone(), calls.clone());
-            handles.push(tokio::spawn(async move {
-                cache
-                    .get_or_compute("mtg", key(None, None), || async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        tokio::task::yield_now().await;
-                        computed(9, Snapshot::Keyed)
-                    })
-                    .await
-                    .unwrap()
-            }));
-        }
-        for handle in handles {
-            assert_eq!(body(handle.await.unwrap()), [9]);
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "single-flight");
     }
 }

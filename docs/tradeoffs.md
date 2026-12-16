@@ -3582,9 +3582,9 @@ interesting decisions are the ones *not* taken:
   turns the memo over at the right moments (and a little more often, after a backfill — one
   pass over ~110k narrow rows, cheap). The dummy seed bumps it too when it finishes: it runs
   after `/api/ready`, and a read landing mid-seed once memoised a tag-less, undated answer. The
-  `BODY_TTL` backstop covers instances that never see
-  a bump, as for the trends. The memo is a copy of the trends' small pattern rather than a
-  shared extraction: its key and reference sharing are trends-specific.
+  `BODY_TTL` backstop covers instances that never see a bump, as for the trends. The memo is a
+  configuration of the shared epoch memo (`handlers/shared/epoch_memo.rs`); only the trends add
+  a window sub-key and a shared reference on top of it.
 - **Colour by the card's own colours, a DFC by its front-face cost.** Colour identity would
   file every card with an off-colour activation in another bucket; Scryfall stores a
   double-faced card's colours per face only, so the front face's cost stands in.
@@ -3625,9 +3625,9 @@ interesting decisions are the ones *not* taken:
   list is the worse failure.
 - **A full pass per epoch, folded in Rust**, mirroring the trends' card metadata read: a
   `GROUP BY oracle_id` would need a second pass for the per-printing extremes and hydration,
-  and the pass runs at most once per price update (CDN-shielded). The memo mirrors
-  `trends/cache.rs` locally rather than extracting a shared helper (a candidate once a third
-  per-epoch catalog memo appears).
+  and the pass runs at most once per price update (CDN-shielded). The memo is a configuration
+  of the shared epoch memo (`handlers/shared/epoch_memo.rs`), extracted once six features
+  had hand-copied the trends' original.
 
 ## Images & assets
 
