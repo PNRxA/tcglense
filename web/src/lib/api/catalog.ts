@@ -314,6 +314,45 @@ export function getTags(
   return request<{ data: TagEntry[] }>(tagsPath(kind, game, q, limit))
 }
 
+/** How the tag browser orders a vocabulary: by how many cards / artworks carry a tag, or by
+ * name (slug order). */
+export type TagBrowseSort = 'count' | 'name'
+
+/** One page of a tag vocabulary in browse mode. `sort` is always sent — without any browse
+ * parameter the endpoint answers the legacy unpaged `{ data }` list instead. */
+export interface TagBrowseParams {
+  sort: TagBrowseSort
+  dir: 'asc' | 'desc'
+  /** 1-based. */
+  page: number
+  pageSize: number
+  /** Case-insensitive substring of the slug or label; blank = every tag. */
+  q?: string
+}
+
+/** Relative path of one browse-mode page of the kind's vocabulary. */
+export function tagBrowsePath(kind: TagKind, game: string, params: TagBrowseParams): string {
+  const search = new URLSearchParams({
+    sort: params.sort,
+    dir: params.dir,
+    page: String(params.page),
+    page_size: String(params.pageSize),
+  })
+  const q = params.q?.trim()
+  if (q) search.set('q', q)
+  return `/api/games/${encodeURIComponent(game)}/${TAG_ROUTE[kind]}?${search.toString()}`
+}
+
+/** One page of the kind's tag vocabulary, sorted and optionally filtered — the tag browser. */
+export function browseTags(
+  kind: TagKind,
+  game: string,
+  params: TagBrowseParams,
+  signal?: AbortSignal,
+): Promise<Page<TagEntry>> {
+  return request<Page<TagEntry>>(tagBrowsePath(kind, game, params), { signal })
+}
+
 /** The game's whole rules-keyword glossary — every keyword ability, keyword action and
  * ability word, name-ordered, each with an explanation and the slug of its glossary
  * page. A small static payload (it only changes with an API release), so callers cache

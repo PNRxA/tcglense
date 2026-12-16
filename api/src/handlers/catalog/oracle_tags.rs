@@ -13,11 +13,11 @@
 use axum::{Json, extract::State};
 use serde::Serialize;
 
-use super::tags::{TagParams, TagRow, all_tags, card_tags, search_tags, suggestion_limit};
+use super::tags::{TagListing, TagParams, TagRow, card_tags, list_tags, search_tags};
 use crate::entities::card;
 use crate::error::AppError;
 use crate::extract::{Path, Query};
-use crate::handlers::shared::{DataBody, load_card, require_game, trim_query};
+use crate::handlers::shared::{DataBody, load_card, require_game};
 use crate::scryfall::tags::OracleTags;
 use crate::state::AppState;
 
@@ -66,25 +66,27 @@ impl From<TagRow> for OracleTagEntry {
     params(
         ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
         ("q" = Option<String>, Query, description = "Substring to match tag slugs/labels against (case-insensitive); blank/absent returns the full tag list"),
-        ("limit" = Option<u64>, Query, description = "Max suggestions for a `q` lookup (clamped to [1, 50]); absent = 10; ignored without `q`"),
+        ("limit" = Option<u64>, Query, description = "Max suggestions for a `q` lookup (clamped to [1, 50]); absent = 10; ignored without `q` and in browse mode"),
+        ("sort" = Option<String>, Query, description = "Browse mode: `count` (default; ties by slug) or `name` (slug order). Any of `sort`/`dir`/`page`/`page_size` switches the answer to a `Page` (with `total`), `q` then filtering instead of ranking"),
+        ("dir" = Option<String>, Query, description = "Browse mode: `asc` / `desc`; absent = `desc` for `count`, `asc` for `name`"),
+        ("page" = Option<u64>, Query, description = "Browse mode: 1-based page (absent = 1)"),
+        ("page_size" = Option<u64>, Query, description = "Browse mode: rows per page, clamped to [1, 200]; absent = 60"),
     ),
     responses(
-        (status = 200, description = "Matching oracle tags (with `q`), or the game's full tag list (without).", body = DataBody<Vec<OracleTagEntry>>),
+        (status = 200, description = "Matching oracle tags (with `q`), the game's full tag list (without), or one page in browse mode.", body = TagListing<OracleTagEntry>),
         (status = 404, description = "Unknown game."),
+        (status = 422, description = "Unknown `sort` or `dir` (browse mode)."),
     ),
 )]
 pub async fn list_oracle_tags(
     State(state): State<AppState>,
     Path(game): Path<String>,
     Query(params): Query<TagParams>,
-) -> Result<Json<DataBody<Vec<OracleTagEntry>>>, AppError> {
+) -> Result<Json<TagListing<OracleTagEntry>>, AppError> {
     require_game(&game)?;
-    let data = match trim_query(params.q.as_deref()) {
-        // No search term: the whole vocabulary, slug-ordered, for the tag browser.
-        None => into_entries(all_tags::<OracleTags>(&state, &game).await?),
-        Some(term) => search_oracle_tags(&state, &game, term, suggestion_limit(&params)).await?,
-    };
-    Ok(Json(DataBody { data }))
+    Ok(Json(
+        list_tags::<OracleTags, OracleTagEntry>(&state, &game, &params).await?,
+    ))
 }
 
 /// The `q` lookup core, shared by [`list_oracle_tags`] and in-process callers (the MCP

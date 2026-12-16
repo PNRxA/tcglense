@@ -7,8 +7,10 @@ import type {
   PreconDeck,
   Product,
   SearchResults,
+  TagKind,
 } from '@/lib/api'
 import { KIND_LABELS, glossaryPath, keywordPath } from '@/lib/keywords'
+import { addTag } from '@/lib/searchBuilder'
 import { parseReleaseDate } from '@/lib/releaseDate'
 import { preconsPath } from '@/lib/precons'
 import { productTypeLabel } from '@/lib/productType'
@@ -81,6 +83,12 @@ const enc = encodeURIComponent
 /** The full card search for a query — the Scryfall-grammar listing this box hands off to. */
 export function cardSearchLocation(game: string, q: string): RouteLocationRaw {
   return { path: `/cards/${enc(game)}/cards`, query: { q } }
+}
+
+/** The card search for one Tagger tag — `otag:<slug>` (function) or `art:<slug>` (art), the
+ * token the advanced-search panel writes, built through the shared query builder. */
+export function tagSearchLocation(game: string, kind: TagKind, slug: string): RouteLocationRaw {
+  return cardSearchLocation(game, addTag('', kind, slug))
 }
 
 export function sealedSearchLocation(game: string, q: string): RouteLocationRaw {

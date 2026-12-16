@@ -99,6 +99,7 @@ describe('resolveItem', () => {
     // The release calendar is the plain shape — a hub plus a row per game under it.
     expect(warmTargets('releases')).toEqual(['/releases', '/releases/mtg', '/releases/pkm'])
     expect(warmTargets('trends')).toEqual(['/trends', '/trends/mtg', '/trends/pkm'])
+    expect(warmTargets('stats')).toEqual(['/stats', '/stats/mtg', '/stats/pkm'])
   })
 
   it('drops games with no tools but still warms the hub', () => {
@@ -175,6 +176,7 @@ describe('the menu roots', () => {
       'sealed',
       'precons',
       'trends',
+      'stats',
       'releases',
       'keywords',
       'rules',
@@ -205,6 +207,7 @@ describe('the menu roots', () => {
       'sealed',
       'precons',
       'trends',
+      'stats',
       'releases',
       'keywords',
       'rules',

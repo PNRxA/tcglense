@@ -15,6 +15,7 @@
 mod harness;
 
 mod alerts;
+mod almanac;
 mod api_keys;
 mod art_tags;
 mod binder_import;
@@ -114,6 +115,7 @@ mod signup_toggle;
 mod sitemap;
 mod spa_html;
 mod subtypes;
+mod tag_browse;
 mod universal_search;
 mod web_root;
 mod wishlist;

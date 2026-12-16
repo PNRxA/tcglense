@@ -304,10 +304,32 @@ fn pages_body(base: &str) -> String {
     for game in catalog::GAMES {
         push_url(&mut body, &format!("{base}/trends/{}", game.id), None);
     }
+    // Catalog statistics: the all-games hub, each game's landing and its stats pages — public,
+    // canonical, parameter-free pages over the almanac, so every level is advertised.
+    push_url(&mut body, &format!("{base}/stats"), None);
+    for game in catalog::GAMES {
+        push_url(&mut body, &format!("{base}/stats/{}", game.id), None);
+        for page in STATS_PAGES {
+            push_url(&mut body, &format!("{base}/stats/{}/{page}", game.id), None);
+        }
+    }
     push_url(&mut body, &format!("{base}/terms"), None);
     push_url(&mut body, &format!("{base}/privacy"), None);
     body
 }
+
+/// The stats pages under each game's `/stats/{game}` landing — the paths of `STATS_PAGES` in
+/// `web/src/lib/statsPages.ts` plus the tag browser's second vocabulary (each also a `ROUTES`
+/// row in `spa/routes.rs`). The tag browser's search, sort and later pages ride the query
+/// string and share the bare path's canonical, so only the bare paths are listed.
+const STATS_PAGES: [&str; 6] = [
+    "timeline",
+    "records",
+    "color-pie",
+    "function-tags",
+    "tags/function",
+    "tags/art",
+];
 
 /// Every card set's detail page, across all games, plus every sealed-catalog set that
 /// actually holds products. Sets are bounded (hundreds to low thousands per game) and
@@ -975,6 +997,32 @@ mod tests {
             );
         }
         assert!(!body.contains("/trends/mtg?"));
+    }
+
+    #[test]
+    fn pages_body_covers_the_catalog_statistics() {
+        let body = pages_body("https://x.test");
+        assert!(body.contains("<loc>https://x.test/stats</loc>"));
+        for game in catalog::GAMES {
+            assert!(body.contains(&format!("<loc>https://x.test/stats/{}</loc>", game.id)));
+            for page in [
+                "timeline",
+                "records",
+                "color-pie",
+                "function-tags",
+                "tags/function",
+                "tags/art",
+            ] {
+                assert!(
+                    body.contains(&format!(
+                        "<loc>https://x.test/stats/{}/{page}</loc>",
+                        game.id
+                    )),
+                    "missing stats page {page} for {}",
+                    game.id
+                );
+            }
+        }
     }
 
     #[test]

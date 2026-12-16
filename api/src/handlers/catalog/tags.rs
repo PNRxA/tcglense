@@ -5,11 +5,14 @@
 //! its route and maps [`TagRow`] onto its wire DTO (whose `count` means artworks for one
 //! kind and cards for the other, so the DTOs stay separate).
 
-use sea_orm::{ColumnTrait, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select};
-use serde::Deserialize;
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect, Select,
+};
+use serde::{Deserialize, Serialize};
 
 use crate::entities::card;
 use crate::error::AppError;
+use crate::handlers::shared::{Page, resolve_page, trim_query};
 use crate::scryfall::search::{cust_vals, escape_like};
 use crate::scryfall::tags::TagKind;
 use crate::state::AppState;
@@ -48,6 +51,179 @@ pub struct TagParams {
     /// natural bound: the tag vocabulary itself).
     #[serde(default)]
     pub limit: Option<u64>,
+    /// Browse mode (any of the four below given): the order — `count` (default; ties by
+    /// slug ascending) or `name` (the slug).
+    #[serde(default)]
+    pub sort: Option<String>,
+    /// Browse mode: `asc` / `desc`; absent = `desc` for `count`, `asc` for `name`.
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// Browse mode: the 1-based page (clamped like every card listing's).
+    #[serde(default)]
+    pub page: Option<u64>,
+    /// Browse mode: rows per page, clamped to `[1, BROWSE_MAX_PAGE_SIZE]`; absent =
+    /// `BROWSE_DEFAULT_PAGE_SIZE`.
+    #[serde(default)]
+    pub page_size: Option<u64>,
+}
+
+/// Browse mode's page size bounds (the card listings' own).
+const BROWSE_DEFAULT_PAGE_SIZE: u64 = 60;
+const BROWSE_MAX_PAGE_SIZE: u64 = 200;
+
+/// A tag listing's answer: the legacy bare list (no browse param), or a page (any of
+/// `sort` / `dir` / `page` / `page_size` given). Untagged: `List` serializes as the
+/// `{ "data": [...] }` it always did (byte-identical for existing callers — the web
+/// autocomplete, the CLI), `Page` as the shared [`Page`] envelope. (`List` is a struct
+/// variant rather than `DataBody<Vec<T>>` because utoipa can't compose a generic nested in a
+/// generic enum variant.)
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(untagged)]
+pub(crate) enum TagListing<T: utoipa::ToSchema> {
+    List { data: Vec<T> },
+    Page(Page<T>),
+}
+
+/// Browse mode's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowseSort {
+    Count,
+    Name,
+}
+
+/// A validated browse request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Browse {
+    sort: BrowseSort,
+    descending: bool,
+    page: u64,
+    page_size: u64,
+}
+
+/// The browse request in `params`: `None` when none of its four params is given (the
+/// legacy listing), a `422` for an unknown `sort` / `dir`.
+fn browse_params(params: &TagParams) -> Result<Option<Browse>, AppError> {
+    if params.sort.is_none()
+        && params.dir.is_none()
+        && params.page.is_none()
+        && params.page_size.is_none()
+    {
+        return Ok(None);
+    }
+    let sort = match trim_query(params.sort.as_deref()) {
+        None | Some("count") => BrowseSort::Count,
+        Some("name") => BrowseSort::Name,
+        Some(other) => {
+            return Err(AppError::Validation(format!(
+                "unknown sort {other:?}; expected count or name"
+            )));
+        }
+    };
+    let descending = match trim_query(params.dir.as_deref()) {
+        None => sort == BrowseSort::Count,
+        Some("asc") => false,
+        Some("desc") => true,
+        Some(other) => {
+            return Err(AppError::Validation(format!(
+                "unknown dir {other:?}; expected asc or desc"
+            )));
+        }
+    };
+    let (page, page_size) = resolve_page(
+        params.page,
+        params.page_size,
+        BROWSE_DEFAULT_PAGE_SIZE,
+        BROWSE_MAX_PAGE_SIZE,
+    );
+    Ok(Some(Browse {
+        sort,
+        descending,
+        page,
+        page_size,
+    }))
+}
+
+/// The one listing core both kinds' `GET …/{art,oracle}-tags` route through: browse mode
+/// when asked for, else the legacy full list (no `q`) or `q` lookup — the latter two exactly
+/// as before browse mode existed.
+pub(super) async fn list_tags<K: TagKind, T: From<TagRow> + utoipa::ToSchema>(
+    state: &AppState,
+    game: &str,
+    params: &TagParams,
+) -> Result<TagListing<T>, AppError> {
+    let term = trim_query(params.q.as_deref());
+    if let Some(browse) = browse_params(params)? {
+        let (rows, total) = browse_tags::<K>(state, game, term, browse).await?;
+        return Ok(TagListing::Page(Page::new(
+            rows.into_iter().map(T::from).collect(),
+            browse.page,
+            browse.page_size,
+            total,
+        )));
+    }
+    let rows = match term {
+        None => all_tags::<K>(state, game).await?,
+        Some(term) => search_tags::<K>(state, game, term, suggestion_limit(params)).await?,
+    };
+    Ok(TagListing::List {
+        data: rows.into_iter().map(T::from).collect(),
+    })
+}
+
+/// Browse mode: one page of `game`'s `K` vocabulary (optionally narrowed to tags whose slug
+/// or label contains `term`) in the asked order, plus the total. The count runs without an
+/// ORDER BY; the vocabulary is one game's few thousand narrow rows (`(game, slug)` unique
+/// index for the name order and the filter), so the count order's sort is bounded.
+async fn browse_tags<K: TagKind>(
+    state: &AppState,
+    game: &str,
+    term: Option<&str>,
+    browse: Browse,
+) -> Result<(Vec<TagRow>, u64), AppError> {
+    let cols = K::tag_columns();
+    let mut filter = Condition::all().add(cols.game.eq(game));
+    if let Some(term) = term {
+        filter = filter.add(term_matches(state, term));
+    }
+    let total: Option<i64> = K::Tag::find()
+        .filter(filter.clone())
+        .select_only()
+        .column_as(cols.slug.count(), "total")
+        .into_tuple()
+        .one(&state.db)
+        .await?;
+    let order = if browse.descending {
+        Order::Desc
+    } else {
+        Order::Asc
+    };
+    let query = K::Tag::find().filter(filter);
+    let query = match browse.sort {
+        BrowseSort::Count => query.order_by(cols.count, order).order_by_asc(cols.slug),
+        BrowseSort::Name => query.order_by(cols.slug, order),
+    }
+    .offset((browse.page - 1).saturating_mul(browse.page_size))
+    .limit(browse.page_size);
+    let rows = collect_rows::<K>(state, query).await?;
+    Ok((rows, total.map_or(0, |n| u64::try_from(n).unwrap_or(0))))
+}
+
+/// Browse mode's filter: `term` anywhere in the slug or the label, case-insensitively — the
+/// `q` lookup's own match (metacharacters escaped, ASCII lower-casing on both backends).
+fn term_matches(state: &AppState, term: &str) -> Condition {
+    let pattern = format!("%{}%", escape_like(term).to_ascii_lowercase());
+    let dialect = state.dialect();
+    Condition::any()
+        .add(cust_vals(
+            dialect,
+            "LOWER(slug) LIKE ? ESCAPE '\\'",
+            [pattern.clone()],
+        ))
+        .add(cust_vals(
+            dialect,
+            "LOWER(label) LIKE ? ESCAPE '\\'",
+            [pattern],
+        ))
 }
 
 /// The `limit` a `q` lookup runs with: the caller's, clamped to `[1, MAX_TAG_SUGGESTIONS]`,
@@ -185,4 +361,51 @@ async fn collect_rows<K: TagKind>(
             description,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(sort: Option<&str>, dir: Option<&str>, page: Option<u64>) -> TagParams {
+        TagParams {
+            q: None,
+            limit: None,
+            sort: sort.map(str::to_string),
+            dir: dir.map(str::to_string),
+            page,
+            page_size: None,
+        }
+    }
+
+    #[test]
+    fn browse_mode_is_opt_in_and_validated() {
+        assert_eq!(browse_params(&params(None, None, None)).unwrap(), None);
+        let count = browse_params(&params(None, None, Some(2)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            count,
+            Browse {
+                sort: BrowseSort::Count,
+                descending: true,
+                page: 2,
+                page_size: BROWSE_DEFAULT_PAGE_SIZE,
+            }
+        );
+        let name = browse_params(&params(Some("name"), None, None))
+            .unwrap()
+            .unwrap();
+        assert!(!name.descending, "name order defaults to ascending");
+        let up = browse_params(&params(Some("count"), Some("asc"), None))
+            .unwrap()
+            .unwrap();
+        assert!(!up.descending);
+        for (sort, dir) in [(Some("hot"), None), (None, Some("down"))] {
+            assert!(matches!(
+                browse_params(&params(sort, dir, None)),
+                Err(AppError::Validation(_))
+            ));
+        }
+    }
 }
