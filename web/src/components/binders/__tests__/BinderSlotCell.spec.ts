@@ -96,10 +96,20 @@ describe('BinderSlotCell', () => {
     const chip = wrapper.get('[data-testid="binder-slot-owned"]')
     expect(chip.text()).toBe('You own 3: 1 non-foil, 2 foil')
     expect(chip.get('.sr-only').text()).toBe(': 1 non-foil, 2 foil')
-    expect(chip.attributes('title')).toBe(
+    // The chip passes input through to the card link (which carries the tooltip) and stays on
+    // one line within the pocket.
+    expect(chip.attributes('title')).toBeUndefined()
+    expect(chip.classes()).not.toContain('pointer-events-auto')
+    expect(chip.classes()).toContain('truncate')
+    expect(wrapper.get('a').attributes('title')).toBe(
       'Your collection holds 3 copies of this printing — 1 non-foil, 2 foil',
     )
     expect(chip.attributes('aria-hidden')).toBeUndefined()
+  })
+
+  it('leaves the card link untitled without an ownership chip', async () => {
+    const wrapper = await render({ pocket: pocket(), readonly: true })
+    expect(wrapper.get('a').attributes('title')).toBeUndefined()
   })
 
   it("names the other finish when none is held in the slot's", async () => {

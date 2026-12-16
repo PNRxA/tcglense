@@ -27,7 +27,8 @@ import {
 // card already in it). `missing_from_collection` (owner's linked binder only) gets the warning
 // badge. Public binders pass `readonly`: a filled pocket is just a link to the card — and, for
 // a signed-in visitor, `owned` (the visitor's own collection, `useBinderOwnership`) adds the
-// `success` "You own N" chip when they hold the printing.
+// `success` "You own N" chip when they hold the printing (one line, input-transparent like the
+// other badges, so a tap reaches the card link — which carries the ownership tooltip).
 const props = defineProps<{
   game: string
   position: number
@@ -135,6 +136,7 @@ function onDrop(event: DragEvent) {
         <RouterLink
           v-if="readonly && card"
           :to="cardPath"
+          :title="ownedChip?.title"
           class="block rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <CardImage :game="game" :id="card.id" :name="card.name" :has-image="card.has_image" />
@@ -202,8 +204,7 @@ function onDrop(event: DragEvent) {
           >
           <span
             v-if="ownedChip"
-            class="bg-success text-success-foreground pointer-events-auto cursor-help rounded px-1 text-[0.6rem] font-semibold shadow-sm"
-            :title="ownedChip.title"
+            class="bg-success text-success-foreground max-w-full min-w-0 truncate rounded px-1 text-[0.6rem] font-semibold shadow-sm"
             data-testid="binder-slot-owned"
             >{{ ownedChip.text }}<span class="sr-only">: {{ ownedChip.split }}</span></span
           >
