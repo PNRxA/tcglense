@@ -84,7 +84,8 @@ async function mountAt(game: string) {
     history: createMemoryHistory(),
     routes: [
       { path: '/stats/:game/reprints', component: ReprintStatsView, props: true },
-      { path: '/trends/:game', component: { template: '<div />' } },
+      { path: '/stats', component: { template: '<div />' } },
+      { path: '/stats/:game', component: { template: '<div />' } },
       { path: '/cards/:game/cards/:id', component: { template: '<div />' } },
     ],
   })
@@ -112,7 +113,7 @@ describe('ReprintStatsView', () => {
     const { wrapper } = await mountAt('mtg')
     expect(h.calls).toEqual(['mtg'])
     const text = wrapper.text()
-    expect(text).toContain('Magic reprint watch')
+    expect(text).toContain('Reprint watch')
     for (const title of [
       'Most reprinted',
       'Due for a reprint',

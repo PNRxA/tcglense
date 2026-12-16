@@ -1,19 +1,19 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
 import { Info } from '@lucide/vue'
-import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import PriceGapRow from '@/components/stats/reprints/PriceGapRow.vue'
 import ReprintRankedRow from '@/components/stats/reprints/ReprintRankedRow.vue'
 import ReprintSection from '@/components/stats/reprints/ReprintSection.vue'
 import ReprintSkeleton from '@/components/stats/reprints/ReprintSkeleton.vue'
 import ReprintSummary from '@/components/stats/reprints/ReprintSummary.vue'
-import { useGameName, useUnknownGame } from '@/composables/useCatalog'
+import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
+import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import { useReprintStats } from '@/composables/useReprintStats'
+import { useStatsSubpage } from '@/composables/useStatsSubpage'
 import type { PriceGapCard, ReprintCard } from '@/lib/api'
-import { countOf, reprintsPath, topOfLine } from '@/lib/reprints'
-import { usePageMeta } from '@/lib/seo'
-import { trendsPath } from '@/lib/trends'
+import { isNotFound } from '@/lib/pageMeta'
+import { countOf, topOfLine } from '@/lib/reprints'
 
 // The reprint watch: catalog-wide reprint statistics for one game — the most reprinted cards,
 // reprinted cards gone longest without a printing, cards never reprinted, the Reserved List and
@@ -22,9 +22,9 @@ import { trendsPath } from '@/lib/trends'
 // this page only words them, and its "what counts" note restates the API's printing rule.
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
-const gameName = useGameName(game)
-const unknownGame = useUnknownGame(game)
 const query = useReprintStats(game)
+const notFound = computed(() => isNotFound(query.error.value))
+const { page, gameName, unknownGame } = useStatsSubpage(game, 'reprints', notFound)
 const stats = computed(() => query.data.value ?? null)
 
 const money = useCurrency()
@@ -41,34 +41,14 @@ const gapsLine = computed(() => {
   if (!line || gaps.implausible <= 0) return line
   return `${line} · ${countOf(gaps.implausible, 'card')} left out as likely bad price data`
 })
-
-usePageMeta({
-  title: () => `${gameName.value} reprint watch`,
-  description: () =>
-    `${gameName.value} reprint statistics — the most reprinted cards, cards due for a ` +
-    `reprint or never reprinted, the Reserved List and its cost, and the widest price gaps ` +
-    `between printings of one card.`,
-  canonicalPath: () => (unknownGame.value ? undefined : reprintsPath(game.value)),
-  noindex: () => unknownGame.value,
-})
 </script>
 
 <template>
   <div class="mx-auto max-w-6xl px-4 py-10">
-    <PageBreadcrumbs
-      :items="[{ label: `${gameName} market trends`, to: trendsPath(game) }, { label: 'Reprints' }]"
-    />
-    <header class="mb-6">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} reprint watch</h1>
-      <p class="text-muted-foreground mt-2 text-sm">
-        Which cards keep coming back, which haven't in years, and what the Reserved List costs.
-      </p>
-    </header>
+    <StatsSubpageHeader :game="game" :game-name="gameName" :page="page" />
 
-    <ReprintSkeleton v-if="query.isPending.value" />
-    <p v-else-if="unknownGame" class="text-destructive py-12">
-      There's no game called “{{ game }}” in the catalog.
-    </p>
+    <StatsUnknownGame v-if="unknownGame" :game="game" />
+    <ReprintSkeleton v-else-if="query.isPending.value" />
     <p v-else-if="query.isError.value || !stats" class="text-destructive py-12">
       Couldn't load reprint statistics. Please retry.
     </p>

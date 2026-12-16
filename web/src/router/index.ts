@@ -543,7 +543,7 @@ const router = createRouter({
     // List, price gaps). Public catalog data, no parameters.
     {
       path: '/stats/:game/reprints',
-      name: 'game-stats-reprints',
+      name: 'stats-reprints',
       component: () => import('@/views/ReprintStatsView.vue'),
       props: true,
     },

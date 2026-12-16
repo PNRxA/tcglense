@@ -2,9 +2,11 @@
 // over the API's figures (how long ago a date was, a price ratio, a counted noun). Nothing here
 // re-derives a figure the API computed; the dates and prices stay the API's own facts.
 
+import { statsPagePath } from '@/lib/statsPages'
+
 /** Where a game's reprint watch lives. */
 export function reprintsPath(game: string): string {
-  return `/stats/${encodeURIComponent(game)}/reprints`
+  return statsPagePath(game, 'reprints')
 }
 
 /** How many rows a ranking shows before its "Show all" control. */
