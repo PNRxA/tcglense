@@ -539,6 +539,14 @@ const router = createRouter({
       component: () => import('@/views/StatsTagsView.vue'),
       props: (route) => ({ game: route.params.game, kind: 'art' }),
     },
+    // Statistics: each game's reprint watch (most reprinted, due for a reprint, the Reserved
+    // List, price gaps). Public catalog data, no parameters.
+    {
+      path: '/stats/:game/reprints',
+      name: 'stats-reprints',
+      component: () => import('@/views/ReprintStatsView.vue'),
+      props: true,
+    },
     // The stats hub's `precons` page: catalog-wide precon stats (`GET
     // /api/games/{game}/stats/precons`). Unlike its shell-only siblings, the API serves its head
     // (`Page::PreconStats`) from `preconStatsPageMeta`.

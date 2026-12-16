@@ -4037,6 +4037,29 @@ Rationale: [`tradeoffs.md` § Set stats](./tradeoffs.md#set-stats).
 
 Rationale: [`tradeoffs.md` § Catalog statistics (almanac)](./tradeoffs.md#catalog-statistics-almanac).
 
+## Reprint statistics
+
+- **One printing definition** (`handlers::catalog::reprints`, `fold::is_printing`): a row of
+  `catalog_cards` (a folded foil-★ variant is never its own printing) that is not `digital`,
+  not `oversized`, not a `token`/`double_faced_token`/`emblem`/`art_series` layout and not in a
+  `token`/`memorabilia`/`minigame` set; promos and other-language-only printings count. A card is
+  an `oracle_id`; a row without one is its own sole printing. Basic lands
+  (`decks::is_basic_land_type_line`) are ranked apart in `basic_lands` and in no other list or
+  total. Pinned by `fold.rs`'s unit tests and `security_tests::reprint_stats`.
+- **Prices are the cheaper of regular and foil, unpriced is never $0**: a printing's price is
+  `fold::printing_cents` (etched ignored; a missing or non-positive price = unpriced), USD in
+  integer cents; a card's cheapest is its cheapest *priced* printing; the Reserved List total
+  sums priced cards and reports `unpriced` apart; a gap needs two printings priced apart (a
+  gap above zero, so one printing is never listed against itself) and drops a sub-10¢ low
+  facing a high ≥ 500× it (the trends' constants), counted in `implausible`.
+- **Computed once per price epoch, never per request**: one keyset-paged pass over the game's
+  `catalog_cards`, grouped in Rust (no `GROUP BY`, no correlated subquery), the body memoised
+  per game under the analytics price epoch + `BODY_TTL`, single-flight (`reprints/cache.rs`,
+  `AppState::reprint_stats`). Public catalog cache group, no params, the same for every visitor;
+  not an MCP tool.
+
+Rationale: [`tradeoffs.md` § Reprint statistics](./tradeoffs.md#reprint-statistics).
+
 ## Comprehensive Rules
 
 - **The vendored file is Wizards' text, byte-for-byte.**
