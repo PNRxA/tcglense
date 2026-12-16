@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { Game } from '@/lib/api'
+import { HeartPulse, Layers, Swords, Trophy, Wrench } from '@lucide/vue'
 import {
   NAV,
   allNavItems,
+  groupWarmTargets,
   itemWarmTargets,
   publicNavItems,
+  resolveGroup,
   resolveItem,
+  type NavGroup,
   type NavItem,
 } from '@/lib/nav'
 import router from '@/router'
@@ -35,10 +39,20 @@ function itemById(id: string): NavItem {
 
 const warmTargets = (id: string): string[] => itemWarmTargets(resolveItem(itemById(id), GAMES))
 
+function groupById(id: string): NavGroup {
+  const group = NAV.flatMap((root) => (root.kind === 'menu' ? root.groups : [])).find(
+    (entry) => entry.id === id,
+  )
+  if (!group) throw new Error(`no nav group with id "${id}"`)
+  return group
+}
+
 describe('NAV destinations', () => {
   it('points every landing and per-game link at a real route', () => {
     for (const item of allNavItems()) {
-      for (const to of itemWarmTargets(resolveItem(item, GAMES))) {
+      // The landing too, even where the menus show per-game rows instead: the footer links it
+      // and it is every item's fallback row while the games query is unresolved.
+      for (const to of [item.landing, ...itemWarmTargets(resolveItem(item, GAMES))]) {
         // The catch-all is `name: 'not-found'` (router/index.ts) — a typo'd path resolves to
         // it rather than throwing, so that is what this has to assert against.
         expect(router.resolve(to).name, `${item.id} → ${to}`).not.toBe('not-found')
@@ -88,23 +102,38 @@ describe('NAV destinations', () => {
     const ids = allNavItems().map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
   })
+
+  it('gives every group a unique id', () => {
+    // The drawer flattens every menu's groups into zones and builds its game-heading ids
+    // from the group id, so two groups sharing one would collide.
+    const ids = NAV.flatMap((root) => (root.kind === 'menu' ? root.groups : [])).map(
+      (group) => group.id,
+    )
+    expect(new Set(ids).size).toBe(ids.length)
+  })
 })
 
 describe('resolveItem', () => {
   it('expands a per-game item over every game', () => {
-    expect(warmTargets('cards')).toEqual(['/cards', '/cards/mtg', '/cards/pkm'])
+    expect(warmTargets('cards')).toEqual(['/cards/mtg', '/cards/pkm'])
     // The one item whose landing and per-game rows sit under different prefixes: precons are
     // catalog data, but the browser itself lives inside the deck section.
-    expect(warmTargets('precons')).toEqual(['/precons', '/decks/mtg/precons', '/decks/pkm/precons'])
-    // The release calendar is the plain shape — a hub plus a row per game under it.
-    expect(warmTargets('releases')).toEqual(['/releases', '/releases/mtg', '/releases/pkm'])
-    expect(warmTargets('trends')).toEqual(['/trends', '/trends/mtg', '/trends/pkm'])
-    expect(warmTargets('stats')).toEqual(['/stats', '/stats/mtg', '/stats/pkm'])
+    expect(warmTargets('precons')).toEqual(['/decks/mtg/precons', '/decks/pkm/precons'])
+    expect(warmTargets('releases')).toEqual(['/releases/mtg', '/releases/pkm'])
+    expect(warmTargets('trends')).toEqual(['/trends/mtg', '/trends/pkm'])
+    expect(warmTargets('stats')).toEqual(['/stats/mtg', '/stats/pkm'])
   })
 
-  it('drops games with no tools but still warms the hub', () => {
+  it('names and draws a per-game row as its item — the game is the heading above it', () => {
+    const resolved = resolveItem(itemById('cards'), GAMES)
+    expect(resolved.perGame.map((entry) => [entry.game.id, entry.links])).toEqual([
+      ['mtg', [{ label: 'Cards', to: '/cards/mtg', icon: Layers }]],
+      ['pkm', [{ label: 'Cards', to: '/cards/pkm', icon: Layers }]],
+    ])
+  })
+
+  it('drops games with no tools', () => {
     expect(warmTargets('tools')).toEqual([
-      '/tools',
       '/tools/mtg/life',
       '/tools/mtg/leagues',
       '/tools/mtg/play',
@@ -112,15 +141,17 @@ describe('resolveItem', () => {
     ])
   })
 
-  it('trails each game with an index link to its own tools page', () => {
+  it('names each tool row after its tool and trails the game with an "All tools" index', () => {
     const resolved = resolveItem(itemById('tools'), GAMES)
     expect(resolved.perGame).toHaveLength(1)
     expect(resolved.perGame[0]?.game.id).toBe('mtg')
-    expect(resolved.perGame[0]?.links.map((link) => [link.label, link.kind])).toEqual([
-      ['Life counter', undefined],
-      ['Leagues', undefined],
-      ['Play online', undefined],
-      ['All Magic: The Gathering tools', 'index'],
+    // The index row needn't repeat the game's name: the game is the heading over it. It
+    // takes the Tools item's own glyph; each tool row takes its tool's.
+    expect(resolved.perGame[0]?.links.map((link) => [link.label, link.kind, link.icon])).toEqual([
+      ['Life counter', undefined, HeartPulse],
+      ['Leagues', undefined, Trophy],
+      ['Play online', undefined, Swords],
+      ['All tools', 'index', Wrench],
     ])
   })
 
@@ -130,13 +161,91 @@ describe('resolveItem', () => {
       ['Life counter', undefined],
       ['Leagues', undefined],
       ['Play online', 'alpha'],
-      ['All Magic: The Gathering tools', undefined],
+      ['All tools', undefined],
     ])
   })
 
   it('leaves an item with no expansion as its landing alone', () => {
     expect(warmTargets('scan')).toEqual(['/scan'])
     expect(warmTargets('docs')).toEqual(['/docs'])
+  })
+
+  it('falls back to the landing when no game is known', () => {
+    expect(itemWarmTargets(resolveItem(itemById('cards'), []))).toEqual(['/cards'])
+  })
+})
+
+describe('resolveGroup', () => {
+  const sectionRows = (groupId: string, games: readonly Game[]) =>
+    resolveGroup(groupById(groupId), games).sections.map((section) => [
+      section.game.id,
+      section.links.map((link) => `${link.label} → ${link.to}`),
+    ])
+
+  it('names each game once, with every item narrowed to it beneath', () => {
+    expect(sectionRows('library', GAMES)).toEqual([
+      [
+        'mtg',
+        [
+          'Collection → /collection/mtg',
+          'Decks → /decks/mtg',
+          'Binders → /binders/mtg',
+          'Wish list → /wishlist/mtg',
+        ],
+      ],
+      [
+        'pkm',
+        [
+          'Collection → /collection/pkm',
+          'Decks → /decks/pkm',
+          'Binders → /binders/pkm',
+          'Wish list → /wishlist/pkm',
+        ],
+      ],
+    ])
+  })
+
+  it('links an expanded item only through its rows, and the rest once by landing', () => {
+    // Scan has no per-game rows, so it is the one standalone item; the expanded items'
+    // landings are not rendered again beside their rows.
+    const resolved = resolveGroup(groupById('library'), GAMES)
+    expect(resolved.standalone.map((item) => item.id)).toEqual(['scan'])
+    expect(groupWarmTargets(resolved)).not.toContain('/collection')
+  })
+
+  it('drops a game that expands nothing in the group', () => {
+    expect(sectionRows('tools', GAMES).map(([gameId]) => gameId)).toEqual(['mtg'])
+    expect(resolveGroup(groupById('tools'), GAMES).standalone).toEqual([])
+  })
+
+  it('keeps every item reachable by its landing while no game is known', () => {
+    // The games query unresolved or failed: no sections, and each item is a standalone row.
+    const resolved = resolveGroup(groupById('catalog'), [])
+    expect(resolved.sections).toEqual([])
+    expect(resolved.standalone).toEqual(groupById('catalog').items)
+    expect(groupWarmTargets(resolved)).toEqual(
+      groupById('catalog').items.map((item) => item.landing),
+    )
+  })
+
+  it('treats an item as standalone only when no game expanded it', () => {
+    // Pokémon has no tools, so on its own the Tools item falls back to its landing…
+    expect(resolveGroup(groupById('tools'), [GAMES[1]!]).standalone.map((i) => i.id)).toEqual([
+      'tools',
+    ])
+    // …but beside a game with tools, its rows cover it.
+    expect(resolveGroup(groupById('tools'), GAMES).standalone).toEqual([])
+  })
+
+  it('warms exactly the rendered links: section rows, then standalone landings', () => {
+    const resolved = resolveGroup(groupById('library'), [GAMES[0]!])
+    expect(groupWarmTargets(resolved)).toEqual([
+      '/collection/mtg',
+      '/decks/mtg',
+      '/binders/mtg',
+      '/wishlist/mtg',
+      '/scan',
+    ])
   })
 })
 
