@@ -5,8 +5,11 @@
 //!
 //! For one window it answers, per series (singles from `card_price_history`, sealed from
 //! `product_price_history`, each with its own dates): the top `$` and `%` gainers and losers,
-//! breadth (how many rose / fell / held) and a market index (summed price now vs then), and —
-//! singles only — that index split by rarity and by price tier, plus the sets on the move.
+//! breadth (how many rose / fell / held) and a market index (summed price now vs then, over the
+//! items the window compares), and — singles only — that index split by rarity and by price
+//! tier, plus the sets on the move. Each series also carries its **total market value** — every
+//! item priced on its latest complete date, one copy each — which, unlike the compared index,
+//! is window-independent: summed once per epoch on the shared [`reference`].
 //!
 //! **Two date slices, never a per-row subplan.** Each series' reference date is its latest
 //! **completely captured** day — the completed-capture stamp
@@ -66,14 +69,14 @@ use crate::state::AppState;
 
 pub use cache::MarketTrendsCache;
 pub use dto::{
-    MarketTrends, SealedTrends, SinglesTrends, TrendBucket, TrendCardMover, TrendProductMover,
-    TrendSet, TrendStats,
+    MarketTotal, MarketTrends, SealedTrends, SinglesTrends, TrendBucket, TrendCardMover,
+    TrendProductMover, TrendSet, TrendStats,
 };
 
 use cache::TrendBodies;
 use load::{History, load_slice, snapshot_date};
 use rank::{
-    CardMeta, Catalog, MIN_SET_PRICED, Move, PCT_FLOORS_USD, ReleaseDays, SeriesRank, Stats,
+    CardMeta, Catalog, MIN_SET_PRICED, Move, PCT_FLOORS_USD, ReleaseDays, SeriesRank, Stats, Total,
     parse_day, rank_series,
 };
 use reference::Reference;
@@ -180,6 +183,8 @@ struct SeriesOutcome {
     as_of: Option<String>,
     baseline: Option<String>,
     rank: SeriesRank,
+    /// The series' window-independent total on `latest` (the shared reference's).
+    total: Total,
 }
 
 /// `date` minus `days`, as a snapshot-date string.
@@ -197,8 +202,9 @@ fn day_of(date: &str) -> Result<rank::Day, AppError> {
 
 /// Compare one history table over `window`: the reference (latest complete) capture against the
 /// newest at or before it minus the window, with the `day` fallback. The latest slice and the
-/// singles catalog side come from the game's shared `reference` (read once per epoch, and only
-/// once some window has a baseline); this reads only the baseline date and slice.
+/// singles catalog side come from the game's shared `reference` (read once per epoch — the
+/// series' total needs them on every window, a baseline-less one included); this reads only the
+/// baseline date and slice.
 async fn compare(
     state: &AppState,
     reference: &Reference,
@@ -207,12 +213,14 @@ async fn compare(
     window: MoverWindowSel,
 ) -> Result<SeriesOutcome, AppError> {
     let db = &state.db;
+    let total = reference.total(db, table, game).await?;
     let empty_meta = CardMeta::default();
     let empty = |latest: Option<String>, catalog: Catalog<'_>| SeriesOutcome {
         as_of: latest.clone(),
         latest,
         baseline: None,
         rank: rank_series(&[], &[], catalog, 0),
+        total,
     };
     let meta_for_empty = match table {
         History::Cards => Catalog::Singles(&empty_meta),
@@ -249,6 +257,7 @@ async fn compare(
                     as_of: Some(baseline),
                     baseline: Some(earlier),
                     rank: retried,
+                    total,
                 });
             }
         }
@@ -258,6 +267,7 @@ async fn compare(
         latest: Some(latest),
         baseline: Some(baseline),
         rank,
+        total,
     })
 }
 
@@ -358,6 +368,14 @@ async fn load_sets(
         .into_iter()
         .map(|set| (set.code.clone(), set))
         .collect())
+}
+
+fn total_dto(outcome: &SeriesOutcome) -> MarketTotal {
+    MarketTotal {
+        as_of: outcome.latest.clone(),
+        priced: outcome.total.priced,
+        total_usd: format_cents(outcome.total.cents),
+    }
 }
 
 fn stats_dto(stats: &Stats) -> TrendStats {
@@ -466,6 +484,7 @@ fn singles_trends(
         pct_gainers: card_movers(pct_up, cards),
         pct_losers: card_movers(pct_down, cards),
         market: stats_dto(&rank.market),
+        total: total_dto(outcome),
         by_rarity: rank
             .by_rarity
             .iter()
@@ -504,6 +523,7 @@ fn sealed_trends(
         pct_gainers: product_movers(pct_up, products),
         pct_losers: product_movers(pct_down, products),
         market: stats_dto(&rank.market),
+        total: total_dto(outcome),
     }
 }
 

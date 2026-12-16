@@ -1,7 +1,8 @@
 /*
  * The market trends page, end to end against the seeded catalog: the singles view with its
  * movers (five a side until "Show more"), breakdowns and sets; the window, ranking and
- * Singles/Sealed toggles moving the URL; and the empty state for a window the seeded history (365 days) can't reach.
+ * Singles/Sealed toggles moving the URL; the total market value beside the compared value; and
+ * the empty state for a window the seeded history (365 days) can't reach.
  *
  * Needs the API running with the offline dummy catalog (SEED_DUMMY_DATA) — see
  * security.spec.ts for why readiness, not liveness, is the gate. Without an API the
@@ -30,6 +31,9 @@ test.describe('market trends', () => {
     await expect(page).toHaveURL(/\/trends\/mtg$/)
     await expect(page.getByRole('heading', { level: 1 })).toContainText('market trends')
     await expect(page.getByText(/compared with/)).toBeVisible()
+    // The window-independent total sits beside the window's compared value, with why they differ.
+    await expect(page.getByText('Total market value')).toBeVisible()
+    await expect(page.getByText(/^Compared value covers .+ priced printings/)).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Biggest movers' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'By rarity' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'By price tier' })).toBeVisible()
@@ -49,7 +53,7 @@ test.describe('market trends', () => {
 
     await page.getByRole('button', { name: 'Sealed', exact: true }).click()
     await expect(page).toHaveURL(/kind=sealed/)
-    await expect(page.getByText('Products compared across both dates')).toBeVisible()
+    await expect(page.getByText(/^Compared value covers .+ priced products/)).toBeVisible()
     await expect(page.getByRole('heading', { name: 'By rarity' })).toHaveCount(0)
   })
 
@@ -83,6 +87,8 @@ test.describe('market trends', () => {
   test('says when the history does not reach the window', async ({ page }) => {
     await page.goto('/trends/mtg?window=year')
     await expect(page.getByText('Not enough price history for this window yet.')).toBeVisible()
+    // The total doesn't depend on the window, so it is still there.
+    await expect(page.getByText('Total market value')).toBeVisible()
     await page.getByRole('button', { name: 'Show the last 7 days' }).click()
     await expect(page).toHaveURL(/\/trends\/mtg$/)
     await expect(page.getByRole('heading', { name: 'Biggest movers' })).toBeVisible()

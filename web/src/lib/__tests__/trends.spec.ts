@@ -5,11 +5,15 @@ import {
   asTrendWindow,
   breadthShares,
   bucketRows,
+  comparedFromLine,
+  comparedNote,
   comparisonLine,
+  itemNoun,
   parseTrendsQuery,
   priceTierLabel,
   rarityLabel,
   statsChange,
+  totalLine,
   trendsPath,
   trendsQuery,
 } from '@/lib/trends'
@@ -142,5 +146,60 @@ describe('labels and shapes', () => {
     const line = comparisonLine({ as_of: '2026-12-15', baseline: '2026-12-08' })
     expect(line).toContain('compared with')
     expect(line).toContain('2026')
+  })
+})
+
+describe('the total and the compared value', () => {
+  const total = { as_of: '2026-12-15', priced: 12, total_usd: '150.00' }
+  const series = {
+    as_of: '2026-12-15',
+    baseline: '2026-12-08',
+    market: stats(),
+    total,
+  }
+
+  it('words what an item is, agreeing in number', () => {
+    expect(itemNoun('singles', 1)).toBe('printing')
+    expect(itemNoun('singles', 2)).toBe('printings')
+    expect(itemNoun('sealed', 1)).toBe('product')
+    expect(itemNoun('sealed', 0)).toBe('products')
+  })
+
+  it("dates the total's coverage, and has nothing to say with no history", () => {
+    const line = totalLine(total, 'singles')
+    expect(line).toMatch(/^12 printings priced on .+2026 · one copy of each$/)
+    expect(totalLine({ ...total, priced: 1 }, 'sealed')).toMatch(/^1 product priced on /)
+    expect(totalLine({ as_of: null, priced: 0, total_usd: '0.00' }, 'singles')).toBeNull()
+  })
+
+  it('explains why the compared value is not the total, with the real counts', () => {
+    const note = comparedNote(series, 'singles')!
+    expect(note).toMatch(/^Compared value covers 10 of the 12 priced printings: /)
+    expect(note).toContain('priced on both')
+    expect(note).toContain('released by')
+    expect(note).toContain('like-for-like')
+    expect(note).toContain("the total market value doesn't.")
+    expect(note).not.toContain('moved nothing')
+    expect(comparedNote(series, 'sealed')).toContain('12 priced products')
+  })
+
+  it('says when the day fallback compares the capture before the latest', () => {
+    const note = comparedNote({ ...series, as_of: '2026-12-14', baseline: '2026-12-13' }, 'singles')
+    expect(note).toMatch(/The latest prices \(.+\) moved nothing, so this compares the capture/)
+  })
+
+  it('leaves a window with no baseline, or no history, to the empty states', () => {
+    expect(comparedNote({ ...series, baseline: null }, 'singles')).toBeNull()
+    expect(
+      comparedNote(
+        { as_of: null, baseline: null, market: stats(), total: { ...total, as_of: null } },
+        'singles',
+      ),
+    ).toBeNull()
+  })
+
+  it("dates the compared value's baseline", () => {
+    expect(comparedFromLine(series, formatUsd)).toMatch(/^from \$100\.00 on .+2026$/)
+    expect(comparedFromLine({ ...series, baseline: null }, formatUsd)).toBeNull()
   })
 })

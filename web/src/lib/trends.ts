@@ -1,5 +1,5 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router'
-import type { TrendBucket, TrendMinPrice, TrendStats, TrendWindow } from '@/lib/api'
+import type { MarketTotal, TrendBucket, TrendMinPrice, TrendStats, TrendWindow } from '@/lib/api'
 import { bucketLabel } from '@/lib/holdingBreakdown'
 import {
   CHANGE_WINDOW_OPTIONS,
@@ -192,4 +192,66 @@ export function comparisonLine(series: {
   const asOf = formatTrendDate(series.as_of)
   if (!series.baseline) return `Prices as of ${asOf}.`
   return `Prices as of ${asOf}, compared with ${formatTrendDate(series.baseline)}.`
+}
+
+/** What one item of a series is called, agreeing with `n` ("1 printing", "2 products"). */
+export function itemNoun(kind: TrendKind, n: number): string {
+  const noun = kind === 'sealed' ? 'product' : 'printing'
+  return n === 1 ? noun : `${noun}s`
+}
+
+const count = (n: number) => n.toLocaleString()
+
+/** The total tile's coverage line — how many items the window-independent total sums and the
+ * date it prices them on — or `null` with no history at all. */
+export function totalLine(total: MarketTotal, kind: TrendKind): string | null {
+  if (!total.as_of) return null
+  return (
+    `${count(total.priced)} ${itemNoun(kind, total.priced)} priced on ` +
+    `${formatTrendDate(total.as_of)} · one copy of each`
+  )
+}
+
+/** The fields of a series the summary words. */
+export interface TrendSummarySeries {
+  as_of: string | null
+  baseline: string | null
+  market: TrendStats
+  total: MarketTotal
+}
+
+/**
+ * Why the compared value is not the total, in plain words with the series' own numbers: only
+ * items priced on both dates (and released by the baseline) are compared, so a longer window
+ * covers fewer of them — which keeps the change like-for-like — while the total is the same for
+ * every window. The `day` fallback (the latest capture moved nothing, so `as_of` trails the
+ * total's date) says so. `null` with no history, and for a window the history doesn't reach —
+ * the compared tile's own empty state says that.
+ */
+export function comparedNote(series: TrendSummarySeries, kind: TrendKind): string | null {
+  const { as_of: asOf, baseline, market, total } = series
+  if (!asOf || !baseline || !total.as_of) return null
+  const nouns = itemNoun(kind, 2)
+  const from = formatTrendDate(baseline)
+  let note =
+    `Compared value covers ${count(market.priced)} of the ${count(total.priced)} priced ` +
+    `${nouns}: only those priced on both ${from} and ${formatTrendDate(asOf)}, and released ` +
+    `by ${from}, so its change is like-for-like. A longer window reaches fewer of them, so ` +
+    `this figure changes with the window; the total market value doesn't.`
+  if (asOf !== total.as_of) {
+    note +=
+      ` The latest prices (${formatTrendDate(total.as_of)}) moved nothing, so this compares ` +
+      `the capture before them.`
+  }
+  return note
+}
+
+/** The compared tile's baseline line: what the compared items were worth, and when. */
+export function comparedFromLine(
+  series: Pick<TrendSummarySeries, 'baseline' | 'market'>,
+  formatUsd: (raw: string | null | undefined) => string | null,
+): string | null {
+  if (!series.baseline) return null
+  const prev = formatUsd(series.market.total_prev)
+  return prev ? `from ${prev} on ${formatTrendDate(series.baseline)}` : null
 }

@@ -154,6 +154,14 @@ async fn trends_are_public_shared_cacheable_and_well_formed_over_the_seed() {
     assert_eq!(year["singles"]["latest"], day(0));
     assert!(year["singles"]["gainers"].as_array().unwrap().is_empty());
     assert_eq!(year["singles"]["market"]["priced"], 0);
+    // ... while the window-independent total is still the whole market, the same as `week`'s.
+    assert_eq!(year["singles"]["total"], singles["total"]);
+    assert_eq!(year["singles"]["total"]["as_of"], day(0));
+    assert!(
+        year["singles"]["total"]["priced"].as_u64().unwrap()
+            >= singles["market"]["priced"].as_u64().unwrap()
+    );
+    assert_eq!(year["sealed"]["total"], sealed["total"]);
     assert!(year["singles"]["market"]["change_pct"].is_null());
     assert_eq!(
         year["singles"]["by_price_tier"].as_array().unwrap().len(),
@@ -189,7 +197,91 @@ async fn an_empty_catalog_is_a_well_formed_200() {
         assert!(body[series]["baseline"].is_null());
         assert!(body[series]["gainers"].as_array().unwrap().is_empty());
         assert_eq!(body[series]["market"]["total_now"], "0.00");
+        let total = &body[series]["total"];
+        assert!(total["as_of"].is_null(), "{total}");
+        assert_eq!(total["priced"], 0);
+        assert_eq!(total["total_usd"], "0.00");
     }
+}
+
+/// The compared `market` sums only the pairs a window compares, so it shrinks as the window
+/// lengthens; the `total` is every item priced on the latest complete date — one copy each,
+/// regular else foil, the folded foil-★ out — and is the same for every window and floor,
+/// a window with no baseline included.
+#[tokio::test]
+async fn the_total_market_value_is_the_same_for_every_window() {
+    let app = test_app().await;
+    let db = &app.state.db;
+    // `a` is priced on all three dates; `b` only on the latest two (new to the history);
+    // `gone` only a week back (not priced today); `foily` is foil-only; `star` is a foil-★
+    // variant folded onto `a`.
+    let a = insert_card(db, "a").await;
+    let b = insert_card(db, "b").await;
+    let gone = insert_card(db, "gone").await;
+    let foily = insert_card(db, "foily").await;
+    let star = insert_card(db, "star").await;
+    let mut folded: card::ActiveModel = card::Entity::find_by_id(star)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    folded.folded_onto_id = Set(Some(a));
+    folded.update(db).await.unwrap();
+    for offset in [1, 8] {
+        card_history(&app, a, offset, Some("10.00"), Some("30.00")).await;
+    }
+    for offset in [0, 1, 8] {
+        card_history(&app, star, offset, None, Some("500.00")).await;
+    }
+    card_history(&app, a, 0, Some("12.00"), Some("30.00")).await;
+    for offset in [0, 1] {
+        card_history(&app, b, offset, Some("2.00"), None).await;
+        card_history(&app, foily, offset, None, Some("4.00")).await;
+    }
+    card_history(&app, gone, 8, Some("50.00"), None).await;
+    let p = insert_product(db, "p", "Box", "tst", "Booster Box", None).await;
+    let q = insert_product(db, "q", "Case", "tst", "Booster Case", None).await;
+    product_history(&app, p, 8, "100.00").await;
+    product_history(&app, p, 0, "110.00").await;
+    product_history(&app, q, 0, "40.00").await;
+
+    let mut seen = Vec::new();
+    for (window, floor) in [
+        ("day", "1"),
+        ("week", "1"),
+        ("week", "100"),
+        ("three_year", "1"),
+    ] {
+        let uri = format!("/api/games/mtg/trends?window={window}&min_price={floor}");
+        let (status, _, body) = send(&app, get(&uri)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        let singles = &body["singles"];
+        assert_eq!(
+            singles["total"],
+            json!({ "as_of": day(0), "priced": 3, "total_usd": "18.00" }),
+            "{uri}: a $12 + b $2 + foily $4 — never the folded star or the unpriced `gone`"
+        );
+        assert_eq!(
+            body["sealed"]["total"],
+            json!({ "as_of": day(0), "priced": 2, "total_usd": "150.00" }),
+            "{uri}"
+        );
+        seen.push((
+            window,
+            singles["market"]["priced"].clone(),
+            singles["market"]["total_now"].clone(),
+            singles["baseline"].clone(),
+        ));
+    }
+    // The compared figure is what moves with the window: `day` pairs a, b and foily, `week`
+    // only a, and `three_year` has no baseline at all.
+    assert_eq!(seen[0].1, 3);
+    assert_eq!(seen[0].2, "18.00");
+    assert_eq!(seen[1].1, 1);
+    assert_eq!(seen[1].2, "12.00");
+    assert!(seen[3].3.is_null());
+    assert_eq!(seen[3].1, 0);
 }
 
 #[tokio::test]
