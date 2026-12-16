@@ -92,7 +92,10 @@ jobs:
     # is checked out). So log in with the repo's Docker Hub secrets (the ones release.yml
     # pushes with), which moves the pull onto the account's own allowance. Where the
     # secrets are empty — a fork, or a pull request from one — the runner skips the login
-    # and pulls anonymously, exactly as before, so they stay optional.
+    # and pulls anonymously, exactly as before, so they stay optional. A secret that is
+    # set but wrong (a rotated, revoked or expired token) is different: the runner's
+    # `docker login` fails and so does this job, with no anonymous fallback — rotate the
+    # secret, which release.yml shares.
     services:
       postgres:
         image: postgres:17

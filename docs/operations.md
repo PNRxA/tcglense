@@ -129,7 +129,7 @@ permission only. Four independent jobs:
 | Job | Runs from | What it does |
 |-----|-----------|--------------|
 | `backend-tests` | `api/` | `cargo test --locked` (the default in-memory SQLite suite), then a **ts-rs drift check**: `cargo test` regenerates `web/src/lib/api/generated/` from the Rust DTOs, so the job fails if `git status --porcelain -- web/src/lib/api/generated` is non-empty (the API contract drifted — run `cargo test` in `api/` and commit the regenerated files) |
-| `postgres-redis-tests` | `api/` | `cargo test --locked -- --ignored --skip live_bulk_catalog --skip live_spellbook_export` — the `#[ignore]`-gated **service** tests (the `src/integration_pg.rs` Postgres suite + `ratelimit/backend.rs`'s Redis suite; the two skipped names are the manual network canaries against Scryfall and Commander Spellbook), pointed at service containers via `TCGLENSE_TEST_POSTGRES_URL`/`TCGLENSE_TEST_REDIS_URL`. Service containers: `postgres:17` (user/pw/db all `postgres`, `:5432`) and `redis:7` (`:6379`), both health-checked. Both are pulled from Docker Hub **logged in** with the `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` repo secrets (`credentials:` on each service) — an anonymous pull is rate-limited per source IP and GitHub's runners share theirs, which has failed this job at "Initialize containers" before any test ran; with the secrets unset (a fork, or a PR from one) the runner skips the login and pulls anonymously. The ts-rs export only fires for the non-ignored DTO tests (which this job doesn't run), so that drift check stays owned by `backend-tests` |
+| `postgres-redis-tests` | `api/` | `cargo test --locked -- --ignored --skip live_bulk_catalog --skip live_spellbook_export` — the `#[ignore]`-gated **service** tests (the `src/integration_pg.rs` Postgres suite + `ratelimit/backend.rs`'s Redis suite; the two skipped names are the manual network canaries against Scryfall and Commander Spellbook), pointed at service containers via `TCGLENSE_TEST_POSTGRES_URL`/`TCGLENSE_TEST_REDIS_URL`. Service containers: `postgres:17` (user/pw/db all `postgres`, `:5432`) and `redis:7` (`:6379`), both health-checked. Both are pulled from Docker Hub **logged in** with the `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` repo secrets (`credentials:` on each service) — an anonymous pull is rate-limited per source IP and GitHub's runners share theirs, which has failed this job at "Initialize containers" before any test ran; with the secrets unset (a fork, or a PR from one) the runner skips the login and pulls anonymously. A secret that is set but **wrong** (a rotated, revoked or expired token) fails the job at "Initialize containers" with "Docker login … failed" — there is no anonymous fallback, so rotate the secret (`release.yml` shares it). The ts-rs export only fires for the non-ignored DTO tests (which this job doesn't run), so that drift check stays owned by `backend-tests` |
 | `web-unit-tests` | `web/` | Node 24 + `npm ci`, then `npm run type-check` and `npm run test:unit -- --run` (Vitest) |
 | `e2e-tests` | repo root | Playwright — see the build/run detail below |
 
@@ -295,7 +295,11 @@ security boundary — a dispatch runs the workflow file and the script *from the
 ref*, and anyone with write access can dispatch — so if the repo ever has a second
 writer, create a `release` environment restricted to `main`, move `GH_PAT` (and, for the
 same reason, `release.yml`'s Docker Hub + DigitalOcean secrets) into it, and add
-`environment: release` to the jobs. Fine-grained tokens expire: an expired or revoked
+`environment: release` to the jobs. `ci.yml`'s `postgres-redis-tests` job also reads the
+Docker Hub secrets (to pull its service images logged in) and runs on every PR, so it
+can't join that environment: before moving them, give CI its own **read-only** Docker Hub
+access token as repo-level secrets and point the job's `credentials:` at it — otherwise
+its secrets resolve empty and the pulls silently go back to anonymous. Fine-grained tokens expire: an expired or revoked
 `GH_PAT` fails the **Checkout** step ("Invalid username or token"), or the Cut step with
 "gh is not authenticated" — either means rotate the secret. If a run dies midway, the
 script's recovery message in the job log says which of branch / merge / tag / Release is
