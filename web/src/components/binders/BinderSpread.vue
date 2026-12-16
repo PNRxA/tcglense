@@ -7,17 +7,22 @@ import { useBinderPages } from '@/composables/useBinderPages'
 import type { BinderDetail, BinderReservedSlot, BinderSlot } from '@/lib/api'
 import { normalizeBinderColor, shadeColor } from '@/lib/binderColor'
 import { usedPositions } from '@/lib/binderPages'
+import type { SlotOwnership } from '@/lib/binderOwnership'
 
 // The open binder: the current page — or, on a wide screen, the two-page spread — as
 // rows × cols pockets, framed in the binder's own colour, with page turning under it (and on
-// the arrow keys). Owner and public pages share it; `readonly` drops every control. Reserved
-// pockets (an import's gaps — the owner's read only) count toward the pages like filled ones.
+// the arrow keys). Owner and public pages share it; `readonly` drops every control, and
+// `owned` (a signed-in visitor on someone else's public binder) hands each pocket the
+// visitor's own copies of its printing. Reserved pockets (an import's gaps — the owner's read
+// only) count toward the pages like filled ones.
 const props = defineProps<{
   game: string
   binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots' | 'reserved'>
   readonly?: boolean
   moving?: number | null
   busy?: boolean
+  /** The viewer's ownership per slot position (`useBinderOwnership`); absent = no overlay. */
+  owned?: ReadonlyMap<number, SlotOwnership>
 }>()
 const emit = defineEmits<{
   add: [position: number]
@@ -89,6 +94,7 @@ const gridStyle = computed(() => ({
             :readonly="readonly"
             :moving="moving"
             :busy="busy"
+            :owned="owned?.get(position)"
             @add="emit('add', $event)"
             @remove="emit('remove', $event)"
             @pick-up="emit('pickUp', $event)"

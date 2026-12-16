@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { BinderSlot } from '@/lib/api'
+import type { SlotOwnership } from '@/lib/binderOwnership'
 import { makeCard } from '@/test/fixtures'
 import BinderSlotCell from '../BinderSlotCell.vue'
 
@@ -83,6 +84,60 @@ describe('BinderSlotCell', () => {
     expect(wrapper.emitted('pickUp')).toBeUndefined()
     await card.trigger('dragend')
     expect(wrapper.emitted('dragEnd')).toEqual([[]])
+  })
+
+  // A signed-in visitor on someone else's public binder: their own copies of the printing.
+  function owned(over: Partial<SlotOwnership> = {}): SlotOwnership {
+    return { owned: 3, nonFoil: 1, foil: 2, slotFoil: false, inFinish: true, ...over }
+  }
+
+  it('shows the you-own chip with the finish split for tooltips and screen readers', async () => {
+    const wrapper = await render({ pocket: pocket(), readonly: true, owned: owned() })
+    const chip = wrapper.get('[data-testid="binder-slot-owned"]')
+    expect(chip.text()).toBe('You own 3: 1 non-foil, 2 foil')
+    expect(chip.get('.sr-only').text()).toBe(': 1 non-foil, 2 foil')
+    // The chip passes input through to the card link (which carries the tooltip) and stays on
+    // one line within the pocket.
+    expect(chip.attributes('title')).toBeUndefined()
+    expect(chip.classes()).not.toContain('pointer-events-auto')
+    expect(chip.classes()).toContain('truncate')
+    expect(wrapper.get('a').attributes('title')).toBe(
+      'Your collection holds 3 copies of this printing — 1 non-foil, 2 foil',
+    )
+    expect(chip.attributes('aria-hidden')).toBeUndefined()
+  })
+
+  it('leaves the card link untitled without an ownership chip', async () => {
+    const wrapper = await render({ pocket: pocket(), readonly: true })
+    expect(wrapper.get('a').attributes('title')).toBeUndefined()
+  })
+
+  it("names the other finish when none is held in the slot's", async () => {
+    const foilSlot = await render({
+      pocket: pocket({ foil: true }),
+      readonly: true,
+      owned: owned({ owned: 1, nonFoil: 1, foil: 0, slotFoil: true, inFinish: false }),
+    })
+    expect(foilSlot.get('[data-testid="binder-slot-owned"]').text()).toContain(
+      'You own 1 · non-foil',
+    )
+    const plainSlot = await render({
+      pocket: pocket(),
+      readonly: true,
+      owned: owned({ owned: 2, nonFoil: 0, foil: 2, inFinish: false }),
+    })
+    expect(plainSlot.get('[data-testid="binder-slot-owned"]').text()).toContain('You own 2 · foil')
+  })
+
+  it('shows no chip without an overlay or when the viewer owns none', async () => {
+    const none = await render({ pocket: pocket(), readonly: true })
+    expect(none.find('[data-testid="binder-slot-owned"]').exists()).toBe(false)
+    const zero = await render({
+      pocket: pocket(),
+      readonly: true,
+      owned: owned({ owned: 0, nonFoil: 0, foil: 0, inFinish: false }),
+    })
+    expect(zero.find('[data-testid="binder-slot-owned"]').exists()).toBe(false)
   })
 
   it('placeholders an orphaned slot', async () => {

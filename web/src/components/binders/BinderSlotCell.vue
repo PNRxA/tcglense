@@ -21,16 +21,26 @@ import {
 import CardImage from '@/components/cards/CardImage.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderReservedSlot, BinderSlot } from '@/lib/api'
+import {
+  ownershipChipText,
+  ownershipSplitText,
+  ownershipTooltip,
+  type SlotOwnership,
+} from '@/lib/binderOwnership'
 
 // One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
 // dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil sheen, its price, and for the owner a menu — view,
 // move (pick it up, then click where it goes; or drag it there), remove. While a card is
 // picked up, every other pocket is a drop target and a click lands it there (swapping with a
 // card already in it). `missing_from_collection` (owner's linked binder only) gets the warning
-// badge. Public binders pass `readonly`: a filled pocket is just a link to the card.
-// Reserved (an import's gap, owner only — the public read carries none): a dimmed, greyed ghost
-// of the card it waits for, in a dashed pocket, numbered — its menu places that card here (the
-// normal placement flow), puts another card here instead, or clears the gap.
+// badge. Public binders pass `readonly`: a filled pocket is just a link to the card — and, for
+// a signed-in visitor, `owned` (the visitor's own collection, `useBinderOwnership`) adds the
+// `success` "You own N" chip when they hold the printing (one line, input-transparent like the
+// other badges, so a tap reaches the card link — which carries the ownership tooltip).
+// Reserved (an import's gap, owner only — the public read carries none, so never an `owned`
+// chip): a dimmed, greyed ghost of the card it waits for, in a dashed pocket, numbered — its
+// menu places that card here (the normal placement flow), puts another card here instead, or
+// clears the gap.
 const props = defineProps<{
   game: string
   position: number
@@ -41,6 +51,8 @@ const props = defineProps<{
   /** The position of the card currently picked up to move, if any. */
   moving?: number | null
   busy?: boolean
+  /** The viewer's copies of this slot's printing (someone else's public binder only). */
+  owned?: SlotOwnership
 }>()
 const emit = defineEmits<{
   add: [position: number]
@@ -72,6 +84,15 @@ const ghostPath = computed(() =>
 const ghostLabel = computed(() =>
   ghost.value ? `#${ghost.value.collector_number} ${ghost.value.name}` : '',
 )
+const ownedChip = computed(() => {
+  const own = props.owned
+  if (!own || own.owned < 1) return null
+  return {
+    text: ownershipChipText(own),
+    split: ownershipSplitText(own),
+    title: ownershipTooltip(own),
+  }
+})
 
 function onDragStart(event: DragEvent) {
   if (props.readonly || !props.pocket) return
@@ -190,6 +211,7 @@ function onDrop(event: DragEvent) {
         <RouterLink
           v-if="readonly && card"
           :to="cardPath"
+          :title="ownedChip?.title"
           class="block rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <CardImage :game="game" :id="card.id" :name="card.name" :has-image="card.has_image" />
@@ -254,6 +276,12 @@ function onDrop(event: DragEvent) {
             class="bg-warning text-warning-foreground rounded px-1 text-[0.6rem] font-semibold shadow-sm"
             title="Your collection doesn't hold this copy — your linked binders have more copies than you own."
             >Not in collection</span
+          >
+          <span
+            v-if="ownedChip"
+            class="bg-success text-success-foreground max-w-full min-w-0 truncate rounded px-1 text-[0.6rem] font-semibold shadow-sm"
+            data-testid="binder-slot-owned"
+            >{{ ownedChip.text }}<span class="sr-only">: {{ ownedChip.split }}</span></span
           >
         </div>
       </div>
