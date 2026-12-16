@@ -37,8 +37,8 @@ export const STATS_PAGES: readonly StatsPage[] = [
     key: 'timeline',
     title: 'Magic over time',
     description:
-      'How the game has grown, year by year — sets and new cards released, and how the card ' +
-      'pool has changed shape.',
+      'Year by year: printings, new cards and sets released, and how mana value, colours, ' +
+      'creature size, rules text and keywords have shifted.',
     icon: History,
     to: (game) => statsPagePath(game, 'timeline'),
   },
@@ -46,7 +46,8 @@ export const STATS_PAGES: readonly StatsPage[] = [
     key: 'records',
     title: 'Records',
     description:
-      'The extremes of the catalog — the biggest, costliest, longest and most reprinted cards.',
+      'The catalog’s extremes — the longest names and rules text, the biggest creatures, the ' +
+      'most reprinted cards and the oldest never reprinted.',
     icon: Trophy,
     to: (game) => statsPagePath(game, 'records'),
   },
@@ -54,7 +55,8 @@ export const STATS_PAGES: readonly StatsPage[] = [
     key: 'color-pie',
     title: 'Colour pie in practice',
     description:
-      'What each colour actually gets — how card types, keywords and costs split across the pie.',
+      'What each colour actually does — removal, card draw, ramp and more, by share of each ' +
+      'colour’s cards.',
     icon: ChartPie,
     to: (game) => statsPagePath(game, 'color-pie'),
   },

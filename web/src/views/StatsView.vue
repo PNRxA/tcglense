@@ -3,6 +3,7 @@ import { computed, toRef } from 'vue'
 import { ChevronRight } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { useGameName, useUnknownGame } from '@/composables/useCatalog'
 import { STATS_HUB_PATH, STATS_PAGES, statsPath } from '@/lib/statsPages'
 import { usePageMeta } from '@/lib/seo'
@@ -39,10 +40,7 @@ usePageMeta({
       <p class="text-muted-foreground mt-2">The whole catalog by the numbers.</p>
     </header>
 
-    <p v-if="unknownGame" class="text-muted-foreground py-12">
-      There's no game called “{{ game }}” in the catalog.
-      <RouterLink :to="STATS_HUB_PATH" class="text-foreground underline">Pick a game</RouterLink>.
-    </p>
+    <StatsUnknownGame v-if="unknownGame" :game="game" />
     <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <RouterLink
         v-for="page in STATS_PAGES"
