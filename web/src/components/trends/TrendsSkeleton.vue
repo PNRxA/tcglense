@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { Skeleton } from '@/components/ui/skeleton'
 
-// The trends page's loading placeholder, shaped like the loaded page — three stat tiles, the
-// movers card's two columns, the two breakdown tables — so nothing jumps when the data lands
-// (Skeleton is reduced-motion aware).
+// The trends page's loading placeholder, shaped like the loaded page — three stat tiles and
+// the note under them, the movers card's two columns, the two breakdown tables — so nothing
+// jumps when the data lands (Skeleton is reduced-motion aware).
 </script>
 
 <template>
   <div class="space-y-6" aria-hidden="true">
-    <div class="grid gap-3 sm:grid-cols-3">
-      <Skeleton v-for="tile in 3" :key="tile" class="h-28 rounded-xl" />
+    <div class="space-y-3">
+      <div class="grid gap-3 sm:grid-cols-3">
+        <Skeleton v-for="tile in 3" :key="tile" class="h-28 rounded-xl" />
+      </div>
+      <Skeleton class="h-4 w-3/4" />
     </div>
     <div class="rounded-xl border p-4">
       <Skeleton class="h-5 w-40" />

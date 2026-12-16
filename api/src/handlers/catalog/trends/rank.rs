@@ -608,6 +608,35 @@ pub(super) fn rank_series(
     rank
 }
 
+/// One series' **total market value** on a single date: how many items are priced that day
+/// and their summed price, one copy each at its primary finish for one date — regular when
+/// priced, else foil.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Total {
+    pub(super) priced: u32,
+    pub(super) cents: i128,
+}
+
+/// The total market value of one date's slice — window-independent, unlike [`rank_series`]'s
+/// `market` (which sums only the pairs a window compares). `listed` restricts singles to the
+/// listed printings (the same [`CardMeta`] membership [`rank_series`] uses, so a folded foil-★
+/// variant takes no part); sealed passes `None` and counts every product. There is no pair, so
+/// neither the release guard nor the implausible-pair guard applies.
+pub(super) fn total_value(slice: &[SliceRow], listed: Option<&CardMeta>) -> Total {
+    let mut total = Total::default();
+    for row in slice {
+        if listed.is_some_and(|meta| meta.lookup(row.id).is_none()) {
+            continue;
+        }
+        let Some(cents) = row.usd.or(row.foil) else {
+            continue;
+        };
+        total.priced += 1;
+        total.cents += i128::from(cents);
+    }
+    total
+}
+
 /// A set code with its aggregate stats.
 type RankedSet = (String, Stats);
 
@@ -837,6 +866,56 @@ mod tests {
                 ("100_plus", 0)
             ],
             "tiers bucket on the baseline price ($1.00 is the $1–5 tier)"
+        );
+    }
+
+    #[test]
+    fn the_total_counts_every_listed_item_once_at_regular_else_foil() {
+        // Card 2 is a folded foil-★ variant (unlisted); card 4 is unpriced on the date.
+        let meta = CardMeta::from_rows(
+            [1, 3, 4, 5].map(|id| (id, "aaa".to_string(), Some("rare".to_string()))),
+        );
+        let slice = [
+            row(1, Some(1_000), Some(5_000)), // regular wins
+            row(2, None, Some(90_000)),       // folded: no part
+            row(3, None, Some(250)),          // foil-only: its foil
+            row(4, None, None),               // unpriced
+            row(5, Some(0), None),            // priced at zero: counted
+            row(6, Some(700), None),          // not a listed printing at all
+        ];
+        assert_eq!(
+            total_value(&slice, Some(&meta)),
+            Total {
+                priced: 3,
+                cents: 1_250
+            }
+        );
+        // Sealed (no listing) counts every priced row.
+        assert_eq!(
+            total_value(&slice, None),
+            Total {
+                priced: 5,
+                cents: 91_950
+            }
+        );
+        assert_eq!(total_value(&[], None), Total::default());
+    }
+
+    #[test]
+    fn the_total_applies_neither_pair_guard() {
+        // A placeholder-cheap price and a printing released after any baseline both count: the
+        // total reads one date, so there is no pair to judge.
+        let meta = CardMeta::from_dated_rows([
+            (1, "aaa".to_string(), None, Some(BASE + 30)),
+            (2, "aaa".to_string(), None, None),
+        ]);
+        let slice = [row(1, Some(5_000), None), row(2, Some(3), None)];
+        assert_eq!(
+            total_value(&slice, Some(&meta)),
+            Total {
+                priced: 2,
+                cents: 5_003
+            }
         );
     }
 

@@ -3879,6 +3879,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `ReleaseDays`, the game's set dates read once per load as the fallback) — never a
   per-request or per-row query. Pinned by `rank.rs`'s unit tests and
   `security_tests::market_trends::pre_release_baselines_and_implausible_pairs_are_not_compared`.
+- **Two figures per series: the compared `market` and the whole-market `total`.** `market`
+  (and every bucket, breadth and set figure) sums only the pairs the window compares — priced
+  on both dates, past both guards — so it is like-for-like and covers fewer items as the window
+  lengthens (that is deliberate; it is what keeps its percent honest). `total` (`MarketTotal`
+  `{ as_of, priced, total_usd }`) is every item priced on the series' **latest completely
+  captured date** (the reference date, so its `as_of` is `latest` — never the window's `as_of`,
+  which the `day` fallback moves back), one copy each at regular-else-foil, singles over the
+  same listed `CardMeta` membership (no folded ★); no pair, so neither guard applies. It is
+  summed once per epoch from the shared reference (`Reference::total` →
+  `rank::total_value`, a `OnceCell` per series), so it is identical for every window,
+  `min_price` and visitor, present on a baseline-less window (which now reads the latest slice
+  and, for singles, the card metadata) and `{ as_of: null, priced: 0, total_usd: "0.00" }` with
+  no history. Pinned by `rank.rs`'s `the_total_*` tests and
+  `security_tests::market_trends::the_total_market_value_is_the_same_for_every_window`.
 - **The same answer for every visitor:** public catalog cache group (CDN + `ETag`), per-IP
   `PublicCatalog` limited; an empty or too-short history is a well-formed `200` (`baseline:
   null`, empty lists), never a `404`/`500`. Not an MCP tool.

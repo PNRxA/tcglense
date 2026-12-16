@@ -3368,6 +3368,17 @@ interesting decisions are the ones *not* taken:
   dropping out. The `%` lists' `min_price` floor already kept most such rows off the `%` lists;
   the guard is for the `$` lists and the aggregates, which have no floor. A flat pair (e.g.
   $0.00 both days) is never implausible: it claims no move.
+- **Two market figures, on purpose.** The compared `market` is an index: it sums only items
+  priced on both dates, past both pair guards (not released after the baseline, not an
+  implausible pair), so a `−3%` means the same printings got 3% cheaper, not that new sets
+  joined, old listings dropped out or a placeholder price moved it — and so it covers fewer items
+  as the window lengthens (on live data ~101k printings for `day`, ~90k for `year`). Readers
+  took that shrinking sum for "the market's value" and asked why it changed with the window, so
+  each series also carries `total`: every item priced on the latest complete date, one copy
+  each, the same for every window. Making the index whole-catalog instead was rejected (its
+  change would mix price movement with catalog churn); recomputing `total` per window was
+  unnecessary (it reads one date, which the shared reference already holds). The page shows
+  both, with one sentence of the real counts ("N of M priced printings") saying why they differ.
 - **No sparkline (yet).** A market-index time series needs one aggregate per day over the whole
   history — exactly the full-history scan this design avoids. If wanted, it belongs in a
   per-day rollup written by the tick, not in a read.

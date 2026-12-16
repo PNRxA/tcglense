@@ -6,12 +6,13 @@ import type { MoverWindow } from './collection'
 //
 // `GET /api/games/{game}/trends?window&min_price`: the catalog-wide market trends — what moved
 // across every card printing and sealed product between two daily price snapshots, with the
-// whole market's totals, its breadth, the rarity / price-tier / set breakdowns and the top
-// movers by dollars and by percent. The same for every visitor (nothing per-user rides it), so
+// compared market's totals, each series' window-independent total value, the breadth, the
+// rarity / price-tier / set breakdowns and the top movers by dollars and by percent. The same for every visitor (nothing per-user rides it), so
 // it is CDN + ETag cached like the rest of the catalog. A history too short for the window is
 // a well-formed answer (`baseline: null`, every list empty), never an error.
 
 export type {
+  MarketTotal,
   MarketTrends,
   SealedTrends,
   SinglesTrends,
