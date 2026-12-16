@@ -3493,10 +3493,22 @@ interesting decisions are the ones *not* taken:
   keywords and new-vs-reprint fold printings by identity first; rarity, artists and cost stay
   per printing, because each treatment really is its own collectible with its own rarity,
   painting and price. Both totals ride the payload and the panel says which is which, so a
-  percentage never hides its denominator. A card is read off its lowest-id printing (printings
-  of one `oracle_id` share the gameplay facts); a card is **new** if any of its printings here
+  percentage never hides its denominator. A card's facts are read across its printings, each
+  from the lowest-id printing that carries it, else the first stored face: printings of one
+  `oracle_id` share the gameplay facts, but not every printing *stores* them — a
+  `reversible_card` printing keeps its type line and mana value per face only, so letting it
+  stand for the card would file Sol Ring under `Other`, off the curve (keywords are the union
+  over the printings, since an empty list is stored as NULL); a card is **new** if any of its printings here
   is flagged first-printed, so a later treatment carrying the reprint flag can't turn a card
   first printed here into a reprint.
+- **Joke mana values stay out of the average.** Un-cards store absurd mana values (Gleemax:
+  1,000,000) that one card would let swamp the mean, so a value above 16 (Draco, the highest
+  of any real card) is still a `7+` on the curve but not averaged. Deck analysis doesn't need
+  this — a deck can't run Gleemax in any format it judges — a set's catalog can.
+- **Never-cast cards leave the curve by type as well as layout.** Conspiracies, Attractions,
+  Contraptions, Stickers, Dungeons and the casual formats' cards are often filed with layout
+  `normal` and a stored mana value of 0, which is not a cost; their front type words keep them
+  off the curve (they still count in their card types).
 - **Colour identity, with lands apart.** The stored `colors` is NULL on every transform /
   modal double-faced card (Scryfall keeps colour per face), so identity is the only colour
   field that is always right; it is also what the deck composition and the holdings breakdown

@@ -32,9 +32,11 @@ pub struct SetStats {
     /// value. Empty when `curve_cards` is 0.
     pub mana_curve: Vec<SetStatBucket>,
     /// The cards the curve counts: not lands, not tokens / emblems / art cards and the other
-    /// non-cast layouts, and with a mana value.
+    /// non-cast layouts or never-cast types (Conspiracy, Attraction, Contraption, Stickers,
+    /// Dungeon, Plane, Phenomenon, Scheme, Vanguard), and with a mana value.
     pub curve_cards: u64,
-    /// The curve cards' mean mana value; `null` when there are none.
+    /// The curve cards' mean mana value, leaving out any above 16 (the highest of a real
+    /// card — above it is an Un-card joke, still in `7+`); `null` when none is left.
     pub average_mana_value: Option<f64>,
     /// Cards by card type on the front face (`Creature`, `Artifact`, `Enchantment`,
     /// `Instant`, `Sorcery`, `Planeswalker`, `Land`, `Battle`, else `Other`). A multi-typed

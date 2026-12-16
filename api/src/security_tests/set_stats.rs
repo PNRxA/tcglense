@@ -203,3 +203,33 @@ async fn a_set_with_nothing_to_say_answers_empty_not_an_error() {
     assert_eq!(body["colors"][0]["key"], "white");
     assert_eq!(body["card_types"][0]["key"], "Creature");
 }
+
+#[tokio::test]
+async fn a_reversible_printing_reads_its_first_face_through_the_real_query() {
+    let app = test_app().await;
+    insert_card_set(&app.state.db, "rev", "Reversible", None).await;
+    let face =
+        serde_json::json!({ "name": "Sol Ring", "mana_cost": "{1}", "type_line": "Artifact" });
+    // Stored as `scryfall::map` stores a `reversible_card`: no top-level type line or cmc.
+    insert(
+        &app,
+        card::Model {
+            set_code: "rev".into(),
+            name: "Sol Ring // Sol Ring".into(),
+            oracle_id: Some("o-sol".into()),
+            layout: Some("reversible_card".into()),
+            type_line: None,
+            cmc: None,
+            card_faces: Some(serde_json::json!([face, face]).to_string()),
+            ..card_model(1)
+        },
+    )
+    .await;
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/sets/rev/stats")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["card_types"][0]["key"], "Artifact", "{body}");
+    assert_eq!(body["curve_cards"], 1);
+    assert_eq!(body["mana_curve"][1]["count"], 1);
+    assert_eq!(body["average_mana_value"], 1.0);
+}

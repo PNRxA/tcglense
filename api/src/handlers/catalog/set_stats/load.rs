@@ -4,6 +4,7 @@
 //! bound parameters through SeaORM's query API, so both backends; everything else is the pure
 //! fold in [`super::fold`].
 
+use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{DatabaseConnection, FromQueryResult, QuerySelect};
 
 use crate::entities::card;
@@ -30,6 +31,10 @@ pub(super) struct StatRow {
     pub reprint: Option<bool>,
     pub price_usd: Option<String>,
     pub price_usd_foil: Option<String>,
+    /// The stored faces (`cards.card_faces` JSON), read only when `type_line` or `cmc` is
+    /// NULL — a `reversible_card` printing keeps both per face, and the fold then reads the
+    /// first face's (deck analysis's `CardFacts::from` fallback). `None` on every other row.
+    pub card_faces: Option<String>,
 }
 
 /// The grid printings of set `code` (already canonicalised by `load_set`).
@@ -39,6 +44,15 @@ pub(super) async fn set_rows(
     code: &str,
 ) -> Result<Vec<StatRow>, AppError> {
     let codes = [code.to_string()];
+    // A `CASE … ELSE NULL`, so only the rows that need the fallback pull their faces JSON.
+    let faces_when_factless: SimpleExpr = Expr::case(
+        Expr::col((card::Entity, card::Column::TypeLine))
+            .is_null()
+            .or(Expr::col((card::Entity, card::Column::Cmc)).is_null()),
+        Expr::col((card::Entity, card::Column::CardFaces)),
+    )
+    .finally(Expr::value(Option::<String>::None))
+    .into();
     Ok(set_grid_query(game, &codes)
         .select_only()
         .columns([
@@ -60,6 +74,7 @@ pub(super) async fn set_rows(
             card::Column::PriceUsd,
             card::Column::PriceUsdFoil,
         ])
+        .column_as(faces_when_factless, "card_faces")
         .into_model::<StatRow>()
         .all(db)
         .await?)

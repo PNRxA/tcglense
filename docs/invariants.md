@@ -3920,8 +3920,13 @@ Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
 - **Every figure names its denominator.** Colour, curve, type, keywords and new-vs-reprint count
   **distinct cards** (folded by `decks::identity_key` — `oracle_id`, else the name); rarity,
   artists and cost count **printings**. Colour is identity with every land in a `land` bucket
-  (a partition of the cards); the curve leaves out lands, the non-cast layouts (tokens,
-  emblems, art cards, planes/schemes/vanguards) and a NULL mana value; a null reprint flag is
+  (a partition of the cards); each card's facts come from the lowest-id printing carrying
+  each one, else the first stored face (`CardFacts::of` — a `reversible_card` printing stores
+  its type line and mana value per face only, and must never stand for the card); the curve
+  leaves out lands, the non-cast layouts (tokens, emblems, art cards, planes/schemes/vanguards)
+  and never-cast front types (`NON_CAST_TYPES`: Conspiracy, Attraction, Contraption, Stickers,
+  Dungeon, Plane, Phenomenon, Scheme, Vanguard) and a NULL mana value; the average leaves out
+  a mana value above 16 (an Un-card joke — still `7+` on the curve); a null reprint flag is
   `unknown`, never new; a joint artist credit splits only with one artist id per name. A stat
   the data can't support is empty or `null` (no curve, no cost, no reprint split), and the SPA
   hides that section (`lib/setStats.ts` `statSections`) rather than draw a blank.

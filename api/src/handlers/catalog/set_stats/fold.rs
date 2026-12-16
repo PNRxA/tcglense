@@ -7,13 +7,16 @@
 //! - **Printings** — rarity, artists, cost. What is physically in the set: each treatment is
 //!   its own collectible.
 //! - **Cards** — colour, curve, type, keywords, new vs reprint. Gameplay questions, so the
-//!   printings fold by identity first ([`identity_key`]: `oracle_id`, else the name), each
-//!   card read off its lowest-id printing (its printings share the gameplay facts).
+//!   printings fold by identity first ([`identity_key`]: `oracle_id`, else the name). Each
+//!   fact is read per card ([`CardFacts::of`]): the lowest-id printing that carries it, else
+//!   the first stored face — a `reversible_card` printing stores its type line and mana value
+//!   per face only, so no single printing is the card's representative.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::handlers::decks::identity_key;
+use crate::handlers::decks::{identity_key, mana_value_of};
 use crate::handlers::shared::valuation::{cheapest_single_cents, format_cents, price_cents};
+use crate::scryfall::model::StoredFace;
 
 use super::dto::{SetArtist, SetCost, SetReprints, SetStatBucket, SetStats, SetValueCard};
 use super::load::StatRow;
@@ -67,6 +70,27 @@ const NON_CAST_LAYOUTS: &[&str] = &[
     "vanguard",
 ];
 
+/// Front-face type words of cards that are never cast, though their layout is `normal`
+/// (Un-set Attractions / Contraptions / Stickers, Conspiracies, Dungeons, and the casual
+/// formats' Planes / Phenomena / Schemes / Vanguards when filed that way). Their stored mana
+/// value (0) is not a cost either, so they stay off the curve beside [`NON_CAST_LAYOUTS`].
+const NON_CAST_TYPES: &[&str] = &[
+    "Conspiracy",
+    "Attraction",
+    "Contraption",
+    "Stickers",
+    "Dungeon",
+    "Plane",
+    "Phenomenon",
+    "Scheme",
+    "Vanguard",
+];
+
+/// The highest mana value of any real, castable card (Draco's 16). A stored value above it is
+/// an Un-card joke (Gleemax's 1,000,000): still in the curve's `7+`, but left out of the
+/// average, which one such card would otherwise swamp.
+pub(super) const MAX_AVERAGED_MANA_VALUE: f64 = 16.0;
+
 /// The words on a card's front-face type line, as printed (case-sensitive by design: the
 /// buckets are the printed type names).
 fn front_type_words(type_line: Option<&str>) -> HashSet<&str> {
@@ -92,11 +116,11 @@ fn list_items(value: Option<&str>) -> impl Iterator<Item = &str> {
 /// The colour bucket a card files under: `land` for a land, else by identity — one colour
 /// names it, two or more (or a letter that isn't one of the five) is `multicolor`, none is
 /// `colorless`.
-fn color_key(row: &StatRow, is_land: bool) -> &'static str {
+fn color_key(color_identity: Option<&str>, is_land: bool) -> &'static str {
     if is_land {
         return "land";
     }
-    let letters: HashSet<&str> = list_items(row.color_identity.as_deref()).collect();
+    let letters: HashSet<&str> = list_items(color_identity).collect();
     match letters.len() {
         0 => "colorless",
         1 => match letters.into_iter().next().unwrap_or_default() {
@@ -227,6 +251,54 @@ fn cards_of(rows: &[StatRow]) -> Vec<Vec<&StatRow>> {
     cards
 }
 
+/// One card's gameplay facts, read across its printings rather than off one representative.
+/// A `reversible_card` printing stores NULL top-level `type_line` / `cmc` (and an empty
+/// keyword list as NULL), so whichever printing sorts first must not decide for the rest.
+struct CardFacts<'a> {
+    type_line: Option<String>,
+    cmc: Option<f64>,
+    layout: Option<&'a str>,
+    color_identity: Option<&'a str>,
+    /// The union over every printing (an empty list is stored as NULL, so a missing one is
+    /// indistinguishable from "none").
+    keywords: HashSet<&'a str>,
+}
+
+impl<'a> CardFacts<'a> {
+    /// Each fact from the lowest-id printing carrying it; a type line or mana value none
+    /// carries falls back to the first stored face, as deck analysis's `CardFacts::from`
+    /// does (the face's `mana_cost` through the same cost reader; `""`, a land's, is 0; a
+    /// face with no cost stays `None`). `printings` is lowest id first.
+    fn of(printings: &[&'a StatRow]) -> Self {
+        let first =
+            |pick: fn(&'a StatRow) -> Option<&'a str>| printings.iter().find_map(|r| pick(r));
+        let first_face: Option<StoredFace> = printings
+            .iter()
+            .filter_map(|row| row.card_faces.as_deref())
+            .filter_map(|json| serde_json::from_str::<Vec<StoredFace>>(json).ok())
+            .find_map(|faces| faces.into_iter().next());
+        let type_line = first(|r| r.type_line.as_deref())
+            .map(str::to_string)
+            .or_else(|| first_face.as_ref().and_then(|f| f.type_line.clone()));
+        let cmc = printings.iter().find_map(|r| r.cmc).or_else(|| {
+            first_face
+                .as_ref()
+                .and_then(|f| f.mana_cost.as_deref())
+                .map(|cost| mana_value_of(cost) as f64)
+        });
+        Self {
+            type_line,
+            cmc,
+            layout: first(|r| r.layout.as_deref()),
+            color_identity: first(|r| r.color_identity.as_deref()),
+            keywords: printings
+                .iter()
+                .flat_map(|row| list_items(row.keywords.as_deref()))
+                .collect(),
+        }
+    }
+}
+
 /// The gameplay folds over distinct cards.
 struct CardFolds {
     colors: Vec<SetStatBucket>,
@@ -244,7 +316,7 @@ fn fold_cards(cards: &[Vec<&StatRow>]) -> CardFolds {
     let mut types: HashMap<&str, u64> = HashMap::new();
     let mut keywords: HashMap<&str, u64> = HashMap::new();
     let mut curve = [0u64; 8];
-    let (mut curve_cards, mut mana_value_total) = (0u64, 0f64);
+    let (mut curve_cards, mut averaged_cards, mut mana_value_total) = (0u64, 0u64, 0f64);
     let mut reprints = SetReprints {
         new_cards: 0,
         reprints: 0,
@@ -252,10 +324,12 @@ fn fold_cards(cards: &[Vec<&StatRow>]) -> CardFolds {
     };
 
     for printings in cards {
-        let card = printings[0];
+        let card = CardFacts::of(printings);
         let words = front_type_words(card.type_line.as_deref());
         let is_land = words.contains("Land");
-        *colors.entry(color_key(card, is_land)).or_default() += 1;
+        *colors
+            .entry(color_key(card.color_identity, is_land))
+            .or_default() += 1;
 
         let matched: Vec<&str> = CARD_TYPES
             .iter()
@@ -271,19 +345,21 @@ fn fold_cards(cards: &[Vec<&StatRow>]) -> CardFolds {
 
         let cast = !card
             .layout
-            .as_deref()
-            .is_some_and(|layout| NON_CAST_LAYOUTS.contains(&layout));
+            .is_some_and(|layout| NON_CAST_LAYOUTS.contains(&layout))
+            && !NON_CAST_TYPES.iter().any(|t| words.contains(t));
         if let Some(mana_value) = card.cmc.filter(|v| v.is_finite() && *v >= 0.0)
             && cast
             && !is_land
         {
             curve_cards += 1;
-            mana_value_total += mana_value;
             curve[mana_value.floor().clamp(0.0, 7.0) as usize] += 1;
+            if mana_value <= MAX_AVERAGED_MANA_VALUE {
+                averaged_cards += 1;
+                mana_value_total += mana_value;
+            }
         }
 
-        let distinct: HashSet<&str> = list_items(card.keywords.as_deref()).collect();
-        for keyword in distinct {
+        for keyword in card.keywords {
             *keywords.entry(keyword).or_default() += 1;
         }
 
@@ -319,7 +395,7 @@ fn fold_cards(cards: &[Vec<&StatRow>]) -> CardFolds {
                 .collect()
         },
         curve_cards,
-        average_mana_value: (curve_cards > 0).then(|| mana_value_total / curve_cards as f64),
+        average_mana_value: (averaged_cards > 0).then(|| mana_value_total / averaged_cards as f64),
         card_types: ordered_counts(
             &CARD_TYPES
                 .iter()
@@ -549,6 +625,120 @@ mod tests {
             keys(&stats.card_types),
             [("Creature", 4), ("Artifact", 1), ("Land", 1)]
         );
+    }
+
+    /// A `reversible_card` printing as `scryfall::map` stores it: no top-level type line, mana
+    /// value or keywords — those live on its faces (Secret Lair's Sol Ring, sld 1512).
+    fn reversible(id: i32, name: &str, type_line: &str, mana_cost: &str) -> StatRow {
+        let face =
+            serde_json::json!({ "name": name, "mana_cost": mana_cost, "type_line": type_line });
+        StatRow {
+            oracle_id: Some(format!("o-{name}")),
+            type_line: None,
+            cmc: None,
+            color_identity: None,
+            layout: Some("reversible_card".into()),
+            card_faces: Some(serde_json::json!([face, face]).to_string()),
+            ..row(id, &format!("{name} // {name}"))
+        }
+    }
+
+    #[test]
+    fn a_reversible_printing_at_a_lower_id_never_poisons_the_cards_normal_printings() {
+        let reversible = reversible(1, "Sol Ring", "Artifact", "{1}");
+        let normal = StatRow {
+            oracle_id: Some("o-Sol Ring".into()),
+            type_line: Some("Artifact".into()),
+            cmc: Some(1.0),
+            color_identity: None,
+            keywords: Some("Flash".into()),
+            card_faces: None,
+            ..row(2, "Sol Ring")
+        };
+        let stats = fold("sld", &[normal, reversible]);
+        assert_eq!(stats.cards, 1);
+        assert_eq!(keys(&stats.card_types), [("Artifact", 1)]);
+        assert_eq!(keys(&stats.colors), [("colorless", 1)]);
+        assert_eq!(stats.curve_cards, 1);
+        assert_eq!(stats.mana_curve[1].count, 1);
+        assert_eq!(
+            keys(&stats.keywords),
+            [("Flash", 1)],
+            "keywords are the union over the printings"
+        );
+    }
+
+    #[test]
+    fn a_card_whose_only_printing_is_reversible_reads_its_first_face() {
+        let stats = fold("sld", &[reversible(1, "Sol Ring", "Artifact", "{1}")]);
+        assert_eq!(keys(&stats.card_types), [("Artifact", 1)]);
+        assert_eq!(stats.curve_cards, 1);
+        assert_eq!(stats.mana_curve[1].count, 1);
+        assert_eq!(stats.average_mana_value, Some(1.0));
+    }
+
+    #[test]
+    fn a_reversible_land_is_a_land_and_stays_off_the_curve() {
+        let stats = fold("sld", &[reversible(1, "Forest", "Basic Land — Forest", "")]);
+        assert_eq!(keys(&stats.colors), [("land", 1)]);
+        assert_eq!(keys(&stats.card_types), [("Land", 1)]);
+        assert_eq!(stats.curve_cards, 0);
+        assert!(stats.mana_curve.is_empty());
+    }
+
+    #[test]
+    fn a_joke_mana_value_lands_in_seven_plus_but_stays_out_of_the_average() {
+        let mut gleemax = row(1, "Gleemax");
+        gleemax.type_line = Some("Legendary Artifact".into());
+        gleemax.cmc = Some(1_000_000.0);
+        let mut draco = row(2, "Draco");
+        draco.cmc = Some(16.0);
+        let bear = row(3, "Bear");
+        let stats = fold("unh", &[gleemax, draco, bear]);
+        assert_eq!(stats.curve_cards, 3);
+        assert_eq!(stats.mana_curve[7].count, 2);
+        assert_eq!(stats.mana_curve[2].count, 1);
+        assert_eq!(stats.average_mana_value, Some(9.0), "(16 + 2) / 2");
+        // Only joke values: a curve but no average.
+        let mut alone = row(1, "Gleemax");
+        alone.cmc = Some(1_000_000.0);
+        let stats = fold("unh", &[alone]);
+        assert_eq!(stats.curve_cards, 1);
+        assert_eq!(stats.average_mana_value, None);
+    }
+
+    #[test]
+    fn never_cast_types_with_a_normal_layout_stay_off_the_curve() {
+        let lines = [
+            "Conspiracy",
+            "Artifact — Attraction",
+            "Artifact — Contraption",
+            "Stickers",
+            "Dungeon",
+            "Plane — Ravnica",
+            "Phenomenon",
+            "Ongoing Scheme",
+            "Vanguard",
+        ];
+        let mut rows: Vec<StatRow> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| StatRow {
+                type_line: Some((*line).into()),
+                cmc: Some(0.0),
+                ..row(i as i32 + 1, line)
+            })
+            .collect();
+        let mut walker = row(99, "Walker");
+        walker.type_line = Some("Legendary Planeswalker — Jace".into());
+        walker.cmc = Some(4.0);
+        rows.push(walker);
+        let stats = fold("tst", &rows);
+        assert_eq!(stats.curve_cards, 1, "only the planeswalker is cast");
+        assert_eq!(stats.mana_curve[0].count, 0);
+        assert_eq!(stats.mana_curve[4].count, 1);
+        // They still count in their card types.
+        assert!(keys(&stats.card_types).contains(&("Artifact", 2)));
     }
 
     #[test]

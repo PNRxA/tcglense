@@ -40,11 +40,13 @@ rarities: Array<SetStatBucket>,
 mana_curve: Array<SetStatBucket>, 
 /**
  * The cards the curve counts: not lands, not tokens / emblems / art cards and the other
- * non-cast layouts, and with a mana value.
+ * non-cast layouts or never-cast types (Conspiracy, Attraction, Contraption, Stickers,
+ * Dungeon, Plane, Phenomenon, Scheme, Vanguard), and with a mana value.
  */
 curve_cards: number, 
 /**
- * The curve cards' mean mana value; `null` when there are none.
+ * The curve cards' mean mana value, leaving out any above 16 (the highest of a real
+ * card — above it is an Un-card joke, still in `7+`); `null` when none is left.
  */
 average_mana_value: number | null, 
 /**
