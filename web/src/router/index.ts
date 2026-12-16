@@ -485,6 +485,14 @@ const router = createRouter({
       component: () => import('@/views/TrendsView.vue'),
       props: true,
     },
+    // Statistics: each game's reprint watch (most reprinted, due for a reprint, the Reserved
+    // List, price gaps). Public catalog data, no parameters.
+    {
+      path: '/stats/:game/reprints',
+      name: 'game-stats-reprints',
+      component: () => import('@/views/ReprintStatsView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and
