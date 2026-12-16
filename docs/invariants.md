@@ -2291,7 +2291,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   a linked placement is sent without `add_to_collection`; a `not_in_collection` refusal (read
   off `ApiError.code`, never the message) parks the request and the picker asks "add it to
   this binder **and** to your collection?" — only that explicit yes resends it with the flag.
-  Pages are derived client-side only (`lib/binderPages.ts`); a placement or removal marks every
+  A set/product import is the same rule (`composables/useBinderImport.ts`, both the import
+  dialog and create-with-import): sent without `add_to_collection`; when the dry run already
+  shows `uncovered > 0` (linked, `fill: "all"`) or the server answers `not_in_collection`, it
+  stops on "Add N cards to your collection?" and only `confirmAdd` resends with the flag. A
+  reserved pocket's "Place this card" is the ordinary placement (its consent included); a
+  position-less pick goes to the card's own gap and the next free slot skips gaps.
+  Pages are derived client-side only (`lib/binderPages.ts`, reserved slots counted via
+  `usedPositions`, so trailing gap pages are reachable); a placement or removal marks every
   other binder's detail stale (the missing flags span all linked binders) and a placement that
   added copies runs the collection's own invalidation (`composables/binderQueries.ts`). The
   cover colour is the one inline-style colour (`docs/design-system.md`).

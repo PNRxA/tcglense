@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { ArrowRightLeft, ExternalLink, ImageOff, Plus, Trash2 } from '@lucide/vue'
+import {
+  ArrowRightLeft,
+  Eraser,
+  ExternalLink,
+  ImageOff,
+  Plus,
+  SquarePlus,
+  Trash2,
+} from '@lucide/vue'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,7 +20,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import CardImage from '@/components/cards/CardImage.vue'
 import { useCurrency } from '@/composables/useCurrency'
-import type { BinderSlot } from '@/lib/api'
+import type { BinderReservedSlot, BinderSlot } from '@/lib/api'
 
 // One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
 // dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil sheen, its price, and for the owner a menu — view,
@@ -20,10 +28,15 @@ import type { BinderSlot } from '@/lib/api'
 // picked up, every other pocket is a drop target and a click lands it there (swapping with a
 // card already in it). `missing_from_collection` (owner's linked binder only) gets the warning
 // badge. Public binders pass `readonly`: a filled pocket is just a link to the card.
+// Reserved (an import's gap, owner only — the public read carries none): a dimmed, greyed ghost
+// of the card it waits for, in a dashed pocket, numbered — its menu places that card here (the
+// normal placement flow), puts another card here instead, or clears the gap.
 const props = defineProps<{
   game: string
   position: number
   pocket?: BinderSlot
+  /** The gap an import left here (only ever on an empty pocket). */
+  reserved?: BinderReservedSlot
   readonly?: boolean
   /** The position of the card currently picked up to move, if any. */
   moving?: number | null
@@ -38,6 +51,10 @@ const emit = defineEmits<{
   /** The drag is over — dropped (the drop has already landed it) or cancelled. */
   dragEnd: []
   drop: [position: number]
+  /** Place the reserved card into its gap. */
+  fill: [position: number]
+  /** Clear the gap (the pocket becomes plain empty). */
+  clear: [position: number]
 }>()
 
 const router = useRouter()
@@ -48,6 +65,13 @@ const isSource = computed(() => props.moving != null && props.moving === props.p
 const isTarget = computed(() => props.moving != null && props.moving !== props.position)
 const cardPath = computed(() => (card.value ? `/cards/${props.game}/cards/${card.value.id}` : ''))
 const label = computed(() => `Slot ${props.position + 1}`)
+const ghost = computed(() => (props.pocket ? null : (props.reserved?.card ?? null)))
+const ghostPath = computed(() =>
+  ghost.value ? `/cards/${props.game}/cards/${ghost.value.id}` : '',
+)
+const ghostLabel = computed(() =>
+  ghost.value ? `#${ghost.value.collector_number} ${ghost.value.name}` : '',
+)
 
 function onDragStart(event: DragEvent) {
   if (props.readonly || !props.pocket) return
@@ -85,8 +109,58 @@ function onDrop(event: DragEvent) {
       </span>
     </button>
 
+    <!-- Reserved pocket: a ghost of the card that goes here. -->
+    <template v-if="ghost">
+      <DropdownMenu v-if="!readonly">
+        <DropdownMenuTrigger
+          class="block w-full rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :aria-label="`Gap for ${ghostLabel} — ${label}, actions`"
+          data-reserved
+        >
+          <div
+            class="border-muted-foreground/50 relative rounded-[4.76%_/_3.42%] border border-dashed"
+          >
+            <div class="opacity-30 grayscale transition hover:opacity-60">
+              <CardImage
+                :game="game"
+                :id="ghost.id"
+                :name="ghost.name"
+                :has-image="ghost.has_image"
+              />
+            </div>
+            <span
+              class="bg-background/90 text-muted-foreground pointer-events-none absolute top-1 left-1 rounded px-1 text-[0.6rem] font-semibold tabular-nums shadow-sm"
+              >#{{ ghost.collector_number }}</span
+            >
+          </div>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-52">
+          <DropdownMenuLabel class="truncate">{{ ghost.name }}</DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem @click="emit('fill', position)">
+            <SquarePlus class="size-4" /> Place this card
+          </DropdownMenuItem>
+          <DropdownMenuItem @click="emit('add', position)">
+            <Plus class="size-4" /> Put another card here
+          </DropdownMenuItem>
+          <DropdownMenuItem @click="router.push(ghostPath)">
+            <ExternalLink class="size-4" /> View card
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem @click="emit('clear', position)">
+            <Eraser class="size-4" /> Clear gap
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <div
+        v-else
+        class="aspect-[61/85] rounded-[4.76%_/_3.42%] border border-dashed opacity-60"
+        aria-hidden="true"
+      />
+    </template>
+
     <!-- Empty pocket. -->
-    <template v-if="!pocket">
+    <template v-else-if="!pocket">
       <button
         v-if="!readonly"
         type="button"
@@ -191,7 +265,10 @@ function onDrop(event: DragEvent) {
       class="text-muted-foreground mt-1 flex items-center justify-between gap-1 px-0.5 text-[0.7rem]"
       :aria-hidden="pocket ? undefined : 'true'"
     >
-      <template v-if="pocket">
+      <span v-if="ghost && !readonly" class="truncate italic" :title="ghostLabel">{{
+        ghostLabel
+      }}</span>
+      <template v-else-if="pocket">
         <span class="truncate" :title="card?.name">{{ card?.name ?? '—' }}</span>
         <span v-if="price" class="shrink-0 tabular-nums">{{ price }}</span>
       </template>

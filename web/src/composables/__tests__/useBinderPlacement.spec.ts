@@ -138,4 +138,25 @@ describe('useBinderPlacement', () => {
     expect(await standalone.placement.place(sol, false)).toBe('failed')
     expect(standalone.placement.confirm.value).toBeNull()
   })
+
+  it('sends a card to its own gap unless the user picked a pocket, and skips gaps', async () => {
+    const drake = makeCard('drake', { name: 'Blue Drake' })
+    const binder = detail({ slots: [slot(0)], reserved: [{ position: 1, card: drake }] })
+    const { placement } = setup(binder)
+    placement.aim()
+    // The gap at 1 is not free.
+    expect(placement.target.value).toBe(2)
+    mocks.place.mockResolvedValueOnce({ positions: [1], added_to_collection: 0, binder })
+    await placement.place(drake, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'drake', foil: false, position: 1 }] }),
+    )
+    // A pocket the user chose wins over the gap.
+    placement.aim(5)
+    mocks.place.mockResolvedValueOnce({ positions: [5], added_to_collection: 0, binder })
+    await placement.place(drake, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'drake', foil: false, position: 5 }] }),
+    )
+  })
 })
