@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
-import { HeartPulse, Repeat2, Swords, Trophy, Zap } from '@lucide/vue'
+import { ChartColumn, HeartPulse, Repeat2, Swords, Trophy, Zap } from '@lucide/vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
@@ -12,7 +12,14 @@ import SessionRow from '@/components/life/SessionRow.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useLifeSessionsQuery, useStartLifeSessionMutation } from '@/composables/useLifeCounter'
 import type { StartLifeSessionBody } from '@/lib/api/life'
-import { leaguesPath, lifeDeckStatsPath, lifePath, lifeSessionPath, toolsPath } from '@/lib/tools'
+import {
+  leaguesPath,
+  lifeDeckStatsPath,
+  lifePath,
+  lifePlayStatsPath,
+  lifeSessionPath,
+  toolsPath,
+} from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 import { useLifeSetupStore } from '@/stores/lifeSetup'
@@ -136,9 +143,9 @@ usePageMeta({
         </section>
 
         <section>
-          <div class="mb-3 flex items-center justify-between">
+          <div class="mb-3 flex items-center justify-between gap-3">
             <h2 class="text-sm font-medium">Played</h2>
-            <div class="flex items-center gap-4">
+            <div class="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
               <RouterLink
                 :to="leaguesPath(game)"
                 class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
@@ -150,6 +157,12 @@ usePageMeta({
                 class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
               >
                 <Swords class="size-4" aria-hidden="true" /> Deck records
+              </RouterLink>
+              <RouterLink
+                :to="lifePlayStatsPath(game)"
+                class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
+              >
+                <ChartColumn class="size-4" aria-hidden="true" /> Play stats
               </RouterLink>
             </div>
           </div>

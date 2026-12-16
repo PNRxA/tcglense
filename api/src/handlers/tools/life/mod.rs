@@ -60,6 +60,7 @@ use crate::state::AppState;
 
 pub(crate) mod counters;
 mod events;
+mod play_stats;
 mod players;
 mod read;
 mod replay;
@@ -67,6 +68,7 @@ mod stats;
 mod write;
 
 pub use events::{adjust_life, undo_life_event};
+pub use play_stats::play_stats;
 pub use players::{add_player, remove_player, reorder_players, update_player};
 pub use read::{get_session, list_sessions};
 pub use stats::deck_records;
@@ -88,6 +90,7 @@ pub(crate) use write::{
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::tools::life::__path_<fn>`.
 pub use events::{__path_adjust_life, __path_undo_life_event};
+pub use play_stats::__path_play_stats;
 pub use players::{
     __path_add_player, __path_remove_player, __path_reorder_players, __path_update_player,
 };

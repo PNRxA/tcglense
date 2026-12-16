@@ -109,6 +109,7 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/tools/:game", Page::ShellOnly),
     ("/tools/:game/life", Page::ShellOnly),
     ("/tools/:game/life/decks", Page::ShellOnly),
+    ("/tools/:game/life/stats", Page::ShellOnly),
     ("/tools/:game/life/:sessionId", Page::ShellOnly),
     ("/tools/:game/leagues", Page::ShellOnly),
     ("/tools/:game/leagues/:leagueId", Page::ShellOnly),
