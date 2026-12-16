@@ -60,6 +60,7 @@ function trends(window: string): MarketTrends {
       pct_gainers: empty ? [] : [mover('c3', 'Percent Gainer', '1.00')],
       pct_losers: [],
       market: stats(),
+      total: { as_of: '2026-12-15', priced: 9, total_usd: '25.00' },
       by_rarity: empty ? [] : [{ key: 'rare', stats: stats() }],
       by_price_tier: empty ? [] : [{ key: 'under_1', stats: stats() }],
       sets_up: empty
@@ -88,6 +89,7 @@ function trends(window: string): MarketTrends {
       pct_gainers: [],
       pct_losers: [],
       market: stats({ priced: 2 }),
+      total: { as_of: '2026-12-15', priced: 3, total_usd: '180.00' },
     },
   }
 }
@@ -170,6 +172,13 @@ describe('TrendsView', () => {
     expect(text).toContain('By price tier')
     expect(text).toContain('Dummy Set')
     expect(text).toContain('at least 20 priced printings')
+    // The window-independent total beside the window's compared value, and why they differ.
+    expect(text).toContain('Total market value')
+    expect(text).toContain('$25.00')
+    expect(text).toContain('9 printings priced on')
+    expect(text).toContain('Compared value')
+    expect(text).toContain('$11.00')
+    expect(text).toContain('Compared value covers 4 of the 9 priced printings')
   })
 
   it('moves the window through the URL and refetches', async () => {
@@ -212,13 +221,19 @@ describe('TrendsView', () => {
     expect(wrapper.text()).toContain('Sealed Gainer')
     expect(wrapper.text()).not.toContain('By rarity')
     expect(wrapper.text()).not.toContain('Sets on the move')
-    expect(wrapper.text()).toContain('Products compared across both dates')
+    expect(wrapper.text()).toContain('3 products priced on')
+    expect(wrapper.text()).toContain('Compared value covers 2 of the 3 priced products')
   })
 
   it('renders the empty state when the history does not reach the window', async () => {
     const { router, wrapper } = await mountAt('/trends/mtg?window=year')
     expect(wrapper.text()).toContain('Not enough price history for this window yet.')
     expect(wrapper.text()).not.toContain('Biggest movers')
+    // The total doesn't depend on the window, so it still shows; the compared tile says why
+    // it has nothing.
+    expect(wrapper.text()).toContain('$25.00')
+    expect(wrapper.text()).toContain("doesn't reach back this far yet, so nothing is compared")
+    expect(wrapper.text()).not.toContain('Breadth')
     await wrapper
       .findAll('button')
       .find((b) => b.text() === 'Show the last 7 days')!
@@ -226,6 +241,21 @@ describe('TrendsView', () => {
     await flushPromises()
     expect(router.currentRoute.value.query).toEqual({})
     expect(wrapper.text()).toContain('Biggest movers')
+  })
+
+  it('degrades to the compared-only view for a body cached before `total` existed', async () => {
+    h.respond = (window) => {
+      const data = trends(window) as unknown as Record<string, Record<string, unknown>>
+      delete data.singles!.total
+      delete data.sealed!.total
+      return data
+    }
+    const { wrapper } = await mountAt('/trends/mtg')
+    const text = wrapper.text()
+    expect(text).not.toContain('Total market value')
+    expect(text).toContain('Compared value')
+    expect(text).toContain('Compared value covers 4 printings')
+    expect(text).toContain('Dollar Gainer')
   })
 
   it('shows an error state when the read fails', async () => {

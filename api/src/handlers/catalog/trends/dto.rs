@@ -50,9 +50,13 @@ pub struct SinglesTrends {
     pub pct_gainers: Vec<TrendCardMover>,
     /// Top losers by percent change, same floor.
     pub pct_losers: Vec<TrendCardMover>,
-    /// The whole market: every listed printing compared (priced at both dates and not excluded),
-    /// each counted once at its primary finish (regular when priced at both dates, else foil).
+    /// The window's **compared** market: every listed printing compared (priced at both dates
+    /// and not excluded), each counted once at its primary finish (regular when priced at both
+    /// dates, else foil). Like-for-like, so it covers fewer printings as the window lengthens —
+    /// `total` is the whole market.
     pub market: TrendStats,
+    /// The whole singles market on `latest`, the same for every window and floor.
+    pub total: MarketTotal,
     /// `market` split by rarity, known rarities first (common, uncommon, rare, mythic,
     /// special, bonus), only those present.
     pub by_rarity: Vec<TrendBucket>,
@@ -84,6 +88,26 @@ pub struct SealedTrends {
     /// Every product compared (priced at both dates and not excluded), counted once at its
     /// primary finish.
     pub market: TrendStats,
+    /// The whole sealed market on `latest`, the same for every window and floor.
+    pub total: MarketTotal,
+}
+
+/// A series' **total market value**: every item priced on the series' latest completely
+/// captured date, one copy each at its primary finish for a single date — regular when priced,
+/// else foil (singles: the listed printings only, so a folded foil-★ variant never counts on its
+/// own). Unlike `market`, nothing is paired: there is no baseline, so neither the
+/// released-after-baseline guard nor the implausible-pair guard applies, and the figure is the
+/// same whichever window or `min_price` is asked for.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MarketTotal {
+    /// The date it is priced on (`YYYY-MM-DD`): the series' `latest`, which `as_of` can trail
+    /// by one capture on the `day` window. `null` with no history at all.
+    pub as_of: Option<String>,
+    /// How many items are priced on `as_of`.
+    pub priced: u32,
+    /// Their summed price, 2-dp USD (`"0.00"` with no history).
+    pub total_usd: String,
 }
 
 /// One card printing's price movement in one finish.
