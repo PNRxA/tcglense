@@ -207,6 +207,19 @@ impl Dialect {
         }
     }
 
+    /// `game = ?` spelled so SQLite's planner **cannot** use an index on it (`+game`, the
+    /// documented unary-plus opt-out), for a scan that keyset-pages a whole game by primary
+    /// key (`… AND id > ? ORDER BY id LIMIT n`): with the equality indexable and no
+    /// `sqlite_stat1`, SQLite picks the `(game, …)` index and re-sorts the game in a temp
+    /// B-tree on every page. Postgres keeps the plain equality (it plans on statistics, and
+    /// unary plus is not defined on text). One `?`, renumbered by `placeholders`.
+    pub fn rowid_scan_game_eq(self) -> &'static str {
+        match self {
+            Dialect::Sqlite => "+cards.game = ?",
+            Dialect::Postgres => "cards.game = ?",
+        }
+    }
+
     /// Expression giving a format's legality status text ('' when absent). Contains a
     /// single `?` for the json key, renumbered by `placeholders`.
     pub fn legality_status_expr(self) -> &'static str {

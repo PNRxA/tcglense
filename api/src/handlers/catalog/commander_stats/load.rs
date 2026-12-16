@@ -1,9 +1,10 @@
 //! The commander landscape's database reads. Each is a bounded, single-table shape read once
 //! per epoch (`cache.rs`), never per request and never a per-row subplan:
 //!
-//! - **The commander scan** reads the listed printings (`catalog_cards`, so a folded foil-★
-//!   variant is out by construction) that a **sound prefilter** lets through, keyset-paged by
-//!   id ([`PAGE`] wide rows at a time), and cuts each to a compact [`Printing`] as it arrives
+//! - **The commander scan** reads the listed printings (`catalog_cards`' rows, so a folded
+//!   foil-★ variant is out by construction) that a **sound prefilter** lets through, keyset-paged
+//!   by id ([`PAGE`] wide rows at a time) as a primary-key walk ([`listed_printings`]: on SQLite
+//!   the game equality is kept off its index, else every page re-sorts the game), and cuts each to a compact [`Printing`] as it arrives
 //!   — the eligibility predicate is the deck rules' own Rust function
 //!   ([`can_lead_commander_deck`]), so it has to run here rather than in SQL. The prefilter
 //!   only narrows what reaches Rust and must never drop a row the predicate would accept: every
@@ -119,6 +120,31 @@ fn printing(model: &card::Model, set_dates: &HashMap<String, String>) -> Printin
     }
 }
 
+/// The listed printings of `game` — exactly [`catalog_cards`]'s rows (the game, no folded
+/// foil-★ variant) — spelled for a **primary-key walk**: the game equality goes through
+/// [`Dialect::rowid_scan_game_eq`], so SQLite pages by `id` (`SEARCH cards USING INTEGER
+/// PRIMARY KEY (rowid>?)`) instead of picking the `(game, …)` index and re-sorting the whole
+/// game in a temp B-tree on every page. Pinned by `scan_plan_tests`; the row set is pinned
+/// equal to `catalog_cards`' by the same tests.
+fn listed_printings(dialect: Dialect, game: &str) -> sea_orm::Select<card::Entity> {
+    card::Entity::find()
+        .filter(cust_vals(
+            dialect,
+            dialect.rowid_scan_game_eq(),
+            [game.to_string()],
+        ))
+        .filter(crate::scryfall::not_folded_foil_variant())
+}
+
+/// One keyset page of the commander scan: the prefiltered listed printings past `after`.
+fn scan_page(dialect: Dialect, game: &str, after: i32) -> sea_orm::Select<card::Entity> {
+    listed_printings(dialect, game)
+        .filter(could_lead(dialect))
+        .filter(card::Column::Id.gt(after))
+        .order_by_asc(card::Column::Id)
+        .limit(PAGE)
+}
+
 /// Every listed printing the prefilter lets through, judged and cut to a [`Printing`].
 pub(super) async fn scan_printings(
     db: &DatabaseConnection,
@@ -129,13 +155,7 @@ pub(super) async fn scan_printings(
     let mut printings = Vec::new();
     let mut after = i32::MIN;
     loop {
-        let page: Vec<card::Model> = catalog_cards(game)
-            .filter(could_lead(dialect))
-            .filter(card::Column::Id.gt(after))
-            .order_by_asc(card::Column::Id)
-            .limit(PAGE)
-            .all(db)
-            .await?;
+        let page: Vec<card::Model> = scan_page(dialect, game, after).all(db).await?;
         let full = page.len() as u64 == PAGE;
         if let Some(last) = page.last() {
             after = last.id;
@@ -259,4 +279,84 @@ pub(super) async fn link_printings(
     oracle_ids: &[String],
 ) -> Result<HashMap<String, String>, AppError> {
     Ok(representative_printings(db, game, oracle_ids).await?)
+}
+
+#[cfg(test)]
+mod scan_plan_tests {
+    use sea_orm::{ConnectionTrait, QueryTrait, Statement};
+
+    use super::*;
+    use crate::test_support::{insert_card, migrated_memory_db};
+
+    /// SQLite's `EXPLAIN QUERY PLAN` detail lines for `select`.
+    async fn plan(db: &DatabaseConnection, select: sea_orm::Select<card::Entity>) -> Vec<String> {
+        let built = select.build(db.get_database_backend());
+        let explain = Statement::from_sql_and_values(
+            db.get_database_backend(),
+            format!("EXPLAIN QUERY PLAN {}", built.sql),
+            built.values.map(|v| v.0).unwrap_or_default(),
+        );
+        db.query_all(explain)
+            .await
+            .expect("explain")
+            .iter()
+            .map(|row| row.try_get::<String>("", "detail").expect("detail"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_scan_walks_the_primary_key_without_a_temp_sort() {
+        let db = migrated_memory_db().await;
+        let lines = plan(&db, scan_page(Dialect::Sqlite, "mtg", 0)).await;
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("USING INTEGER PRIMARY KEY")),
+            "the page must seek by id: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("TEMP B-TREE")),
+            "no per-page re-sort of the game: {lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_scan_reads_exactly_the_listed_printings() {
+        let db = migrated_memory_db().await;
+        let base = insert_card(&db, "base").await;
+        let star = insert_card(&db, "star").await;
+        insert_card(&db, "other").await;
+        let mut folded: card::ActiveModel = card::Entity::find_by_id(star)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        sea_orm::ActiveModelTrait::update(
+            {
+                folded.folded_onto_id = sea_orm::Set(Some(base));
+                folded
+            },
+            &db,
+        )
+        .await
+        .unwrap();
+        let ids = |q: sea_orm::Select<card::Entity>| {
+            let db = &db;
+            async move {
+                let mut ids: Vec<i32> = q.all(db).await.unwrap().iter().map(|m| m.id).collect();
+                ids.sort_unstable();
+                ids
+            }
+        };
+        let game = crate::scryfall::GAME;
+        let listed = ids(listed_printings(Dialect::Sqlite, game)).await;
+        assert_eq!(listed, ids(catalog_cards(game)).await);
+        assert_eq!(listed.len(), 2, "the folded ★ is out");
+        assert!(
+            ids(listed_printings(Dialect::Sqlite, "nope"))
+                .await
+                .is_empty()
+        );
+    }
 }

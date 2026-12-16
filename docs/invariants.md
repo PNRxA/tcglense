@@ -3945,7 +3945,11 @@ Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
   which is what rewrites the card rows and imports the combos — with the `BODY_TTL` backstop
   (a follower's epoch never moves; a degraded epoch keys on the TTL alone), single-flight per
   game, errors never memoised. The reads are bounded: the keyset-paged prefiltered scan (each
-  wide row cut to a compact `Printing` as its page arrives), two `IS NOT NULL LIMIT 1` probes,
+  wide row cut to a compact `Printing` as its page arrives) — a **primary-key walk**: its game
+  equality is spelled `Dialect::rowid_scan_game_eq` (`+cards.game = ?` on SQLite), because an
+  indexable equality makes SQLite (no `sqlite_stat1`) pick the `(game, …)` index and re-sort the
+  whole game in a temp B-tree on every page; its rows stay exactly `catalog_cards`' (both pinned
+  by `commander_stats::load::scan_plan_tests`), two `IS NOT NULL LIMIT 1` probes,
   the flagged Game Changers, and `GROUP BY`s over `combos (game)` and `combo_pieces` (the
   per-card group on `idx_combo_pieces_game_oracle_id`). No parameters; public catalog cache group
   (CDN + `ETag`), per-IP `PublicCatalog` limited. Not an MCP tool.

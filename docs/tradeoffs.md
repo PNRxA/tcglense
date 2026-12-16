@@ -3369,6 +3369,13 @@ interesting decisions are the ones *not* taken:
   arrive) and judges each in Rust, once per epoch. The alternative — a stored
   `can_be_commander` column stamped at ingest — would be cheaper per read but is a migration
   plus an ingest coupling for a page computed hourly at most; revisit if the scan ever shows up.
+- **The scan spells its game filter unindexable on SQLite.** Paging a whole game by `id`
+  with `game = ?` indexable plans, on SQLite without statistics, as the `(game, …)` index plus
+  a temp B-tree per page (pages × N work); `+cards.game = ?` (through `db::Dialect`, Postgres
+  keeps the plain equality) turns it into a rowid range walk — measured about 4× faster over
+  the loop. Kept as keyset pages rather than one pass so neither a statement nor a held
+  connection spans the whole game. The trends card-meta scan pages the same way and likely has
+  the same plan; left alone here (not this feature's seam).
 - **The price epoch, not a catalog epoch.** Nothing here is a price, but the price epoch is the
   one invalidation signal that already moves when the sync tick (card sync + combo import)
   finishes; the backfill and foil enrichment also bump it, costing a few needless recomputes.

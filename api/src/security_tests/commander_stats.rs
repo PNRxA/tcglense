@@ -321,6 +321,34 @@ async fn one_count_per_card_by_the_deck_rules_and_commander_legality() {
             .to_string(),
     ));
     faces.update(db).await.unwrap();
+    // A reversible printing: no top-level type line or text at all, the faces carry both —
+    // the prefilter's `type_line IS NULL` arm, judged off the first face.
+    let reversible = legend(
+        &app,
+        "rev",
+        Legend {
+            oracle: Some("o-rev"),
+            name: "Elf Lord // Elf Lord",
+            type_line: None,
+            oracle_text: None,
+            identity: "G",
+            released: Some("2018-01-01"),
+            ..Legend::default()
+        },
+    )
+    .await;
+    let mut both_sides: card::ActiveModel = card::Entity::find_by_id(reversible)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    both_sides.layout = Set(Some("reversible_card".to_string()));
+    both_sides.card_faces = Set(Some(
+        r#"[{"name":"Elf Lord","type_line":"Legendary Creature — Elf","oracle_text":"Other Elves get +1/+1."},{"name":"Elf Lord","type_line":"Legendary Creature — Elf","oracle_text":"Other Elves get +1/+1."}]"#
+            .to_string(),
+    ));
+    both_sides.update(db).await.unwrap();
     legend(
         &app,
         "veh",
@@ -386,7 +414,7 @@ async fn one_count_per_card_by_the_deck_rules_and_commander_legality() {
     let (status, _, body) = send(&app, get(URI)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let commanders = &body["commanders"];
-    assert_eq!(commanders["total"], 5, "{commanders}");
+    assert_eq!(commanders["total"], 6, "{commanders}");
     assert_eq!(commanders["banned"], 1);
     assert_eq!(commanders["not_legal"], 1);
     assert_eq!(commanders["unknown_legality"], 1);
@@ -412,6 +440,12 @@ async fn one_count_per_card_by_the_deck_rules_and_commander_legality() {
     assert_eq!(red["undated"], 1);
     assert_eq!(red["unranked"], 2);
     assert_eq!(identity(&commanders["identities"], "W")["count"], 0);
+    let green = identity(&commanders["identities"], "G");
+    assert_eq!(
+        green["count"], 1,
+        "a face-only type line leads off its first face"
+    );
+    assert_eq!(green["by_year"][7], 1, "dated 2018 (years start at 2011)");
     assert_eq!(identity(&commanders["identities"], "W")["banned"], 1);
     // Ranks are loaded (some card carries one), Game Changers are not (no card is flagged).
     assert_eq!(commanders["ranked_available"], true);
