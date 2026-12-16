@@ -547,6 +547,15 @@ const router = createRouter({
       component: () => import('@/views/ReprintStatsView.vue'),
       props: true,
     },
+    // The stats hub's `precons` page: catalog-wide precon stats (`GET
+    // /api/games/{game}/stats/precons`). Unlike its shell-only siblings, the API serves its head
+    // (`Page::PreconStats`) from `preconStatsPageMeta`.
+    {
+      path: '/stats/:game/precons',
+      name: 'stats-precons',
+      component: () => import('@/views/PreconStatsView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and

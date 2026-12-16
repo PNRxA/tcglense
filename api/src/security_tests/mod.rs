@@ -96,6 +96,7 @@ mod play;
 mod play_join_races;
 mod play_sideboard;
 mod play_ws;
+mod precon_stats;
 mod precons;
 mod products;
 mod public_collection;

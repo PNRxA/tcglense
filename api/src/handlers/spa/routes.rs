@@ -32,6 +32,7 @@ pub(crate) enum Page {
     Rule,
     ReleasesHub,
     Releases,
+    PreconStats,
     /// A route the SPA renders entirely client-side (authed pages, tools, `/u/…`, OAuth
     /// consent, `/docs`, the catalog pages not covered above): today's shell, `200`.
     ShellOnly,
@@ -114,6 +115,8 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/stats/:game/tags/function", Page::ShellOnly),
     ("/stats/:game/tags/art", Page::ShellOnly),
     ("/stats/:game/reprints", Page::ShellOnly),
+    // The stats hub's one page with a server head (its siblings above are shell-only).
+    ("/stats/:game/precons", Page::PreconStats),
     ("/tools", Page::ShellOnly),
     ("/tools/:game", Page::ShellOnly),
     ("/tools/:game/life", Page::ShellOnly),

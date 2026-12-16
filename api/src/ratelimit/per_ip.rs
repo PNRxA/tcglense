@@ -452,6 +452,8 @@ mod tests {
             "/api/games/mtg/products/17/cards/sections",
             "/api/games/mtg/rules",
             "/api/games/mtg/rules/702.19b",
+            "/api/games/mtg/trends",
+            "/api/games/mtg/stats/precons",
         ] {
             assert_eq!(
                 IpRoute::from_path(catalog),

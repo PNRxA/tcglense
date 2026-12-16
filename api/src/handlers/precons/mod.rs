@@ -32,6 +32,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::entities::precon_deck;
+use crate::entities::precon_deck_card::PreconBoard;
 use crate::error::AppError;
 use crate::handlers::shared::valuation::format_cents;
 use crate::handlers::shared::{CardResponse, CollectionSummary, ProductResponse};
@@ -40,6 +41,8 @@ use crate::state::AppState;
 mod analysis;
 mod copy;
 mod read;
+/// Visible to the crate root so [`crate::state::AppState`] can hold the catalog stats' memo.
+pub(crate) mod stats;
 mod to_collection;
 
 pub use analysis::{
@@ -56,6 +59,7 @@ pub(crate) use analysis::{
 pub use copy::copy_precon_deck;
 pub use read::{card_precons, get_precon, list_precon_groups, list_precons, precon_facets};
 pub(crate) use read::{face_cards, search_precons};
+pub use stats::{__path_precon_catalog_stats, precon_catalog_stats};
 // The browse's filters and tile shaping, for the collection's "what can I build" ranking
 // (`handlers::collection::buildable`, issue #762) — the public payload itself never carries
 // a per-user field; that ranking is its own authed read.
@@ -343,6 +347,32 @@ pub(crate) fn precon_response(
         price_usd: model.price_cents.map(|cents| format_cents(cents.into())),
         face_card,
     }
+}
+
+/// The boards that make a precon's **deck proper** — the command zone and the mainboard, the
+/// copies `precon_decks.card_count` and the tile's `price_usd` count. The sideboard (extras a
+/// box ships beside the deck) is never part of it. Read by the collection's "what can I build"
+/// ranking (`handlers::collection::buildable`) and the catalog stats ([`stats`]).
+pub(crate) const DECK_PROPER_BOARDS: [PreconBoard; 2] = [PreconBoard::Commander, PreconBoard::Main];
+
+/// Which rebuild of a game's precon tables is live: the highest precon id (`None` when the
+/// game has none) — the tables are rebuilt wholesale, re-minting every id, so it moves with
+/// every rebuild. One indexed aggregate; the memo key of every precon-catalog fold.
+pub(crate) async fn precon_catalog_version(
+    state: &AppState,
+    game: &str,
+) -> Result<Option<i32>, AppError> {
+    use crate::entities::prelude::PreconDeck;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+
+    Ok(PreconDeck::find()
+        .select_only()
+        .column_as(precon_deck::Column::Id.max(), "version")
+        .filter(precon_deck::Column::Game.eq(game))
+        .into_tuple::<Option<i32>>()
+        .one(&state.db)
+        .await?
+        .flatten())
 }
 
 /// Load a precon by its slug for a game, or `404`. The slug is the identity, so this is the

@@ -23,6 +23,7 @@ describe('STATS_PAGES', () => {
       ['function-tags', 'Function tags', '/stats/mtg/function-tags'],
       ['tags', 'Browse tags', '/stats/mtg/tags/function'],
       ['reprints', 'Reprint watch', '/stats/mtg/reprints'],
+      ['precons', 'Preconstructed decks', '/stats/mtg/precons'],
     ])
   })
 
@@ -44,6 +45,7 @@ describe('STATS_PAGES', () => {
       ['function-tags', 'stats-function-tags', 'mtg', false],
       ['tags', 'stats-tags-function', 'mtg', false],
       ['reprints', 'stats-reprints', 'mtg', false],
+      ['precons', 'stats-precons', 'mtg', false],
     ])
   })
 })

@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { ChartPie, History, Repeat, Tags, TextSearch, Trophy } from '@lucide/vue'
+import { Boxes, ChartPie, History, Repeat, Tags, TextSearch, Trophy } from '@lucide/vue'
 
 // The catalog-statistics section's registry: where its pages live and the one list of them.
 // A registry rather than hand-written tiles, for the same reason `lib/tools.ts` is one — each
@@ -86,6 +86,15 @@ export const STATS_PAGES: readonly StatsPage[] = [
       'between printings.',
     icon: Repeat,
     to: (game) => statsPagePath(game, 'reprints'),
+  },
+  {
+    key: 'precons',
+    title: 'Preconstructed decks',
+    description:
+      'Every precon at once — the cards they ship most, releases by year and type, ' +
+      'colour-identity coverage and estimated value against MSRP.',
+    icon: Boxes,
+    to: (game) => statsPagePath(game, 'precons'),
   },
 ]
 

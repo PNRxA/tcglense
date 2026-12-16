@@ -20,9 +20,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use crate::handlers::decks::{identity_key, is_basic_land_type_line};
+use crate::handlers::decks::{identity_key, is_basic_land_printing};
 use crate::handlers::shared::valuation::cheapest_single_cents;
-use crate::scryfall::model::StoredFace;
 
 use super::BuildableSort;
 
@@ -83,15 +82,7 @@ impl CatalogRow {
     /// Whether this row's printing is a basic land: the top-level type line, else the first
     /// stored face's (an unparseable faces column reads as no line — not basic).
     fn is_basic_land(&self) -> bool {
-        if self.type_line.is_some() {
-            return is_basic_land_type_line(self.type_line.as_deref());
-        }
-        let faces: Vec<StoredFace> = self
-            .card_faces
-            .as_deref()
-            .and_then(|json| serde_json::from_str(json).ok())
-            .unwrap_or_default();
-        is_basic_land_type_line(faces.first().and_then(|f| f.type_line.as_deref()))
+        is_basic_land_printing(self.type_line.as_deref(), self.card_faces.as_deref())
     }
 }
 
