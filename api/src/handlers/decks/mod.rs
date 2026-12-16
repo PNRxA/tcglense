@@ -63,6 +63,10 @@ pub use analysis::{
     deck_bracket, deck_combos, deck_goldfish, deck_legality, deck_mana, deck_odds, deck_pricing,
     deck_roles, deck_stats, deck_suggestions, deck_tokens, list_deck_formats,
 };
+// The commander-eligibility predicate and the per-card legality reading, for the catalog's
+// commander landscape (`handlers::catalog::commander_stats`) — borrowed, never re-derived.
+pub(crate) use analysis::legality::{LegalityStatus, status_of};
+pub(crate) use analysis::rules::can_lead_commander_deck;
 pub use cards::{change_deck_card_printing, move_deck_card, set_deck_card};
 pub use containing::decks_containing_card;
 pub(crate) use containing::decks_containing_for;

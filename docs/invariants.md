@@ -2465,7 +2465,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **A page on the stats hub.** `/stats/{game}/precons` is the `precons` entry of
   `web/src/lib/statsPages.ts`' `STATS_PAGES` (its path `statsPagePath`, its heading the
   registry's title and description through `StatsSubpageHeader`, its trail Statistics → game)
-  and of `sitemap.rs`' `STATS_PAGES` — listed there once, never in a second loop. Unlike its
+  and of `sitemap.rs`' `STATS_PAGES` — listed there once, never in a second loop. Like the
+  Commander landscape (`Page::CommanderStats`) and unlike its
   shell-only siblings it keeps a server-rendered head (`Page::PreconStats`, ported from
   `preconStatsPageMeta` and pinned by the golden fixture). It is not an almanac page: the
   almanac's eligibility seam and catalog-epoch memo don't govern it.
@@ -4059,6 +4060,59 @@ Rationale: [`tradeoffs.md` § Catalog statistics (almanac)](./tradeoffs.md#catal
   not an MCP tool.
 
 Rationale: [`tradeoffs.md` § Reprint statistics](./tradeoffs.md#reprint-statistics).
+## Commander landscape
+
+- **"Can be a commander" is the deck rules' answer, never a second guess.**
+  `GET /api/games/{game}/stats/commander` (`handlers::catalog::commander_stats`) counts a card
+  when `decks::can_lead_commander_deck` — a thin `pub(crate)` wrapper over `rules::can_lead`
+  for the `commander` zone, the very check the deck legality verdict applies — accepts it on
+  `CardFacts::from` its row. No type-line guess, no curated list, no fork: a rules change (a new
+  way to lead) moves the deck verdict and these counts together. The SQL in front of it
+  (`commander_stats/load.rs` `could_lead`) is a **sound prefilter** only: it may let through
+  rows the predicate rejects, never drop one it accepts — every `can_lead` arm needs
+  `legendary` or `background` on the front type line or "can be your commander" in the text, so
+  the filter is those words in the stored type line / rules text (the trigram-indexed
+  `LOWER(COALESCE(col, ''))` spelling), the phrase in `card_faces` when the top-level text is
+  NULL, or a NULL top-level type line. A new `can_lead` arm that needs none of those words must
+  widen `could_lead` in the same change (pinned by
+  `security_tests::commander_stats::one_count_per_card_by_the_deck_rules_and_commander_legality`).
+- **Commander legality gates the count, and what it excludes is said.** A counted commander is
+  one whose `commander` legality (`decks::status_of`) is `legal` (`restricted` alike); an
+  eligible card that is `banned`, `not_legal` (tokens, Alchemy rebalances, art cards) or carries
+  no legality datum is only `banned` / `not_legal` / `unknown_legality` — never in a bucket, a
+  year or a popularity list — and the SPA prints those counts under the tiles.
+- **One count per card.** Printings fold by `decks::identity_key` (`oracle_id`, else the name;
+  a reversible printing already shares its card's oracle id since ingest) over the listed
+  printings (`catalog_cards`, so a folded foil-★ variant never counts or dates anything). A card
+  is a commander when **any** printing is eligible; its year is its earliest printing's (the
+  printing's `released_at`, else its set's), its rank the best any printing carries, its link
+  the newest non-reversible printing (smallest external id on a tie).
+- **All 32 identities, one order, every time.** Every identity list on the wire (commanders and
+  combos) holds all 32 colour identities in `identity.rs`'s order — colourless, then by colour
+  count, then WUBRG — so a zero is a finding, not a missing row; `sum(by_year) + undated = count`
+  per identity, `by_year` aligned with the contiguous `years`.
+- **Unavailable is never zero.** EDHREC ranks (`ranked_available`), the Game Changers flag
+  (`game_changers.available`) and the combo tables (`combos.available`, the shared
+  `combo_data_available` probe) each say whether the dataset is loaded at all; an unloaded one
+  answers empty lists and zero counts that the SPA replaces with "isn't loaded on this server"
+  — the combo readers' NULL ≠ `[]` stance. The popularity wording is the deck suggestions':
+  EDHREC's **global** rank, not strength or synergy.
+- **Computed once per epoch, never per request; the same for every visitor.** One body per game
+  in `AppState::commander_stats` (`commander_stats/cache.rs`, the trends memo pattern cut to one
+  body), keyed on the game's analytics **price epoch** — bumped at the end of every sync tick,
+  which is what rewrites the card rows and imports the combos — with the `BODY_TTL` backstop
+  (a follower's epoch never moves; a degraded epoch keys on the TTL alone), single-flight per
+  game, errors never memoised. The reads are bounded: the keyset-paged prefiltered scan (each
+  wide row cut to a compact `Printing` as its page arrives) — a **primary-key walk**: its game
+  equality is spelled `Dialect::rowid_scan_game_eq` (`+cards.game = ?` on SQLite), because an
+  indexable equality makes SQLite (no `sqlite_stat1`) pick the `(game, …)` index and re-sort the
+  whole game in a temp B-tree on every page; its rows stay exactly `catalog_cards`' (both pinned
+  by `commander_stats::load::scan_plan_tests`), two `IS NOT NULL LIMIT 1` probes,
+  the flagged Game Changers, and `GROUP BY`s over `combos (game)` and `combo_pieces` (the
+  per-card group on `idx_combo_pieces_game_oracle_id`). No parameters; public catalog cache group
+  (CDN + `ETag`), per-IP `PublicCatalog` limited. Not an MCP tool.
+
+Rationale: [`tradeoffs.md` § Commander landscape](./tradeoffs.md#commander-landscape).
 
 ## Artist and art-tag statistics
 

@@ -497,6 +497,14 @@ fn can_lead(card: &CardFacts, kind: CommandZoneKind) -> bool {
     kind == CommandZoneKind::Brawl && has_type(card, &["legendary", "planeswalker"])
 }
 
+/// Whether a card may lead a **Commander** deck — exactly the eligibility the `commander`
+/// format's command-zone check applies above, exposed for a reader outside the deck verdict
+/// (the catalog's commander landscape, `handlers::catalog::commander_stats`) so "can be a
+/// commander" means one thing.
+pub(crate) fn can_lead_commander_deck(card: &CardFacts) -> bool {
+    can_lead(card, CommandZoneKind::Commander)
+}
+
 /// Whether two cards may share a command zone (Partner and its cousins).
 fn pair_allowed(left: &CardFacts, right: &CardFacts) -> bool {
     let partnered =

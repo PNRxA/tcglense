@@ -941,6 +941,13 @@ pub fn build_router(state: AppState) -> Router {
         // Catalog artist & art-tag statistics (`handlers::catalog::artist_stats`): computed
         // once per catalog epoch and memoised in-process; the same for every visitor.
         .route("/api/games/{game}/stats/artists", get(artist_stats))
+        // The commander landscape (`handlers::catalog::commander_stats`): commanders per
+        // colour identity and by year, combos, Game Changers, popular commanders. Memoised
+        // per epoch, the same for every visitor — CDN + ETag cached with the rest.
+        .route(
+            "/api/games/{game}/stats/commander",
+            get(crate::handlers::catalog::commander_stats),
+        )
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))

@@ -16,6 +16,7 @@ use crate::email::Emailer;
 use crate::error::AppError;
 use crate::handlers::catalog::almanac::AlmanacCache;
 use crate::handlers::catalog::artist_stats::ArtistStatsCache;
+use crate::handlers::catalog::commander_stats::CommanderStatsCache;
 use crate::handlers::catalog::product_index_cache::ProductCardIndexCache;
 use crate::handlers::catalog::reprints::ReprintStatsCache;
 use crate::handlers::catalog::trends::MarketTrendsCache;
@@ -99,6 +100,9 @@ pub struct AppState {
     /// Process-local memo of the reprint statistics: one body per game, keyed on the game's
     /// price epoch. See `crate::handlers::catalog::reprints`.
     pub reprint_stats: Arc<ReprintStatsCache>,
+    /// Process-local memo of each game's commander landscape, keyed on its price epoch. See
+    /// `crate::handlers::catalog::commander_stats`.
+    pub commander_stats: Arc<CommanderStatsCache>,
     /// The live **play tables**: every online room with a socket on it, plus the state the
     /// socket loop mutates. Process-local by design — a table is a live conversation between
     /// the tabs connected to *this* instance, and the authoritative copy is written back to
@@ -224,6 +228,7 @@ impl AppState {
             precon_stats: Arc::new(PreconStatsCache::default()),
             almanac: Arc::new(AlmanacCache::default()),
             reprint_stats: Arc::new(ReprintStatsCache::default()),
+            commander_stats: Arc::new(CommanderStatsCache::default()),
             play: Arc::new(PlayRegistry::default()),
             fingerprint_index: Arc::new(RwLock::new(Arc::new(FingerprintIndex::default()))),
             artist_stats: Arc::new(ArtistStatsCache::default()),

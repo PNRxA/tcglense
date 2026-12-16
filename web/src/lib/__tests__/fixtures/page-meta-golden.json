@@ -1983,6 +1983,35 @@
         "noindex": true,
         "documentTitle": "Preconstructed decks · NOSUCHGAME statistics · TCGLense"
       }
+    },
+    {
+      "name": "commander landscape",
+      "page": "commanderStats",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering"
+      },
+      "expected": {
+        "title": "Magic: The Gathering commander landscape",
+        "description": "How many Magic: The Gathering cards can lead a Commander deck in each of the 32 colour identities and how that has grown by year — with the most popular commanders, the combo database by colour and bracket, and the Game Changers list.",
+        "canonicalPath": "/stats/mtg/commander",
+        "noindex": false,
+        "documentTitle": "Magic: The Gathering commander landscape · TCGLense"
+      }
+    },
+    {
+      "name": "commander landscape: unknown game (404)",
+      "page": "commanderStats",
+      "args": {
+        "game": "nosuchgame",
+        "gameName": "NOSUCHGAME",
+        "notFound": true
+      },
+      "expected": {
+        "title": "NOSUCHGAME commander landscape",
+        "noindex": true,
+        "documentTitle": "NOSUCHGAME commander landscape · TCGLense"
+      }
     }
   ]
 }

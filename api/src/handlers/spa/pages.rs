@@ -462,6 +462,21 @@ pub(crate) fn precon_stats(game: &str, game_name: &str) -> PageMeta {
     }
 }
 
+// ---------- Commander landscape ----------
+
+pub(crate) fn commander_stats(game: &str, game_name: &str) -> PageMeta {
+    PageMeta {
+        title: Some(format!("{game_name} commander landscape")),
+        description: Some(format!(
+            "How many {game_name} cards can lead a Commander deck in each of the 32 colour \
+             identities and how that has grown by year — with the most popular commanders, \
+             the combo database by colour and bracket, and the Game Changers list."
+        )),
+        canonical_path: Some(format!("/stats/{}/commander", encode_uri_component(game))),
+        ..PageMeta::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

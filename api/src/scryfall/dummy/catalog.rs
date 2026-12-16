@@ -167,6 +167,18 @@ const REMASTERED_SET: SetDef = SetDef {
 
 /// Collector numbers of the dummy Zeta Set cards: two in each of Scryfall's sections —
 /// Photocopy Cards (1–121), Photocopy Negatives (122–242), Color Banding Cards (243–363).
+/// The commander set (the commander landscape's offline seed): a handful of cards that can
+/// lead a Commander deck across several colour identities and printing years — each printing
+/// dated on its own, like the Secret Lair drops — plus one legendary land that can't, so
+/// `/stats/:game/commander` reads as a landscape rather than a single white pair.
+const COMMANDER_SET: SetDef = SetDef {
+    code: "dla",
+    name: "Dummy Legends Anthology",
+    set_type: "commander",
+    released: "2025-03-14",
+    parent: None,
+};
+
 const ZETA_SECTION_NUMBERS: [i32; 6] = [1, 2, 122, 123, 243, 244];
 
 /// Per-drop release dates for the dummy Secret Lair cards. Collector numbers 1-5 group into the
@@ -941,6 +953,183 @@ fn clone_part(part: &RelatedCard) -> RelatedCard {
     }
 }
 
+/// One seeded commander-set card: `(name, type line, rules text, identity, printed on,
+/// EDHREC rank, Commander legality)`.
+type CommanderSeed = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+    Option<i32>,
+    &'static str,
+);
+
+/// The [`COMMANDER_SET`] cards. Their Commander legality is stated, not drawn from
+/// [`dummy_legalities`]'s spread, so exactly one is banned. Every name sorts after the base
+/// set's `Dummy Black …` / `Dummy Blue …` / `Dummy Green …` cards, so the default
+/// (name-ordered) listing's first page — which many suites sample — is unchanged.
+const COMMANDER_SEEDS: &[CommanderSeed] = &[
+    (
+        "Dummy Paragon Archon",
+        "Legendary Creature — Archon",
+        "Flying",
+        &["W", "U"],
+        "2019-08-23",
+        Some(15),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Lich",
+        "Legendary Creature — Zombie Warlock",
+        "Deathtouch",
+        &["B", "G"],
+        "2021-04-23",
+        Some(220),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Fiend",
+        "Legendary Creature — Demon",
+        "Haste",
+        &["B", "R"],
+        "2025-03-14",
+        Some(980),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Sphinx",
+        "Legendary Creature — Sphinx",
+        "Flying",
+        &["W", "U", "B"],
+        "2023-02-03",
+        Some(64),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Warchief",
+        "Legendary Creature — Ogre Warrior",
+        "Trample",
+        &["R", "G"],
+        "2019-08-23",
+        None,
+        "legal",
+    ),
+    (
+        "Dummy Paragon Avatar",
+        "Legendary Creature — Avatar",
+        "Vigilance",
+        &["W", "U", "B", "R", "G"],
+        "2025-03-14",
+        Some(33),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Titan",
+        "Legendary Artifact Creature — Golem",
+        "Ward {2}",
+        &[],
+        "2021-04-23",
+        Some(120),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Sage",
+        "Legendary Planeswalker — Sage",
+        "Dummy Paragon Sage can be your commander.",
+        &["U"],
+        "2023-02-03",
+        Some(410),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Patron",
+        "Legendary Enchantment — Background",
+        "Commander creatures you own have lifelink.",
+        &["W"],
+        "2023-02-03",
+        None,
+        "legal",
+    ),
+    (
+        "Dummy Paragon Barge",
+        "Legendary Artifact — Vehicle",
+        "Crew 2",
+        &["R"],
+        "2025-03-14",
+        Some(700),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Druid",
+        "Legendary Creature — Elf Druid",
+        "{T}: Add {G}.",
+        &["G"],
+        "2021-04-23",
+        Some(51),
+        "legal",
+    ),
+    (
+        "Dummy Paragon Tyrant",
+        "Legendary Creature — Horror",
+        "Menace",
+        &["B"],
+        "2019-08-23",
+        Some(5),
+        "banned",
+    ),
+    (
+        "Dummy Paragon Citadel",
+        "Legendary Land",
+        "{T}: Add {C}.",
+        &[],
+        "2019-08-23",
+        None,
+        "legal",
+    ),
+];
+
+/// The [`COMMANDER_SET`]'s printings, numbered in [`COMMANDER_SEEDS`] order. The five-colour
+/// avatar is the seed's one Game Changer that can lead a deck (the reprinted relic is the
+/// other, which can't).
+fn commander_cards() -> Vec<ScryfallCard> {
+    COMMANDER_SEEDS
+        .iter()
+        .zip(1..)
+        .map(
+            |(&(name, type_line, text, identity, printed, rank, legality), n)| {
+                let mut card = SeedCard {
+                    external_id: card_id(COMMANDER_SET.code, n),
+                    oracle_id: Some(format!("dummy-oracle-legend-{n:04}")),
+                    name: name.to_string(),
+                    set_code: COMMANDER_SET.code,
+                    set_name: COMMANDER_SET.name,
+                    released: printed,
+                    collector_number: n.to_string(),
+                    rarity: "mythic",
+                    layout: "normal",
+                    mana_cost: Some("{4}".to_string()),
+                    cmc: Some(4.0),
+                    type_line: Some(type_line.to_string()),
+                    oracle_text: Some(text.to_string()),
+                    colors: identity.iter().map(|c| (*c).to_string()).collect(),
+                    prices: dummy_prices(n),
+                    card_faces: None,
+                }
+                .into_scryfall();
+                if let Some(legalities) = card.legalities.as_mut().and_then(|l| l.as_object_mut()) {
+                    for format in ["commander", "duel", "predh", "oathbreaker"] {
+                        legalities.insert(format.to_string(), legality.into());
+                    }
+                }
+                card.edhrec_rank = rank;
+                card.game_changer = Some(n == 6);
+                card
+            },
+        )
+        .collect()
+}
+
 /// The fabricated card list — the single source of truth for what gets seeded.
 pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
     let mut cards = Vec::new();
@@ -1064,6 +1253,16 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
 
     // The reprint statistics' cases, in two sets of their own.
     cards.extend(reprint_watch_cards());
+    // The commander set: the commander landscape's offline seed (see [`commander_cards`]).
+    cards.extend(commander_cards());
+    // The reprinted relic is on the Game Changers list (both printings, as upstream flags a
+    // card): a Game Changer that can't lead a deck, beside the avatar that can.
+    for card in cards
+        .iter_mut()
+        .filter(|c| c.oracle_id.as_deref() == Some(REPRINT_ORACLE_ID))
+    {
+        card.game_changer = Some(true);
+    }
 
     // Every other printing gets an artwork identity of its own (the reprint pair and base #1
     // keep theirs), so the artist statistics count artworks offline and the art-tag seed has
@@ -1090,6 +1289,7 @@ pub(super) fn dummy_sets(cards: &[ScryfallCard]) -> Vec<ScryfallSet> {
         &ZETA_SET,
         &ORIGINS_SET,
         &REMASTERED_SET,
+        &COMMANDER_SET,
     ]
     .into_iter()
     .map(|def| ScryfallSet {

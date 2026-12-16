@@ -19,6 +19,7 @@ import {
   RELEASES_HUB_META,
   RULES_HUB_META,
   cardPageMeta,
+  commanderStatsPageMeta,
   homePageMeta,
   keywordIndexPageMeta,
   keywordPageMeta,
@@ -86,6 +87,8 @@ function build(c: GoldenCase): PageMeta {
       return RELEASES_HUB_META
     case 'preconStats':
       return preconStatsPageMeta(a.game, a.gameName, a.notFound)
+    case 'commanderStats':
+      return commanderStatsPageMeta(a.game, a.gameName, a.notFound)
     default:
       throw new Error(`unknown golden page kind: ${c.page}`)
   }

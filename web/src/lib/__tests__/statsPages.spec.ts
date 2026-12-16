@@ -25,6 +25,7 @@ describe('STATS_PAGES', () => {
       ['reprints', 'Reprint watch', '/stats/mtg/reprints'],
       ['artists', 'Artists & art', '/stats/mtg/artists'],
       ['precons', 'Preconstructed decks', '/stats/mtg/precons'],
+      ['commander', 'Commander landscape', '/stats/mtg/commander'],
     ])
   })
 
@@ -48,6 +49,7 @@ describe('STATS_PAGES', () => {
       ['reprints', 'stats-reprints', 'mtg', false],
       ['artists', 'stats-artists', 'mtg', false],
       ['precons', 'stats-precons', 'mtg', false],
+      ['commander', 'commander-stats', 'mtg', false],
     ])
   })
 })

@@ -1,5 +1,15 @@
 import type { Component } from 'vue'
-import { Boxes, ChartPie, History, Palette, Repeat, Tags, TextSearch, Trophy } from '@lucide/vue'
+import {
+  Boxes,
+  ChartPie,
+  Crown,
+  History,
+  Palette,
+  Repeat,
+  Tags,
+  TextSearch,
+  Trophy,
+} from '@lucide/vue'
 
 // The catalog-statistics section's registry: where its pages live and the one list of them.
 // A registry rather than hand-written tiles, for the same reason `lib/tools.ts` is one — each
@@ -104,6 +114,15 @@ export const STATS_PAGES: readonly StatsPage[] = [
       'colour-identity coverage and estimated value against MSRP.',
     icon: Boxes,
     to: (game) => statsPagePath(game, 'precons'),
+  },
+  {
+    key: 'commander',
+    title: 'Commander landscape',
+    description:
+      'Every card that can lead a Commander deck, by colour identity and year — with the most ' +
+      'popular commanders, the combo database and the Game Changers list.',
+    icon: Crown,
+    to: (game) => statsPagePath(game, 'commander'),
   },
 ]
 

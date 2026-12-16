@@ -3359,6 +3359,41 @@ interesting decisions are the ones *not* taken:
   maintained (previous bullet). Cross-backend raw SQL through the `db::Dialect` placeholder seam
   (portable `SELECT … UNION ALL` bucket table; `||`/`COALESCE` like `encoded_snapshot`).
 
+## Commander landscape
+
+- **The eligibility predicate runs in Rust, so the scan reads candidate rows.** "Can be a
+  commander" is `rules::can_lead` over `CardFacts` (reminder text stripped, faces fallen back
+  to, a P/T box read off the row) — not something one SQL expression can restate without
+  forking it. So the endpoint reads the listed printings a sound `LIKE` prefilter lets through
+  (tens of thousands of wide rows for Magic, keyset-paged and cut to compact rows as they
+  arrive) and judges each in Rust, once per epoch. The alternative — a stored
+  `can_be_commander` column stamped at ingest — would be cheaper per read but is a migration
+  plus an ingest coupling for a page computed hourly at most; revisit if the scan ever shows up.
+- **The scan spells its game filter unindexable on SQLite.** Paging a whole game by `id`
+  with `game = ?` indexable plans, on SQLite without statistics, as the `(game, …)` index plus
+  a temp B-tree per page (pages × N work); `+cards.game = ?` (through `db::Dialect`, Postgres
+  keeps the plain equality) turns it into a rowid range walk — measured about 4× faster over
+  the loop. Kept as keyset pages rather than one pass so neither a statement nor a held
+  connection spans the whole game. The trends card-meta scan pages the same way and likely has
+  the same plan; left alone here (not this feature's seam).
+- **The price epoch, not a catalog epoch.** Nothing here is a price, but the price epoch is the
+  one invalidation signal that already moves when the sync tick (card sync + combo import)
+  finishes; the backfill and foil enrichment also bump it, costing a few needless recomputes.
+  A dedicated "catalog epoch" would need every catalog writer to bump it — a new coupling for
+  no visible gain, with `BODY_TTL` bounding staleness either way.
+- **Legal-only counts, with the excluded said aloud.** Counting every card the rules shape
+  accepts would include tokens, Alchemy rebalances and art cards (a legendary creature token is
+  "legendary creature"), and banned cards can't lead a real game. The headline is therefore
+  Commander-legal cards; the banned / not-legal / unknown-legality counts ride the response and
+  the page so nothing disappears silently.
+- **Dropped:** a cumulative "commanders that existed in year Y" per identity is derivable
+  client-side from `by_year` (the sparklines do it) and isn't sent; per-commander combo counts
+  and "commanders by EDHREC rank across all identities" were left out — the former is the
+  deck combos read's job, the latter would need more than the five per identity the body
+  carries to be correct (an identity's sixth can outrank another's first). Spellbook bracket
+  tags beyond `C`/`R` are shown as their code: this app names only what its combo panels
+  already name.
+
 ## Market trends
 
 - **Two date slices instead of per-item point seeks.** The collection movers point-seek each
