@@ -3911,6 +3911,41 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 
 Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
 
+## Set stats
+
+- **One definition of a set's printings and of their value.** `GET
+  /api/games/{game}/sets/{code}/stats` (`handlers::catalog::set_stats`) reads the set's rows
+  through `handlers::collection::set_grid_query` — the grid rows the collection's "missing from
+  this set" and the binder set import start from, so a folded foil-★ is never a printing of its
+  own — and values each at `shared::valuation::cheapest_single_cents` (the lower of regular and
+  foil; etched ignored; unpriced **counted, never $0**). Its `cost.total_usd` / `priced` /
+  `unpriced` therefore equal what `missing_totals_by_set` reports for a collection holding none
+  of the set (pinned by `security_tests/set_stats.rs`). Never a second printing or value rule.
+- **One narrow query, then a pure fold.** One bounded SeaORM read of a single set's grid rows,
+  narrowed to the columns the fold reads (`set_stats/load.rs`), then everything in Rust
+  (`set_stats/fold.rs`, unit-tested) — no per-row subplan, no raw SQL. Per request, no memo:
+  one set is bounded (the largest are a few thousand printings) and the public catalog CDN
+  group shields the origin.
+- **Every figure names its denominator.** Colour, curve, type, keywords and new-vs-reprint count
+  **distinct cards** (folded by `decks::identity_key` — `oracle_id`, else the name); rarity,
+  artists and cost count **printings**. Colour is identity with every land in a `land` bucket
+  (a partition of the cards); each card's facts come from the lowest-id printing carrying
+  each one, else the first stored face (`CardFacts::of` — a `reversible_card` printing stores
+  its type line and mana value per face only, and must never stand for the card); the curve
+  leaves out lands, the non-cast layouts (tokens, emblems, art cards, planes/schemes/vanguards)
+  and never-cast front types (`NON_CAST_TYPES`: Conspiracy, Attraction, Contraption, Stickers,
+  Dungeon, Plane, Phenomenon, Scheme, Vanguard) and a NULL mana value; the average leaves out
+  a mana value above 16 (an Un-card joke — still `7+` on the curve); a null reprint flag is
+  `unknown`, never new; a joint artist credit splits only with one artist id per name. A stat
+  the data can't support is empty or `null` (no curve, no cost, no reprint split), and the SPA
+  hides that section (`lib/setStats.ts` `statSections`) rather than draw a blank.
+- **The same for every visitor.** Public, in the public catalog cache group (`PUBLIC_CATALOG_CACHE`
+  + `ETag`), no auth read, catalog data only — the set page's owned/wanted counts stay their own
+  authed reads, never on this payload. `SetResponse` (which MCP `get_set` rides) is untouched;
+  there is no MCP tool for it.
+
+Rationale: [`tradeoffs.md` § Set stats](./tradeoffs.md#set-stats).
+
 ## Catalog statistics (almanac)
 
 - **One eligibility seam.** `GET /api/games/{game}/stats/{timeline,records,color-pie,function-tags}`

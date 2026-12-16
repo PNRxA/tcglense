@@ -8,7 +8,7 @@
 //! The handlers are split across submodules by concern — [`status`] (game list +
 //! import status), [`sets`] (sets, set cards, by-drop), [`cards`] (card lists +
 //! detail + other printings), [`prices`] (price history), [`releases`] (the release
-//! calendar), [`trends`] (the catalog-wide market trends), and [`image`] (the image proxy) — with the shared query params and card
+//! calendar), [`set_stats`] (one set's statistics), [`trends`] (the catalog-wide market trends), and [`image`] (the image proxy) — with the shared query params and card
 //! helpers kept here.
 
 use std::collections::HashMap;
@@ -53,6 +53,7 @@ mod releases;
 mod rules;
 mod rulings;
 mod scan;
+mod set_stats;
 mod sets;
 mod status;
 mod tags;
@@ -116,6 +117,7 @@ pub use rules::{get_rule, list_rules};
 pub(crate) use rulings::card_ruling_list;
 pub use rulings::card_rulings;
 pub use scan::scan_cards;
+pub use set_stats::set_stats;
 pub(crate) use sets::search_sets;
 pub use sets::{
     SetResponse, get_set, list_set_cards, list_set_drops, list_set_subtypes, list_sets, set_icon,
@@ -161,6 +163,7 @@ pub use releases::__path_list_releases;
 pub use rules::{__path_get_rule, __path_list_rules};
 pub use rulings::__path_card_rulings;
 pub use scan::__path_scan_cards;
+pub use set_stats::__path_set_stats;
 pub use sets::{
     __path_get_set, __path_list_set_cards, __path_list_set_drops, __path_list_set_subtypes,
     __path_list_sets,

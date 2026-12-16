@@ -3521,6 +3521,44 @@ interesting decisions are the ones *not* taken:
   history — exactly the full-history scan this design avoids. If wanted, it belongs in a
   per-day rollup written by the tick, not in a read.
 
+## Set stats
+
+- **Distinct cards for gameplay, printings for the collectible.** A set with five treatments of
+  one card would otherwise read as five creatures at that mana value, so colour, curve, type,
+  keywords and new-vs-reprint fold printings by identity first; rarity, artists and cost stay
+  per printing, because each treatment really is its own collectible with its own rarity,
+  painting and price. Both totals ride the payload and the panel says which is which, so a
+  percentage never hides its denominator. A card's facts are read across its printings, each
+  from the lowest-id printing that carries it, else the first stored face: printings of one
+  `oracle_id` share the gameplay facts, but not every printing *stores* them — a
+  `reversible_card` printing keeps its type line and mana value per face only, so letting it
+  stand for the card would file Sol Ring under `Other`, off the curve (keywords are the union
+  over the printings, since an empty list is stored as NULL); a card is **new** if any of its printings here
+  is flagged first-printed, so a later treatment carrying the reprint flag can't turn a card
+  first printed here into a reprint.
+- **Joke mana values stay out of the average.** Un-cards store absurd mana values (Gleemax:
+  1,000,000) that one card would let swamp the mean, so a value above 16 (Draco, the highest
+  of any real card) is still a `7+` on the curve but not averaged. Deck analysis doesn't need
+  this — a deck can't run Gleemax in any format it judges — a set's catalog can.
+- **Never-cast cards leave the curve by type as well as layout.** Conspiracies, Attractions,
+  Contraptions, Stickers, Dungeons and the casual formats' cards are often filed with layout
+  `normal` and a stored mana value of 0, which is not a cost; their front type words keep them
+  off the curve (they still count in their card types).
+- **Colour identity, with lands apart.** The stored `colors` is NULL on every transform /
+  modal double-faced card (Scryfall keeps colour per face), so identity is the only colour
+  field that is always right; it is also what the deck composition and the holdings breakdown
+  use. Identity would file a dual land as multicolour, so every land gets its own bucket — the
+  chart stays a partition of the cards and "multicolour" keeps meaning gold cards.
+- **Multi-typed cards count in each type** (the deck composition's rule, not the holdings
+  breakdown's first-type rule): "how many artifacts are in this set" should count the artifact
+  creatures. The panel says the counts can sum past the card total.
+- **The top-five share needs six priced printings.** With five or fewer priced, the "top five"
+  is every priced printing and the share is a meaningless 100% — so it is `null` and the panel
+  shows only the dearest printings.
+- **No memo.** Unlike the market trends (a whole-catalog pass), one set is a single bounded
+  read of a few thousand narrow rows at most; the CDN group already absorbs repeat traffic, so
+  a per-process cache would add invalidation (prices move each tick) for no measured gain.
+
 ## Catalog statistics (almanac)
 
 - **Joke sets are printings, not designs.** Un-sets and the like (`funny`) really were printed,
