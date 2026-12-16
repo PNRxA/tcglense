@@ -336,6 +336,9 @@ impl SeedCard {
             mtgo_id: (id_hash % 2 == 0).then_some(80_000 + id_hash),
             mtgo_foil_id: (id_hash % 2 == 0).then_some(80_001 + id_hash),
             arena_id: (id_hash % 4 == 0).then_some(60_000 + id_hash),
+            // A first printing unless [`dummy_cards`] stamps it a reprint (the catalog
+            // almanac's new-vs-reprint split reads the flag).
+            reprint: Some(false),
             // Parity fields the dummy catalog doesn't fabricate default to None/absent.
             ..Default::default()
         }
@@ -365,7 +368,7 @@ fn numbered_card(set: &SetDef, n: i32) -> ScryfallCard {
     let type_line = TYPES[idx % TYPES.len()];
     let oracle_text = ORACLE_TEXTS[idx % ORACLE_TEXTS.len()];
     let generic = (idx % 4) as i64 + 1;
-    SeedCard {
+    let mut card = SeedCard {
         external_id: card_id(set.code, n),
         oracle_id: None,
         name: format!("Dummy {} {}", color.name, noun),
@@ -383,8 +386,38 @@ fn numbered_card(set: &SetDef, n: i32) -> ScryfallCard {
         prices: dummy_prices(n),
         card_faces: None,
     }
-    .into_scryfall()
+    .into_scryfall();
+    // The creatures get a printed power/toughness and a keyword or two (the catalog almanac's
+    // creature-size and keyword figures, and the card page's P/T row). One Spirit in twelve
+    // has a `*` power, like a real characteristic-defining creature, which the almanac skips.
+    if type_line.starts_with("Creature") {
+        let power = if idx % 12 == 11 {
+            "*".to_string()
+        } else {
+            (generic + (idx % 3) as i64).to_string()
+        };
+        card.power = Some(power);
+        card.toughness = Some((generic + 1).to_string());
+        card.keywords = Some(
+            CREATURE_KEYWORDS[idx % CREATURE_KEYWORDS.len()]
+                .iter()
+                .map(|k| (*k).to_string())
+                .collect(),
+        );
+    }
+    card
 }
+
+/// The keyword abilities the seeded creatures cycle through. Deliberately not `Flying`,
+/// `Trample` or `Haste`: the `kw:` search tests insert their own cards with those and expect
+/// to be the only matches.
+const CREATURE_KEYWORDS: &[&[&str]] = &[
+    &["Vigilance"],
+    &["Deathtouch"],
+    &["Menace", "Reach"],
+    &["Lifelink", "Vigilance"],
+    &["Defender"],
+];
 
 /// A double-faced (transform) card, exercising the `card_faces` JSON path. No face
 /// carries an image, so it stays offline and `has_image` is false.
@@ -794,6 +827,7 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
     // release date — the newest printing, so it sorts first under the other. It also came
     // in an etched finish, so one seeded card carries the third finish.
     let mut newest_reprint = reprint_card(&UNIVERSE_SET, 13);
+    newest_reprint.reprint = Some(true);
     newest_reprint.finishes = Some(vec![
         "nonfoil".to_string(),
         "foil".to_string(),

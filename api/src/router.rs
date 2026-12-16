@@ -13,6 +13,10 @@ use axum::{
 };
 use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 
+use crate::handlers::catalog::{
+    almanac_color_pie, almanac_function_tags, almanac_records, almanac_timeline,
+};
+
 use crate::{
     error::AppError,
     handlers::{
@@ -914,6 +918,17 @@ pub fn build_router(state: AppState) -> Router {
         // epoch + precon rebuild and memoised in-process; the same for every visitor, so CDN +
         // ETag cached with the rest. `stats` is a new static sibling of `cards`/`sets`.
         .route("/api/games/{game}/stats/precons", get(precon_catalog_stats))
+        // The catalog almanac (`handlers::catalog::almanac`): catalog-shape statistics —
+        // the timeline, the records, the colour pie, the function tags — computed once per
+        // catalog epoch and memoised in-process; the same for every visitor, so CDN + ETag
+        // cached with the rest.
+        .route("/api/games/{game}/stats/timeline", get(almanac_timeline))
+        .route("/api/games/{game}/stats/records", get(almanac_records))
+        .route("/api/games/{game}/stats/color-pie", get(almanac_color_pie))
+        .route(
+            "/api/games/{game}/stats/function-tags",
+            get(almanac_function_tags),
+        )
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))

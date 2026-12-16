@@ -14,6 +14,7 @@ use crate::config::Config;
 use crate::currency::CurrencyRates;
 use crate::email::Emailer;
 use crate::error::AppError;
+use crate::handlers::catalog::almanac::AlmanacCache;
 use crate::handlers::catalog::product_index_cache::ProductCardIndexCache;
 use crate::handlers::catalog::trends::MarketTrendsCache;
 use crate::handlers::collection::PreconCatalogCache;
@@ -90,6 +91,9 @@ pub struct AppState {
     /// Process-local memo of the precon catalog stats: one body per game, keyed on the price
     /// epoch and the precon tables' rebuild. See `crate::handlers::precons::stats`.
     pub precon_stats: Arc<PreconStatsCache>,
+    /// Process-local memo of the catalog almanac's four bodies: one computation per game,
+    /// keyed on the game's price epoch. See `crate::handlers::catalog::almanac`.
+    pub almanac: Arc<AlmanacCache>,
     /// The live **play tables**: every online room with a socket on it, plus the state the
     /// socket loop mutates. Process-local by design — a table is a live conversation between
     /// the tabs connected to *this* instance, and the authoritative copy is written back to
@@ -210,6 +214,7 @@ impl AppState {
             precon_catalog: Arc::new(PreconCatalogCache::default()),
             market_trends: Arc::new(MarketTrendsCache::default()),
             precon_stats: Arc::new(PreconStatsCache::default()),
+            almanac: Arc::new(AlmanacCache::default()),
             play: Arc::new(PlayRegistry::default()),
             fingerprint_index: Arc::new(RwLock::new(Arc::new(FingerprintIndex::default()))),
             // Gate open by default (harnesses build over a migrated DB); `main.rs`
