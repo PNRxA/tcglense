@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { ChartPie, History, Trophy } from '@lucide/vue'
+import { ChartPie, History, Tags, TextSearch, Trophy } from '@lucide/vue'
 
 // The catalog-statistics section's registry: where its pages live and the one list of them.
 // A registry rather than hand-written tiles, for the same reason `lib/tools.ts` is one — each
@@ -59,6 +59,24 @@ export const STATS_PAGES: readonly StatsPage[] = [
       'colour’s cards.',
     icon: ChartPie,
     to: (game) => statsPagePath(game, 'color-pie'),
+  },
+  {
+    key: 'function-tags',
+    title: 'Function tags',
+    description:
+      'The whole function-tag vocabulary over the catalog — the most common tags, how they ' +
+      'have changed over the years, and by rarity and card type.',
+    icon: Tags,
+    to: (game) => statsPagePath(game, 'function-tags'),
+  },
+  {
+    key: 'tags',
+    title: 'Browse tags',
+    description:
+      'Search and sort every function tag and art tag, each with how many cards or artworks ' +
+      'carry it and a link to them.',
+    icon: TextSearch,
+    to: (game) => statsPagePath(game, 'tags/function'),
   },
 ]
 

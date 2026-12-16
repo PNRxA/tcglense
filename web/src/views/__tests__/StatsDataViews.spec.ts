@@ -235,7 +235,7 @@ describe('StatsRecordsView', () => {
 describe('StatsColorPieView', () => {
   it('reads the grid both ways and links each function to its card search', async () => {
     const wrapper = await mountView(StatsColorPieView)
-    const row = () => wrapper.find('tr[data-tag="removal"]')
+    const row = () => wrapper.find('tr[data-row="removal"]')
     expect(row().find('a').attributes('href')).toBe('/cards/mtg/cards?q=otag:removal')
     expect(row().findAll('td')[0]!.text()).toBe('75%')
     expect(row().findAll('td')[0]!.attributes('aria-label')).toBe(

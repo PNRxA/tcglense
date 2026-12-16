@@ -20,8 +20,10 @@ const props = withDefaults(
     toggleable?: boolean
     /** A short qualifier under the chart (e.g. how many creatures were averaged). */
     note?: string | null
+    /** Draw the legend under the chart — off when the `controls` slot names the series. */
+    legend?: boolean
   }>(),
-  { caption: null, partialYear: null, toggleable: false, note: null },
+  { caption: null, partialYear: null, toggleable: false, note: null, legend: true },
 )
 
 const hidden = ref<Set<string>>(new Set())
@@ -60,6 +62,7 @@ const tableRows = computed(() =>
   <section class="bg-card min-w-0 rounded-xl border p-4 shadow-sm">
     <h2 class="text-base font-semibold">{{ title }}</h2>
     <p v-if="caption" class="text-muted-foreground mt-0.5 text-sm">{{ caption }}</p>
+    <slot name="controls" />
 
     <YearChart
       class="mt-3"
@@ -72,10 +75,10 @@ const tableRows = computed(() =>
     />
 
     <div
-      v-if="series.length > 1 || partialYear != null || note"
+      v-if="(legend && series.length > 1) || partialYear != null || note"
       class="text-muted-foreground mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs"
     >
-      <template v-if="series.length > 1">
+      <template v-if="legend && series.length > 1">
         <component
           :is="toggleable ? 'button' : 'span'"
           v-for="s in series"

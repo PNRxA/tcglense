@@ -1,6 +1,11 @@
 import type { Ref } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
-import { getAlmanacColorPie, getAlmanacRecords, getAlmanacTimeline } from '@/lib/api'
+import {
+  getAlmanacColorPie,
+  getAlmanacFunctionTags,
+  getAlmanacRecords,
+  getAlmanacTimeline,
+} from '@/lib/api'
 import { STRUCTURAL_CATALOG_STALE_MS } from '@/lib/queryClient'
 
 // The catalog-statistics reads: public `useQuery`s, the game ref inside the key so a change
@@ -28,6 +33,14 @@ export function useAlmanacColorPie(game: Ref<string>) {
   return useQuery({
     queryKey: ['almanac', 'color-pie', game],
     queryFn: ({ signal }) => getAlmanacColorPie(game.value, signal),
+    staleTime: STRUCTURAL_CATALOG_STALE_MS,
+  })
+}
+
+export function useAlmanacFunctionTags(game: Ref<string>) {
+  return useQuery({
+    queryKey: ['almanac', 'function-tags', game],
+    queryFn: ({ signal }) => getAlmanacFunctionTags(game.value, signal),
     staleTime: STRUCTURAL_CATALOG_STALE_MS,
   })
 }

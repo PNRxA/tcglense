@@ -55,7 +55,7 @@ describe('StatsView', () => {
     const tiles = wrapper.findAll('a[data-stats-page]')
     expect(
       tiles.map((tile) => [tile.attributes('data-stats-page'), tile.attributes('href')]),
-    ).toEqual(STATS_PAGES.map((page) => [page.key, `/stats/mtg/${page.key}`]))
+    ).toEqual(STATS_PAGES.map((page) => [page.key, page.to('mtg')]))
     expect(tiles[2]!.text()).toContain('Colour pie in practice')
     // The trail back to the all-games hub.
     expect(wrapper.find('nav[aria-label="Breadcrumb"] a').attributes('href')).toBe('/stats')

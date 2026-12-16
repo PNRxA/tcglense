@@ -20,6 +20,8 @@ describe('STATS_PAGES', () => {
       ['timeline', 'Magic over time', '/stats/mtg/timeline'],
       ['records', 'Records', '/stats/mtg/records'],
       ['color-pie', 'Colour pie in practice', '/stats/mtg/color-pie'],
+      ['function-tags', 'Function tags', '/stats/mtg/function-tags'],
+      ['tags', 'Browse tags', '/stats/mtg/tags/function'],
     ])
   })
 
@@ -38,7 +40,18 @@ describe('STATS_PAGES', () => {
       ['timeline', 'stats-timeline', 'mtg', false],
       ['records', 'stats-records', 'mtg', false],
       ['color-pie', 'stats-color-pie', 'mtg', false],
+      ['function-tags', 'stats-function-tags', 'mtg', false],
+      ['tags', 'stats-tags-function', 'mtg', false],
     ])
+  })
+})
+
+describe('the tag browser routes', () => {
+  it('serves exactly the two vocabularies, each its own kind', () => {
+    const fn = router.resolve('/stats/mtg/tags/function')
+    const art = router.resolve('/stats/mtg/tags/art')
+    expect([fn.name, art.name]).toEqual(['stats-tags-function', 'stats-tags-art'])
+    expect(router.resolve('/stats/mtg/tags/nope').name).toBe('not-found')
   })
 })
 

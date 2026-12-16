@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
 import { Tags } from '@lucide/vue'
+import { RouterLink } from 'vue-router'
 import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import ColorPieGrid from '@/components/stats/ColorPieGrid.vue'
 import StatsMethodNote from '@/components/stats/StatsMethodNote.vue'
@@ -11,6 +12,7 @@ import { useAlmanacColorPie } from '@/composables/useAlmanac'
 import { useStatsSubpage } from '@/composables/useStatsSubpage'
 import { PIE_READINGS, humanise, type PieReading } from '@/lib/almanac'
 import { isNotFound } from '@/lib/pageMeta'
+import { statsPagePath } from '@/lib/statsPages'
 
 // What each colour actually does, by function tag: a heatmap read two ways — who gets an
 // effect, and how much of each colour does it. With no function tags imported the page says so
@@ -28,6 +30,7 @@ const readingNote = computed(() =>
     ? 'Each row: of the cards with that function, the share in each colour.'
     : 'Each column: of that colour’s non-land cards, the share with each function.',
 )
+const functionTagsPath = computed(() => statsPagePath(game.value, 'function-tags'))
 const missing = computed(() => (pie.value?.missing_tags ?? []).map(humanise).join(', '))
 </script>
 
@@ -66,6 +69,12 @@ const missing = computed(() => (pie.value?.missing_tags ?? []).map(humanise).joi
         <p class="text-muted-foreground mt-3 text-xs">
           Colours are a card's own (not its colour identity); multicolour is two or more. Each
           function links to a search for its cards, which lists every printing.
+        </p>
+        <p class="text-muted-foreground mt-1 text-xs">
+          These are a curated handful of tags. For every function tag in the Tagger vocabulary, see
+          <RouterLink :to="functionTagsPath" class="text-foreground underline">
+            function tags</RouterLink
+          >.
         </p>
         <p v-if="missing" class="text-muted-foreground mt-1 text-xs" data-test="missing-tags">
           Not in this server's tag data: {{ missing }}.

@@ -11,7 +11,7 @@ usePageMeta({
   title: 'Statistics',
   description:
     'The trading-card catalog by the numbers — how each game has grown over time, its record ' +
-    'holders, and how the colour pie plays out in the cards themselves.',
+    'holders, how the colour pie plays out in the cards, and every function and art tag.',
   canonicalPath: STATS_HUB_PATH,
 })
 </script>
@@ -22,6 +22,6 @@ usePageMeta({
     intro="Pick a game to explore its whole catalog by the numbers."
     :icon="ChartColumn"
     :path-for="statsPath"
-    :blurb="() => 'The game over time, catalog records and the colour pie in practice'"
+    :blurb="() => 'The game over time, records, the colour pie and the function-tag vocabulary'"
   />
 </template>

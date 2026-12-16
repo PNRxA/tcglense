@@ -518,6 +518,27 @@ const router = createRouter({
       component: () => import('@/views/StatsColorPieView.vue'),
       props: true,
     },
+    {
+      path: '/stats/:game/function-tags',
+      name: 'stats-function-tags',
+      component: () => import('@/views/StatsFunctionTagsView.vue'),
+      props: true,
+    },
+    // The tag browser: one view, two literal routes (one per Tagger vocabulary) rather than a
+    // `:kind(function|art)` param, so the API's route mirror (`spa/routes.rs`) can list both and
+    // any other kind is a plain 404.
+    {
+      path: '/stats/:game/tags/function',
+      name: 'stats-tags-function',
+      component: () => import('@/views/StatsTagsView.vue'),
+      props: (route) => ({ game: route.params.game, kind: 'function' }),
+    },
+    {
+      path: '/stats/:game/tags/art',
+      name: 'stats-tags-art',
+      component: () => import('@/views/StatsTagsView.vue'),
+      props: (route) => ({ game: route.params.game, kind: 'art' }),
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and
