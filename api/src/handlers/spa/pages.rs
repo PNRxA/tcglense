@@ -448,9 +448,10 @@ pub(crate) fn releases(game: &str, game_name: &str) -> PageMeta {
 
 // ---------- Precon catalog stats ----------
 
+/// The stats hub's `precons` page — titled like its shell-only siblings (`useStatsSubpage`).
 pub(crate) fn precon_stats(game: &str, game_name: &str) -> PageMeta {
     PageMeta {
-        title: Some(format!("Preconstructed deck stats — {game_name}")),
+        title: Some(format!("Preconstructed decks · {game_name} statistics")),
         description: Some(format!(
             "Stats across every {game_name} preconstructed deck — the cards printed in the most \
              precons, decks released per year by type, colour-identity coverage, and estimated \

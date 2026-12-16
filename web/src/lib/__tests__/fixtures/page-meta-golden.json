@@ -1963,11 +1963,11 @@
         "gameName": "Magic: The Gathering"
       },
       "expected": {
-        "title": "Preconstructed deck stats — Magic: The Gathering",
+        "title": "Preconstructed decks · Magic: The Gathering statistics",
         "description": "Stats across every Magic: The Gathering preconstructed deck — the cards printed in the most precons, decks released per year by type, colour-identity coverage, and estimated value against MSRP, on TCGLense.",
         "canonicalPath": "/stats/mtg/precons",
         "noindex": false,
-        "documentTitle": "Preconstructed deck stats — Magic: The Gathering · TCGLense"
+        "documentTitle": "Preconstructed decks · Magic: The Gathering statistics · TCGLense"
       }
     },
     {
@@ -1979,9 +1979,9 @@
         "notFound": true
       },
       "expected": {
-        "title": "Preconstructed deck stats — NOSUCHGAME",
+        "title": "Preconstructed decks · NOSUCHGAME statistics",
         "noindex": true,
-        "documentTitle": "Preconstructed deck stats — NOSUCHGAME · TCGLense"
+        "documentTitle": "Preconstructed decks · NOSUCHGAME statistics · TCGLense"
       }
     }
   ]

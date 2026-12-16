@@ -223,7 +223,22 @@ describe('PreconStatsView', () => {
   it('shows a not-found notice for an unknown game', async () => {
     h.respond = () => Promise.reject(new ApiError('not found', 404))
     const wrapper = await mountAt('nope')
-    expect(wrapper.text()).toContain("There's no game “nope” here.")
+    expect(wrapper.text()).toContain("There's no game called “nope” in the catalog.")
+    expect(wrapper.find('[data-test="browse-precons"]').exists()).toBe(false)
+  })
+
+  it('opens like its sibling stats pages: the stats trail, the registry wording, a way back', async () => {
+    const wrapper = await mountAt()
+    const crumbs = wrapper.find('nav[aria-label="Breadcrumb"]')
+    expect(crumbs.text()).toContain('Statistics')
+    expect(crumbs.text()).toContain('Magic')
+    expect(crumbs.text()).toContain('Preconstructed decks')
+    const crumbLinks = crumbs.findAll('a').map((a) => a.attributes('href'))
+    expect(crumbLinks).toEqual(['/stats', '/stats/mtg'])
+    expect(wrapper.find('h1').text()).toBe('Preconstructed decks')
+    expect(wrapper.find('[data-test="browse-precons"]').attributes('href')).toBe(
+      '/decks/mtg/precons',
+    )
   })
 
   it('shows a retry message when the read fails', async () => {

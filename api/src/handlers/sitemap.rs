@@ -304,14 +304,6 @@ fn pages_body(base: &str) -> String {
     for game in catalog::GAMES {
         push_url(&mut body, &format!("{base}/trends/{}", game.id), None);
     }
-    // Each game's precon catalog stats — a public, canonical, parameterless page.
-    for game in catalog::GAMES {
-        push_url(
-            &mut body,
-            &format!("{base}/stats/{}/precons", game.id),
-            None,
-        );
-    }
     // Catalog statistics: the all-games hub, each game's landing and its stats pages — public,
     // canonical, parameter-free pages over the almanac, so every level is advertised.
     push_url(&mut body, &format!("{base}/stats"), None);
@@ -330,13 +322,14 @@ fn pages_body(base: &str) -> String {
 /// `web/src/lib/statsPages.ts` plus the tag browser's second vocabulary (each also a `ROUTES`
 /// row in `spa/routes.rs`). The tag browser's search, sort and later pages ride the query
 /// string and share the bare path's canonical, so only the bare paths are listed.
-const STATS_PAGES: [&str; 6] = [
+const STATS_PAGES: [&str; 7] = [
     "timeline",
     "records",
     "color-pie",
     "function-tags",
     "tags/function",
     "tags/art",
+    "precons",
 ];
 
 /// Every card set's detail page, across all games, plus every sealed-catalog set that
@@ -1008,21 +1001,6 @@ mod tests {
     }
 
     #[test]
-    fn pages_body_covers_the_precon_stats() {
-        let body = pages_body("https://x.test");
-        for game in catalog::GAMES {
-            assert!(
-                body.contains(&format!(
-                    "<loc>https://x.test/stats/{}/precons</loc>",
-                    game.id
-                )),
-                "missing precon stats for {}",
-                game.id
-            );
-        }
-    }
-
-    #[test]
     fn pages_body_covers_the_catalog_statistics() {
         let body = pages_body("https://x.test");
         assert!(body.contains("<loc>https://x.test/stats</loc>"));
@@ -1035,6 +1013,7 @@ mod tests {
                 "function-tags",
                 "tags/function",
                 "tags/art",
+                "precons",
             ] {
                 assert!(
                     body.contains(&format!(
@@ -1045,6 +1024,15 @@ mod tests {
                     game.id
                 );
             }
+            // Listed exactly once, whichever list a page sits in.
+            assert_eq!(
+                body.matches(&format!(
+                    "<loc>https://x.test/stats/{}/precons</loc>",
+                    game.id
+                ))
+                .count(),
+                1,
+            );
         }
     }
 

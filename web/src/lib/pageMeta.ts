@@ -352,12 +352,14 @@ export function releasesPageMeta(game: string, gameName: string, notFound = fals
 
 // ---------- Precon catalog stats ----------
 
-/** A game's preconstructed-deck catalog stats. `notFound` = the game isn't in the loaded games
- * registry (the API answers that URL a real 404): `noindex`, with no canonical. */
+/** A game's preconstructed-deck catalog stats — the stats hub's `precons` page, titled like its
+ * siblings (`useStatsSubpage`: `<page> · <game> statistics`). `notFound` = the game isn't in the
+ * loaded games registry (the API answers that URL a real 404): `noindex`, with no canonical. */
 export function preconStatsPageMeta(game: string, gameName: string, notFound = false): PageMeta {
-  if (notFound) return { title: `Preconstructed deck stats — ${gameName}`, noindex: true }
+  const title = `Preconstructed decks · ${gameName} statistics`
+  if (notFound) return { title, noindex: true }
   return {
-    title: `Preconstructed deck stats — ${gameName}`,
+    title,
     description:
       `Stats across every ${gameName} preconstructed deck — the cards printed in the most ` +
       `precons, decks released per year by type, colour-identity coverage, and estimated ` +

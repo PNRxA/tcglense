@@ -2462,6 +2462,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   no-store` (no `ETag`) and never kept (`stats::compute_consistent`, `cache::Snapshot`). No auth extractor, no parameter, public catalog cache group (CDN +
   `ETag`), per-IP `PublicCatalog`. The reads stay bounded (header rows, products by id, the
   deck-proper rows a chunk of decks at a time); never a per-row subplan. Not an MCP tool.
+- **A page on the stats hub.** `/stats/{game}/precons` is the `precons` entry of
+  `web/src/lib/statsPages.ts`' `STATS_PAGES` (its path `statsPagePath`, its heading the
+  registry's title and description through `StatsSubpageHeader`, its trail Statistics → game)
+  and of `sitemap.rs`' `STATS_PAGES` — listed there once, never in a second loop. Unlike its
+  shell-only siblings it keeps a server-rendered head (`Page::PreconStats`, ported from
+  `preconStatsPageMeta` and pinned by the golden fixture). It is not an almanac page: the
+  almanac's eligibility seam and catalog-epoch memo don't govern it.
 
 ## Price alerts and release heads-ups
 

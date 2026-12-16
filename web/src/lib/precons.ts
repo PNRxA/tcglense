@@ -1,4 +1,5 @@
 import type { DeckCardEntry, DeckSection, PreconCardEntry } from '@/lib/api'
+import { statsPagePath } from '@/lib/statsPages'
 
 // A precon's cards, in the shape the deck views already render.
 //
@@ -26,9 +27,10 @@ export function preconPath(game: string, slug: string): string {
   return `${preconsPath(game)}/${encodeURIComponent(slug)}`
 }
 
-/** A game's precon catalog stats page (`GET /api/games/{game}/stats/precons`). */
+/** A game's precon catalog stats page (`GET /api/games/{game}/stats/precons`) — the stats
+ *  hub's `precons` entry (`lib/statsPages`), so the path is built the way its siblings' are. */
 export function preconStatsPath(game: string): string {
-  return `/stats/${encodeURIComponent(game)}/precons`
+  return statsPagePath(game, 'precons')
 }
 
 /** The boards a published decklist is stated in, in reading order. */

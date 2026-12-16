@@ -124,8 +124,12 @@ pub(crate) async fn resolve(
             None => Outcome::NotFound,
             Some(g) => {
                 let meta = pages::precon_stats(g.id, g.name);
-                let summary = Summary::new(format!("Preconstructed deck stats — {}", g.name))
+                let summary = Summary::new(format!("{} preconstructed deck statistics", g.name))
                     .para(meta.description.clone().unwrap_or_default())
+                    .item(Item::link(
+                        format!("{} statistics", g.name),
+                        format!("/stats/{}", g.id),
+                    ))
                     .item(Item::link(
                         format!("{} preconstructed decks", g.name),
                         format!("/decks/{}/precons", g.id),

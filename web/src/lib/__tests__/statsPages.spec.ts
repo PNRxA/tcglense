@@ -22,6 +22,7 @@ describe('STATS_PAGES', () => {
       ['color-pie', 'Colour pie in practice', '/stats/mtg/color-pie'],
       ['function-tags', 'Function tags', '/stats/mtg/function-tags'],
       ['tags', 'Browse tags', '/stats/mtg/tags/function'],
+      ['precons', 'Preconstructed decks', '/stats/mtg/precons'],
     ])
   })
 
@@ -42,6 +43,7 @@ describe('STATS_PAGES', () => {
       ['color-pie', 'stats-color-pie', 'mtg', false],
       ['function-tags', 'stats-function-tags', 'mtg', false],
       ['tags', 'stats-tags-function', 'mtg', false],
+      ['precons', 'stats-precons', 'mtg', false],
     ])
   })
 })

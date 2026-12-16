@@ -539,12 +539,12 @@ const router = createRouter({
       component: () => import('@/views/StatsTagsView.vue'),
       props: (route) => ({ game: route.params.game, kind: 'art' }),
     },
-    // Precon catalog stats: the cards the most precons run, decks per year / type / colour
-    // identity, and estimated value vs MSRP (`GET /api/games/{game}/stats/precons`). Public and
-    // indexable; the API serves its head (`Page::PreconStats`) from `preconStatsPageMeta`.
+    // The stats hub's `precons` page: catalog-wide precon stats (`GET
+    // /api/games/{game}/stats/precons`). Unlike its shell-only siblings, the API serves its head
+    // (`Page::PreconStats`) from `preconStatsPageMeta`.
     {
       path: '/stats/:game/precons',
-      name: 'game-precon-stats',
+      name: 'stats-precons',
       component: () => import('@/views/PreconStatsView.vue'),
       props: true,
     },

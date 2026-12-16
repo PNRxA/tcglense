@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Layers } from '@lucide/vue'
-import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import { ArrowRight } from '@lucide/vue'
 import PreconIdentitySpread from '@/components/precons/stats/PreconIdentitySpread.vue'
 import PreconStaples from '@/components/precons/stats/PreconStaples.vue'
 import PreconStatsSkeleton from '@/components/precons/stats/PreconStatsSkeleton.vue'
@@ -10,64 +9,53 @@ import PreconStatsSummary from '@/components/precons/stats/PreconStatsSummary.vu
 import PreconValuableCards from '@/components/precons/stats/PreconValuableCards.vue'
 import PreconValueVsMsrp from '@/components/precons/stats/PreconValueVsMsrp.vue'
 import PreconYearChart from '@/components/precons/stats/PreconYearChart.vue'
+import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
+import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { useGameName, useUnknownGame } from '@/composables/useCatalog'
 import { usePreconCatalogStatsQuery } from '@/composables/usePrecons'
-import { ApiError } from '@/lib/api'
-import { pageMetaOptions, preconStatsPageMeta } from '@/lib/pageMeta'
+import { isNotFound, pageMetaOptions, preconStatsPageMeta } from '@/lib/pageMeta'
 import { preconsPath } from '@/lib/precons'
 import { usePageMeta } from '@/lib/seo'
+import { statsPage } from '@/lib/statsPages'
 
-// The precon catalog stats page (`GET /api/games/{game}/stats/precons`): the cards Wizards
+// The stats hub's `precons` page (`GET /api/games/{game}/stats/precons`): the cards Wizards
 // keeps putting in precons, decks per year and type, the colour-identity spread, estimated
 // value against MSRP and the priciest printings shipped. Public and the same for every visitor;
-// one read, no view state. The sections are presentational (`components/precons/stats/`), the
-// shaping is `lib/preconStats`. The head wording is `lib/pageMeta`'s, mirrored by the API's
-// server-rendered head; an unknown game is a soft 404 there and a not-found notice here.
+// one read, no view state. It opens like its sibling stats pages (`StatsSubpageHeader`: the
+// trail back to the game's stats landing, the registry tile's own title and description) but
+// keeps its own head: `lib/pageMeta`'s wording, which the API mirrors in the server-rendered
+// head (the siblings are shell-only server-side). The sections are presentational
+// (`components/precons/stats/`), the shaping is `lib/preconStats`. An unknown game is a soft 404
+// there and the stats pages' shared not-found notice here.
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
+const page = statsPage('precons')
 const gameName = useGameName(game)
-const unknownGame = useUnknownGame(game)
-
-usePageMeta(
-  pageMetaOptions(() => preconStatsPageMeta(game.value, gameName.value, unknownGame.value)),
-)
+const unknownInRegistry = useUnknownGame(game)
 
 const query = usePreconCatalogStatsQuery(game)
 const stats = computed(() => query.data.value ?? null)
-const notFound = computed(
-  () =>
-    unknownGame.value ||
-    (query.error.value instanceof ApiError && query.error.value.status === 404),
-)
+const notFound = computed(() => unknownInRegistry.value || isNotFound(query.error.value))
+
+usePageMeta(pageMetaOptions(() => preconStatsPageMeta(game.value, gameName.value, notFound.value)))
 </script>
 
 <template>
   <div class="mx-auto max-w-6xl px-4 py-10">
-    <PageBreadcrumbs
-      :items="[
-        { label: 'Decks', to: '/decks' },
-        { label: gameName, to: `/decks/${game}` },
-        { label: 'Preconstructed', to: preconsPath(game) },
-        { label: 'Stats' },
-      ]"
-    />
+    <StatsSubpageHeader :game="game" :game-name="gameName" :page="page">
+      <template v-if="!notFound" #actions>
+        <RouterLink
+          :to="preconsPath(game)"
+          class="text-primary inline-flex items-center gap-1 text-sm font-medium hover:underline"
+          data-test="browse-precons"
+        >
+          Browse preconstructed decks
+          <ArrowRight class="size-4" aria-hidden="true" />
+        </RouterLink>
+      </template>
+    </StatsSubpageHeader>
 
-    <header class="mb-6">
-      <h1 class="text-3xl font-semibold tracking-tight">
-        Preconstructed deck stats — {{ gameName }}
-      </h1>
-      <p v-if="!notFound" class="text-muted-foreground mt-2 text-sm">
-        Across every {{ gameName }} preconstructed deck: the cards in the most precons, releases by
-        year and type, colour-identity coverage, and estimated value against MSRP.
-      </p>
-    </header>
-
-    <div v-if="notFound" class="bg-card rounded-xl border px-6 py-16 text-center">
-      <p class="font-medium">There's no game “{{ game }}” here.</p>
-      <RouterLink to="/precons" class="text-primary mt-2 inline-block text-sm hover:underline">
-        Browse preconstructed decks by game
-      </RouterLink>
-    </div>
+    <StatsUnknownGame v-if="notFound" :game="game" />
     <PreconStatsSkeleton v-else-if="query.isPending.value" />
     <p v-else-if="query.isError.value || !stats" class="text-destructive py-12">
       Couldn't load preconstructed deck stats. Please retry.
@@ -76,7 +64,7 @@ const notFound = computed(
       v-else-if="stats.deck_count === 0"
       class="bg-card flex flex-col items-center rounded-xl border px-6 py-16 text-center"
     >
-      <Layers class="text-muted-foreground size-8" aria-hidden="true" />
+      <component :is="page.icon" class="text-muted-foreground size-8" aria-hidden="true" />
       <p class="mt-3 font-medium">No preconstructed decks for {{ gameName }} yet.</p>
       <p class="text-muted-foreground mt-1 max-w-md text-sm">
         Decklists arrive with the sealed-product sync; the stats fill in once there are some.

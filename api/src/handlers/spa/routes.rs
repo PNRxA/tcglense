@@ -106,7 +106,6 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     // Public and indexable, but served as the plain shell for now (no server head yet).
     ("/trends", Page::ShellOnly),
     ("/trends/:game", Page::ShellOnly),
-    ("/stats/:game/precons", Page::PreconStats),
     ("/stats", Page::ShellOnly),
     ("/stats/:game", Page::ShellOnly),
     ("/stats/:game/timeline", Page::ShellOnly),
@@ -115,6 +114,8 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/stats/:game/function-tags", Page::ShellOnly),
     ("/stats/:game/tags/function", Page::ShellOnly),
     ("/stats/:game/tags/art", Page::ShellOnly),
+    // The stats hub's one page with a server head (its siblings above are shell-only).
+    ("/stats/:game/precons", Page::PreconStats),
     ("/tools", Page::ShellOnly),
     ("/tools/:game", Page::ShellOnly),
     ("/tools/:game/life", Page::ShellOnly),
