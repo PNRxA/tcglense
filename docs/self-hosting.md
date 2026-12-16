@@ -76,7 +76,8 @@ Two step-by-step managed-service guides, both single-instance:
 ## Production split: Caddy, web, api, Postgres, Redis
 
 The scalable split: an edge **Caddy** terminates TLS and sends static requests to the
-**web** container and `/api` requests directly to the **api** container. The API is
+**web** container and `/api` requests directly to the **api** container (the web container
+forwards page documents on to the API — see [below](#page-documents-server-rendered-html-in-split-deploys)). The API is
 backed by **Postgres** and **Redis** (shared rate-limiter state across instances).
 Config lives in [`deploy/docker-compose.prod.yml`](../deploy/docker-compose.prod.yml)
 + [`deploy/edge.Caddyfile`](../deploy/edge.Caddyfile).
@@ -100,6 +101,34 @@ docker compose -f deploy/docker-compose.prod.yml up -d
 Point DNS for `SITE_ADDRESS` at the host with ports 80+443 reachable and Caddy
 obtains a Let's Encrypt certificate on first boot; the API runs migrations on start.
 Pin a release across the whole stack with `IMAGE_TAG=vX.Y.Z` (defaults to `latest`).
+
+### Page documents (server-rendered HTML) in split deploys
+
+The API renders the SPA's page **documents** — each catalog page's own title, description,
+canonical, Open Graph tags and JSON-LD plus a short text summary in the HTML, and a real
+`404` + `noindex` for unknown paths — so crawlers that don't run JavaScript see real pages.
+The combined image (homelab, the Droplet and App Platform guides) does this with nothing to
+configure. A split deploy needs two pieces, both already in the shipped files:
+
+- **The API knows where the shell is:** `WEB_SHELL_URL` (`http://web/index.html` in
+  `docker-compose.prod.yml`); bare metal sets `WEB_ROOT=/srv/tcglense/web` (or
+  `WEB_SHELL_URL`) in `api.env`.
+- **The web server forwards documents:** `deploy/web.Caddyfile` and `deploy/Caddyfile` send
+  `/` and every path that isn't a file in the build (exactly what `try_files {path}
+  /index.html` used to rewrite) to the API with `Cookie` and `Authorization` stripped, and
+  serve their own `index.html` with a `200` whenever the answer lacks the
+  `X-Tcglense-Document` header (an API without the variable, an older API, the startup
+  migrations' `503`) or the API is down (502–504). Needs Caddy ≥ 2.7 (the `caddy:2-alpine`
+  images are).
+
+**A customised Caddyfile** keeps today's behaviour (the plain shell, `200` everywhere) until
+you re-apply the `spa_shell` / `spa_document` snippets, the two document `handle` blocks and
+the `handle_errors` block from the shipped file, **and** set the API variable — either half
+alone changes nothing. **Any other reverse proxy** (nginx, Traefik, a CDN worker) needs the
+equivalent rule: forward non-file paths to the API without credentials, and fall back to the
+local `index.html` (status `200`) when the response has no `X-Tcglense-Document` header or
+the API is unreachable. Set `PUBLIC_SITE_URL` to the real origin: every absolute URL in a
+document (canonical, `og:url`, `og:image`) is built from it, never from the request's `Host`.
 
 ### Behind a CDN (Cloudflare)
 
@@ -189,7 +218,7 @@ you never have to enumerate those to keep them out.
    not starts_with(http.request.uri.path, "/api/")
    ```
 
-   *Note: The origin automatically serves HTML pages with `public, no-cache` (cached but revalidated on every request via ETags so builds stay fresh on deploy) and hashed static assets with `public, max-age=31536000, immutable`.*
+   *Note: The origin automatically serves HTML pages with `public, no-cache` (cached but revalidated on every request via ETags so builds stay fresh on deploy) and hashed static assets with `public, max-age=31536000, immutable`. Each URL's HTML is its own document (its own head tags and summary), but it depends on the URL alone — never on cookies, `Authorization` or `Host` — so caching it per URL, Cloudflare's default cache key, is correct and no cookie-based bypass is needed. Unknown paths and catalog URLs naming nothing are real `404`s marked `no-store`, so Cloudflare never pins one; a revalidation still makes the origin render the page (the `ETag` is over the rendered bytes), which the origin bounds itself.*
 
 The expressions are structured so you can apply them in order. If you ever add *overlapping* cache rules, note that Cloudflare applies **all** that match and the **last** one wins per setting.
 
@@ -357,6 +386,7 @@ Run the binary + static SPA directly, no containers.
    SIGNUPS_ENABLED=false                # keep closed through the first production deploy
    DATABASE_URL=sqlite:///var/lib/tcglense/tcglense.db?mode=rwc   # dir must exist + be writable
    DATA_DIR=/var/lib/tcglense/data       # persistent + writable; holds cached card images
+   WEB_ROOT=/srv/tcglense/web            # the build Caddy serves: the API renders page documents from its index.html
    ```
    Before changing `SIGNUPS_ENABLED=true`, configure an email provider —
    `RESEND_API_KEY`, or the Cloudflare Email Service pair `CLOUDFLARE_EMAIL_API_TOKEN`
@@ -371,9 +401,12 @@ Run the binary + static SPA directly, no containers.
    ```sh
    sudo systemctl daemon-reload && sudo systemctl enable --now tcglense-api
    ```
-5. **Run Caddy:** set your domain and site root in
+5. **Run Caddy** (≥ 2.7): set your domain and site root in
    [`deploy/Caddyfile`](../deploy/Caddyfile), then
-   `caddy run --config deploy/Caddyfile` (HTTPS is automatic for a real domain).
+   `caddy run --config deploy/Caddyfile` (HTTPS is automatic for a real domain). It serves
+   the build's files itself and forwards page documents to the API, falling back to its own
+   `index.html` if the API can't answer — see
+   [Page documents in split deploys](#page-documents-server-rendered-html-in-split-deploys).
 
 To ship an update: rebuild, copy the new `tcglense-api` + `web/dist`, then
 `sudo systemctl restart tcglense-api`.

@@ -2,18 +2,14 @@
 import { Scale } from '@lucide/vue'
 import GameHubGrid from '@/components/shared/GameHubGrid.vue'
 import { rulesPath } from '@/lib/rules'
+import { RULES_HUB_META, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 
 // The Comprehensive Rules hub: pick a game, then browse or search its rulebook. The same
 // all-games landing every catalog section opens on (GameHubGrid), because the nav registry
 // expands each item as "an all-games landing plus a row per game".
-usePageMeta({
-  title: 'Trading card game Comprehensive Rules',
-  description:
-    'Browse and search the Comprehensive Rules of trading card games — every section, rule ' +
-    'and subrule, with the glossary, linked by number.',
-  canonicalPath: '/rules',
-})
+// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML.
+usePageMeta(pageMetaOptions(() => RULES_HUB_META))
 </script>
 
 <template>

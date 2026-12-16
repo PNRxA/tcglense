@@ -143,6 +143,13 @@ state or plan to scale to more than one replica.
    not starts_with(http.request.uri.path, "/api/")
    ```
 
+   The combined image renders each page's HTML itself (its own title, description,
+   canonical, Open Graph tags and JSON-LD, and a real `404` + `noindex` for unknown paths)
+   — nothing to configure beyond `PUBLIC_SITE_URL`, which every absolute URL in it is built
+   from. That HTML depends on the URL alone (never cookies or `Host`), so Rule 3's per-URL
+   caching is correct: pages are `public, no-cache` + `ETag` (revalidated each use), and
+   the `404`s are `no-store`, never pinned.
+
    `GET /api/config` is `no-store` at the origin, so Cloudflare never caches it — the
    SPA always reads a fresh Turnstile site key.
 

@@ -27,7 +27,6 @@
 import type { Card, KeywordEntry, Product, ProductComponent } from '@/lib/api'
 import { glossaryPath, keywordPath } from '@/lib/keywords'
 import { stripManaBraces } from '@/lib/mana'
-import { formatUsd } from '@/lib/money'
 import { absoluteUrl } from '@/lib/seo'
 
 /** Fixed call-to-action closing every meta description; always survives the length budget. */
@@ -39,6 +38,16 @@ const MAX_DESCRIPTION = 160
 /** JSON-LD `description` cap — long enough for a card's oracle text / a product's full
  * contents, short enough to stay a summary (this text is not the SERP snippet). */
 const MAX_JSON_LD_DESCRIPTION = 500
+
+/** A USD price for a meta description: `$1,234.56`, always en-US. Not the app's `formatUsd`
+ * (which follows the browser locale): this is English copy the API also renders server-side
+ * (`api/src/handlers/spa/`), so it must read the same for every visitor and every crawler. */
+function seoUsd(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return `$${raw}`
+  return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
 
 /** `"rare"` → `"Rare"`; passes `null`/empty through unchanged. */
 export function capitalize(s: string | null | undefined): string {
@@ -149,7 +158,7 @@ export function cardMetaDescription(c: Card): string {
   const descriptor = [c.rarity ? capitalize(c.rarity) : null, c.type_line].filter(Boolean).join(' ')
   const provenance = [c.set_name, `#${c.collector_number}`].filter(Boolean).join(' · ')
   const lead = `${c.name} — ${[descriptor || null, provenance].filter(Boolean).join(' · ')}.`
-  const usd = formatUsd(c.prices.usd)
+  const usd = seoUsd(c.prices.usd)
   return assembleMetaDescription(lead, [usd ? `Latest price ${usd}.` : null])
 }
 
@@ -252,7 +261,7 @@ export function productMetaDescription(
     .filter((t) => t && !nameLc.includes(t.toLowerCase()))
     .join(' · ')
   const lead = context ? `${p.name} — ${context}.` : `${p.name}.`
-  const usd = formatUsd(p.prices.usd)
+  const usd = seoUsd(p.prices.usd)
   return assembleMetaDescription(lead, [
     contentsSummary(components),
     usd ? `Latest price ${usd}.` : null,

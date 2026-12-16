@@ -89,7 +89,10 @@ spec portable.
    catalog, **images**, sitemaps, and API docs by the origin's `Cache-Control`, and
    bypasses the per-user/live routes. The image cache is what makes `CDN_MODE=true`
    correct. (Rule 1's `/api/mirror/*` clause is a no-op here — App Platform runs with the
-   dataset mirror disabled.)
+   dataset mirror disabled.) Rule 3 also covers the page HTML the combined image renders per
+   URL (each page's own head tags; real `no-store` `404`s for unknown paths) — nothing extra to
+   configure, but keep `PUBLIC_SITE_URL` set to your domain: the canonical and Open Graph URLs
+   in that HTML are built from it.
 
 > App Platform serves TLS on `*.ondigitalocean.app` directly, so this origin stays
 > publicly reachable even behind Cloudflare — you can't lock ingress to Cloudflare IPs

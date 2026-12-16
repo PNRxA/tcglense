@@ -6,17 +6,90 @@
 //! configured origin under test is `test_state`'s `public_site_url`
 //! (`https://sitemap.test`).
 
-use chrono::Utc;
+use chrono::{DateTime, Days, TimeZone, Utc};
 use sea_orm::{DatabaseConnection, EntityTrait, Set};
 
 use super::harness::*;
-use crate::entities::{card, product};
+use crate::entities::{card, card_set, product};
 use crate::handlers::sitemap::{MAX_URLS_PER_SITEMAP, SITEMAP_CACHE_CONTROL};
 
 /// Count the `<loc>` entries in a child sitemap body — i.e. how many URLs the chunk
 /// advertised.
 fn loc_count(body: &str) -> usize {
     body.matches("<loc>").count()
+}
+
+/// The `<lastmod>` of the `<url>` entry whose `<loc>` is exactly `loc`: `Some(Some(date))`
+/// when it carries one, `Some(None)` when it carries none, `None` when the URL is absent.
+fn lastmod_of(body: &str, loc: &str) -> Option<Option<String>> {
+    let needle = format!("<loc>{loc}</loc>");
+    let rest = &body[body.find(&needle)? + needle.len()..];
+    let entry = &rest[..rest.find("</url>").expect("an unterminated <url>")];
+    Some(
+        entry
+            .strip_prefix("<lastmod>")
+            .and_then(|r| r.strip_suffix("</lastmod>"))
+            .map(str::to_string),
+    )
+}
+
+/// `now` minus `days`, as a stored change stamp.
+fn days_ago(days: u64) -> DateTime<Utc> {
+    Utc::now().checked_sub_days(Days::new(days)).unwrap()
+}
+
+/// A zeroed change stamp — what a defaulted/garbage `updated_at` would read as.
+fn epoch() -> DateTime<Utc> {
+    Utc.timestamp_opt(0, 0).unwrap()
+}
+
+/// Insert one `mtg` card with an explicit release date and change stamp.
+async fn insert_dated_card(
+    db: &DatabaseConnection,
+    external_id: &str,
+    released_at: Option<&str>,
+    updated_at: DateTime<Utc>,
+) {
+    card::Entity::insert(card::ActiveModel {
+        game: Set("mtg".to_string()),
+        external_id: Set(external_id.to_string()),
+        name: Set(format!("Card {external_id}")),
+        set_code: Set("tst".to_string()),
+        set_name: Set("Test Set".to_string()),
+        collector_number: Set("1".to_string()),
+        lang: Set("en".to_string()),
+        digital: Set(false),
+        released_at: Set(released_at.map(str::to_string)),
+        created_at: Set(epoch()),
+        updated_at: Set(updated_at),
+        ..Default::default()
+    })
+    .exec(db)
+    .await
+    .expect("insert card");
+}
+
+/// [`insert_dated_card`]'s twin for a sealed product.
+async fn insert_dated_product(
+    db: &DatabaseConnection,
+    external_id: &str,
+    released_at: Option<&str>,
+    updated_at: DateTime<Utc>,
+) {
+    product::Entity::insert(product::ActiveModel {
+        game: Set("mtg".to_string()),
+        external_id: Set(external_id.to_string()),
+        name: Set(format!("Product {external_id}")),
+        set_code: Set("tst".to_string()),
+        product_type: Set("bundle".to_string()),
+        released_at: Set(released_at.map(str::to_string)),
+        created_at: Set(epoch()),
+        updated_at: Set(updated_at),
+        ..Default::default()
+    })
+    .exec(db)
+    .await
+    .expect("insert product");
 }
 
 /// Bulk-insert `n` minimal `mtg` cards with zero-padded external ids `c00001…`, so
@@ -352,4 +425,140 @@ async fn sitemap_product_chunks_partition_the_catalog_at_the_boundary() {
 
     let (status, _h, _b) = send_text(&app, get("/sitemaps/products-3.xml")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// `<lastmod>` honesty. A card/product page shows a price that moves daily, so its URL
+// carries the date its row last *changed* (`updated_at`, bumped only on a real change by
+// the change-guarded catalog upserts — pinned in `scryfall::ingest` / `tcgcsv::ingest`),
+// never the years-old release date; rows untouched for months keep their older date
+// rather than all reading "today"; and a garbage stamp falls back to the release date,
+// else no `<lastmod>` at all — never a future date or an epoch.
+
+/// The stamps the two tests below seed, as `(external id, released_at, updated_at)`.
+fn dated_rows() -> [(&'static str, Option<&'static str>, DateTime<Utc>); 5] {
+    [
+        // Released years ago, price moved 3 days ago.
+        ("repriced", Some("2019-05-03"), days_ago(3)),
+        // Untouched for ~200 days.
+        ("dormant", Some("2020-01-01"), days_ago(200)),
+        // Changed just now.
+        ("fresh", Some("2018-07-13"), Utc::now()),
+        // A zeroed stamp: the release date stands in.
+        ("zeroed", Some("2018-01-01"), epoch()),
+        // A zeroed stamp on an upcoming row: nothing honest to say.
+        ("upcoming", Some("2999-01-01"), epoch()),
+    ]
+}
+
+/// Assert `body` carries the honest `<lastmod>` for every [`dated_rows`] entry under
+/// `loc_prefix`.
+fn assert_honest_lastmods(body: &str, loc_prefix: &str, id_prefix: &str) {
+    let ymd = |t: DateTime<Utc>| t.date_naive().format("%Y-%m-%d").to_string();
+    let lastmod = |ext: &str| {
+        lastmod_of(body, &format!("{loc_prefix}{id_prefix}{ext}"))
+            .unwrap_or_else(|| panic!("{ext} missing from the sitemap: {body}"))
+    };
+    let today = ymd(Utc::now());
+
+    let repriced = lastmod("repriced").expect("a changed row has a lastmod");
+    assert_eq!(
+        repriced,
+        ymd(days_ago(3)),
+        "the change date, not the release"
+    );
+    assert_ne!(repriced, "2019-05-03");
+
+    let dormant = lastmod("dormant").expect("an untouched row has a lastmod");
+    assert_eq!(dormant, ymd(days_ago(200)));
+    assert_ne!(dormant, today, "untouched rows must not all say today");
+
+    assert_eq!(lastmod("fresh").as_deref(), Some(today.as_str()));
+    assert_eq!(lastmod("zeroed").as_deref(), Some("2018-01-01"));
+    assert_eq!(lastmod("upcoming"), None, "no future or epoch lastmod");
+    assert!(!body.contains("<lastmod>1970-"), "an epoch leaked: {body}");
+    assert!(
+        !body.contains("<lastmod>2999-"),
+        "a future date leaked: {body}"
+    );
+}
+
+#[tokio::test]
+async fn sitemap_card_lastmod_is_the_change_date_with_honest_fallbacks() {
+    let app = test_app().await;
+    for (ext, released, updated) in dated_rows() {
+        insert_dated_card(&app.state.db, &format!("card-{ext}"), released, updated).await;
+    }
+
+    let (status, _h, body) = send_text(&app, get("/sitemaps/cards-1.xml")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(loc_count(&body), 5);
+    assert_honest_lastmods(&body, "https://sitemap.test/cards/mtg/cards/", "card-");
+}
+
+#[tokio::test]
+async fn sitemap_product_lastmod_is_the_change_date_with_honest_fallbacks() {
+    let app = test_app().await;
+    for (ext, released, updated) in dated_rows() {
+        insert_dated_product(&app.state.db, &format!("prod-{ext}"), released, updated).await;
+    }
+
+    let (status, _h, body) = send_text(&app, get("/sitemaps/products-1.xml")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(loc_count(&body), 5);
+    assert_honest_lastmods(&body, "https://sitemap.test/sealed/mtg/", "prod-");
+}
+
+/// Sets have no honest change stamp (`card_sets` is re-stamped by every sync), so a set
+/// keeps its release date — but an upcoming set's future release date is omitted, never
+/// advertised, and that holds for the sealed-catalog page that borrows it too.
+#[tokio::test]
+async fn sitemap_set_lastmod_is_a_past_release_date_or_nothing() {
+    let app = test_app().await;
+    let stamp = Utc::now();
+    for (code, released) in [("old", "2019-05-03"), ("soon", "2999-01-01")] {
+        card_set::Entity::insert(card_set::ActiveModel {
+            game: Set("mtg".to_string()),
+            code: Set(code.to_string()),
+            name: Set(format!("Set {code}")),
+            released_at: Set(Some(released.to_string())),
+            card_count: Set(0),
+            digital: Set(false),
+            created_at: Set(stamp),
+            updated_at: Set(stamp),
+            ..Default::default()
+        })
+        .exec(&app.state.db)
+        .await
+        .expect("insert set");
+    }
+    // A product in the upcoming set, so its sealed-catalog page is listed too.
+    product::Entity::insert(product::ActiveModel {
+        game: Set("mtg".to_string()),
+        external_id: Set("p-soon".to_string()),
+        name: Set("Soon Bundle".to_string()),
+        set_code: Set("soon".to_string()),
+        product_type: Set("bundle".to_string()),
+        created_at: Set(stamp),
+        updated_at: Set(stamp),
+        ..Default::default()
+    })
+    .exec(&app.state.db)
+    .await
+    .expect("insert product");
+
+    let (status, _h, body) = send_text(&app, get("/sitemaps/sets.xml")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        lastmod_of(&body, "https://sitemap.test/cards/mtg/sets/old"),
+        Some(Some("2019-05-03".to_string()))
+    );
+    assert_eq!(
+        lastmod_of(&body, "https://sitemap.test/cards/mtg/sets/soon"),
+        Some(None),
+        "a future release date is never a lastmod: {body}"
+    );
+    assert_eq!(
+        lastmod_of(&body, "https://sitemap.test/sealed/mtg/sets/soon"),
+        Some(None)
+    );
 }

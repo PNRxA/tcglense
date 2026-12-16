@@ -6,16 +6,9 @@ import CardDetailContent from '@/components/cards/CardDetailContent.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import { useCardBackLink } from '@/composables/useCardBackLink'
 import { useCardQuery } from '@/composables/useCatalog'
-import { cardImageUrl } from '@/lib/api'
-import { absoluteUrl, usePageMeta } from '@/lib/seo'
-import {
-  breadcrumbList,
-  cardCrumbs,
-  cardMetaDescription,
-  cardProductNode,
-  graph,
-  type Crumb,
-} from '@/lib/structuredData'
+import { isNotFound, cardPageMeta, pageMetaOptions } from '@/lib/pageMeta'
+import { usePageMeta } from '@/lib/seo'
+import { cardCrumbs, type Crumb } from '@/lib/structuredData'
 
 // The full card-detail page. The detail body itself lives in CardDetailContent
 // (shared with the browse-grid modal, CardDetailDialog); this view adds what only a
@@ -31,37 +24,14 @@ const cardQuery = useCardQuery(game, id)
 
 const card = computed(() => cardQuery.data.value)
 
-// Absolute URL of the card's image (via the caching proxy) for the social preview
-// and JSON-LD; undefined when the card has no image. `normal` because it is the one size
-// that stays a JPEG (`large` is a WebP, which some link-preview scrapers don't render).
-const cardImage = computed(() =>
-  card.value?.has_image
-    ? absoluteUrl(cardImageUrl(game.value, card.value.id, 'normal'))
-    : undefined,
-)
-
 // Home › Cards › {Set} › {Card}, shared by the visible trail and the JSON-LD breadcrumb.
 const crumbs = computed<Crumb[]>(() => (card.value ? cardCrumbs(game.value, card.value) : []))
 
-usePageMeta({
-  // The set name disambiguates reprints (same card across sets) in the tab title + SERP.
-  title: () => (card.value ? `${card.value.name} · ${card.value.set_name}` : undefined),
-  description: () => (card.value ? cardMetaDescription(card.value) : undefined),
-  canonicalPath: () => (card.value ? `/cards/${game.value}/cards/${card.value.id}` : undefined),
-  image: cardImage,
-  type: 'product',
-  // A schema.org `Product` node (name, stats, oracle text, and the tracked price as `offers` —
-  // Google requires one of offers/review/aggregateRating) plus a `BreadcrumbList`, in one
-  // `@graph`. An unpriced card yields no Product node (breadcrumbs still ship); the builders +
-  // the full what-we-do-and-don't-claim rationale live in lib/structuredData.ts.
-  jsonLd: () =>
-    card.value
-      ? graph(
-          cardProductNode(game.value, card.value, cardImage.value),
-          breadcrumbList(crumbs.value),
-        )
-      : undefined,
-})
+// Title (name · set), description, canonical, the card art as the preview image and a
+// schema.org `Product` + `BreadcrumbList` — all in lib/pageMeta.ts, which the API mirrors when
+// it serves this URL's HTML. An unknown id (the fetch's 404) is a soft 404: `noindex`.
+const meta = computed(() => cardPageMeta(game.value, card.value, isNotFound(cardQuery.error.value)))
+usePageMeta(pageMetaOptions(() => meta.value))
 
 // The in-app "back" link, mirroring the path the user arrived by (issue #18/#63).
 const backLink = useCardBackLink(game, card)

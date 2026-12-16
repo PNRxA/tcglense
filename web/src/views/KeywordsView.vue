@@ -8,11 +8,10 @@ import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import KeywordIndexEntry from '@/components/keywords/KeywordIndexEntry.vue'
 import KeywordKindTabs from '@/components/keywords/KeywordKindTabs.vue'
 import KeywordLetterNav from '@/components/keywords/KeywordLetterNav.vue'
-import { useGamesQuery } from '@/composables/useCatalog'
+import { useGamesQuery, useUnknownGame } from '@/composables/useCatalog'
 import { useKeywordIndex } from '@/composables/useKeywords'
-import { glossaryPath } from '@/lib/keywords'
+import { keywordIndexPageMeta, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
-import { definedTermSetNode, graph } from '@/lib/structuredData'
 
 // One game's A-Z glossary index: every keyword ability, keyword action and ability word
 // it defines, filterable by text and by kind. The per-keyword pages under
@@ -40,16 +39,12 @@ const crumbs = computed(() => [
   { label: gameName.value },
 ])
 
-usePageMeta({
-  title: () => `${gameName.value} keyword glossary`,
-  description: () =>
-    `Every ${gameName.value} keyword ability, keyword action and ability word explained — ` +
-    'look up what each one does and see the cards that use it.',
-  // Fixed: the filter and kind tabs are local state and never touch the URL, so this
-  // page has no query-string variants to collapse.
-  canonicalPath: () => glossaryPath(game.value),
-  jsonLd: () => graph(definedTermSetNode(game.value, gameName.value)),
-})
+// lib/pageMeta.ts, which the API mirrors when it serves this URL's HTML. A game the registry
+// doesn't have is a soft 404 (`noindex`, no canonical), matching the API's real 404.
+const unknownGame = useUnknownGame(game)
+usePageMeta(
+  pageMetaOptions(() => keywordIndexPageMeta(game.value, gameName.value, unknownGame.value)),
+)
 
 // A deep link like /keywords/mtg#d should still land on that letter. The jump strip
 // itself uses buttons (see KeywordLetterNav), so this only runs for an incoming hash,

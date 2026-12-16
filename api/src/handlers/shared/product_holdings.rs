@@ -281,6 +281,24 @@ pub(crate) async fn set_name_map(
         .collect())
 }
 
+/// One set code's display name — the single entry of [`set_name_map`] a caller dressing one
+/// product needs (`code` as stored, i.e. lowercase), read by the `(game, code)` unique key
+/// instead of the whole table.
+pub(crate) async fn set_name(
+    state: &AppState,
+    game: &str,
+    code: &str,
+) -> Result<Option<String>, AppError> {
+    Ok(CardSet::find()
+        .select_only()
+        .column(card_set::Column::Name)
+        .filter(card_set::Column::Game.eq(game))
+        .filter(card_set::Column::Code.eq(code))
+        .into_tuple()
+        .one(&state.db)
+        .await?)
+}
+
 /// Build the public product DTO, resolving its set name when one exists.
 pub(crate) fn product_response(
     p: product::Model,

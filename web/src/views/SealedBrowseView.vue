@@ -30,6 +30,7 @@ import {
 import { useClampPage } from '@/composables/useClampPage'
 import { PRODUCT_SORT_OPTIONS, productDefaultSortFor } from '@/lib/cardSort'
 import { productTypeLabel } from '@/lib/productType'
+import { pageMetaOptions, sealedBrowsePageMeta } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
 
 // Serves both the flat all-products browse (`/sealed/:game/products`) and a set-scoped browse
@@ -39,6 +40,9 @@ import { usePageMeta } from '@/lib/seo'
 const props = defineProps<{ game: string; code?: string }>()
 const game = toRef(props, 'game')
 const scoped = computed(() => !!props.code)
+// The scoped code as the catalog stores it: set codes are lowercase, and the API matches the
+// URL's code case-insensitively (`/sealed/mtg/sets/BLB` is the `blb` page, canonical included).
+const scopedCode = computed(() => props.code?.toLowerCase())
 
 // The set + type filters live in the URL. reka's Select can't hold '' as a value (it reserves
 // it for "no selection"), so an `all` sentinel means "no filter". Writes merge into the
@@ -72,7 +76,7 @@ const typeSelect = computed({
 // The active set: the scoped route's `code`, else the in-URL set filter (any `?set=` is ignored
 // in scoped mode, where the set `<Select>` is hidden). Drives the products query and the
 // per-set sort default below.
-const effectiveSet = computed(() => (scoped.value ? (props.code ?? '') : setFilter.value))
+const effectiveSet = computed(() => (scoped.value ? (scopedCode.value ?? '') : setFilter.value))
 
 // Secret Lair is a rolling series of individually-dated drops, so its sealed products default
 // to newest-first; every other set keeps the name-A→Z default. A computed (not a constant) so
@@ -97,25 +101,26 @@ const setOptions = computed(() => facetsQuery.data.value?.data.sets ?? [])
 // Set-scoped mode: resolve the scoped set's display name from the facet list (fallback to the
 // upper-cased code) for the heading + breadcrumb. The unscoped view keeps the in-URL set
 // filter; either way `effectiveSet` (above) is what the products query is pinned to.
-const scopedSetRef = computed(() => setOptions.value.find((s) => s.code === props.code))
+const scopedSetRef = computed(() => setOptions.value.find((s) => s.code === scopedCode.value))
 const heading = computed(() =>
-  scoped.value ? (scopedSetRef.value?.name ?? props.code?.toUpperCase() ?? '') : 'All products',
+  scoped.value
+    ? (scopedSetRef.value?.name ?? scopedCode.value?.toUpperCase() ?? '')
+    : 'All products',
 )
 
-usePageMeta({
-  title: () =>
-    scoped.value
-      ? `${heading.value} sealed products — ${gameName.value}`
-      : `${gameName.value} sealed products`,
-  description: () =>
-    scoped.value
-      ? `Browse sealed ${gameName.value} products from ${heading.value} — booster boxes, ` +
-        `bundles and decks — with current prices and price history on TCGLense.`
-      : `Browse and filter sealed ${gameName.value} products — booster boxes, bundles and ` +
-        `decks — with current prices and price history on TCGLense.`,
-  canonicalPath: () =>
-    scoped.value ? `/sealed/${game.value}/sets/${props.code}` : `/sealed/${game.value}/products`,
-})
+// Title, description and canonical — lib/pageMeta.ts, which the API mirrors when it serves a
+// set-scoped URL's HTML. A scoped code the facet list doesn't hold (no product in that set)
+// is a soft 404 once the list has loaded: `noindex`, matching the API's real 404.
+const meta = computed(() =>
+  sealedBrowsePageMeta(
+    game.value,
+    gameName.value,
+    scopedCode.value,
+    heading.value,
+    scoped.value && facetsQuery.isSuccess.value && !scopedSetRef.value,
+  ),
+)
+usePageMeta(pageMetaOptions(() => meta.value))
 
 const productsQuery = useProductsQuery(game, {
   page,

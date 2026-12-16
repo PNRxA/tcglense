@@ -419,8 +419,9 @@ pub(super) async fn flush_cards(
                 // stays in the SET list (a real change still bumps it) but is excluded
                 // from the compare, or its always-`now()` value would make every row look
                 // changed and defeat the guard — so `cards.updated_at` now means "last
-                // time a datum actually changed", not "last sync touch" (read nowhere
-                // today; sitemap lastmod uses ingest_state/released_at).
+                // time a datum actually changed", not "last sync touch" (read by the
+                // alert evaluator's narrowing and by the sitemap's card `<lastmod>`,
+                // `handlers/sitemap.rs` `change_lastmod`).
                 //
                 // `folded_onto_id` is excluded for a second, sharper reason than the SET
                 // list above: it is non-NULL on every folded row while `excluded`'s is

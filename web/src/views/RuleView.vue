@@ -11,16 +11,9 @@ import RuleText from '@/components/rules/RuleText.vue'
 import { Button } from '@/components/ui/button'
 import { useGameName } from '@/composables/useCatalog'
 import { useRuleLookup } from '@/composables/useRules'
-import {
-  RULE_KIND_LABELS,
-  ruleCrumbs,
-  ruleLabel,
-  ruleMetaDescription,
-  rulePath,
-  rulesPath,
-} from '@/lib/rules'
+import { RULE_KIND_LABELS, ruleCrumbs, ruleLabel, rulePath, rulesPath } from '@/lib/rules'
+import { pageMetaOptions, rulePageMeta } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
-import { breadcrumbList, graph } from '@/lib/structuredData'
 
 // One Comprehensive Rules entry — a section, a rule, a subrule or a lettered subrule — with
 // the headings it sits under, its subrules in document order and the way on to its
@@ -73,18 +66,11 @@ const childrenHeading = computed(() =>
   rule.value?.kind === 'section' ? 'Rules in this section' : 'Subrules',
 )
 
-usePageMeta({
-  title: () => (rule.value ? `${ruleLabel(rule.value)} — Comprehensive Rules` : undefined),
-  description: () =>
-    lookup.value && rule.value
-      ? ruleMetaDescription(rule.value, lookup.value.source, lookup.value.children[0])
-      : undefined,
-  canonicalPath: () => (rule.value ? rulePath(game.value, rule.value.number) : undefined),
-  // The SPA answers 200 for any number, so an unknown one says "don't index me" itself —
-  // the soft-404 signal the keyword pages give.
-  noindex: () => notFound.value,
-  jsonLd: () => (crumbs.value.length ? graph(breadcrumbList(crumbs.value)) : undefined),
-})
+// Title, the rule-text-led description, canonical and the breadcrumb JSON-LD — lib/pageMeta.ts,
+// which the API mirrors when it serves this URL's HTML. An unknown number is `noindex` — the
+// soft-404 signal the keyword pages give (the API answers it a real 404).
+const meta = computed(() => rulePageMeta(game.value, lookup.value, notFound.value))
+usePageMeta(pageMetaOptions(() => meta.value))
 </script>
 
 <template>

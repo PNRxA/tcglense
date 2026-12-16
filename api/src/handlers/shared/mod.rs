@@ -69,7 +69,8 @@ pub(crate) use pagination::{
 };
 pub(crate) use pricing::{PriceParams, PriceRange, cutoff_date, downsample_rows};
 pub(crate) use product_holdings::{
-    ProductHoldingListParams, ProductResponse, load_product, product_response, set_name_map,
+    ProductHoldingListParams, ProductResponse, load_product, product_response, set_name,
+    set_name_map,
 };
 pub(crate) use product_holdings_adjust::{adjust_product_holding, adjust_product_holding_in};
 pub(crate) use search::{

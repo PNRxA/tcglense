@@ -19,6 +19,7 @@ import CardImage from '@/components/cards/CardImage.vue'
 import ProductImage from '@/components/products/ProductImage.vue'
 import { loadCardDetailDialog } from '@/components/cards/detailDialogLoader'
 import { useCurrency } from '@/composables/useCurrency'
+import { isPlainLeftClick } from '@/lib/plainClick'
 import { prefetchRouteChunks } from '@/lib/prefetch'
 import { productTypeLabel } from '@/lib/productType'
 import { changeDirection, formatSignedMoney, formatSignedPct } from '@/lib/valueChange'
@@ -75,11 +76,8 @@ const to = computed(() =>
 )
 const href = computed(() => router.resolve(to.value).href)
 function onClick(event: MouseEvent) {
-  if (event.defaultPrevented) return
   // Let the browser handle anything that isn't a plain left-click.
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-    return
-  }
+  if (!isPlainLeftClick(event)) return
   event.preventDefault()
   if (isProduct.value) {
     void router.push(to.value)

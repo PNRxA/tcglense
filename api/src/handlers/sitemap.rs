@@ -17,6 +17,37 @@
 //! already submitted to search consoles keep working. A shared cache may store them
 //! (they change at most daily, with the sync), so each carries a long
 //! [`SITEMAP_CACHE_CONTROL`].
+//!
+//! # `<lastmod>`: honest dates only
+//!
+//! A card or sealed-product URL carries the date its row **last actually changed** —
+//! `cards.updated_at` / `products.updated_at` — not its release date: those pages show a
+//! price that moves daily, so a years-old release date told crawlers they were stale.
+//! The stamp is truthful because both catalog upserts (`scryfall::ingest::flush_cards`,
+//! `tcgcsv::ingest::upsert_products`) skip a byte-identical row through
+//! `db::upsert_changed_guard` and keep `updated_at` out of that compare, so it is bumped
+//! only when a provider datum (a price included) moved — never wholesale by the sync tick.
+//! It's the cursor the price-alert evaluator narrows on, so the same rule keeps both
+//! honest. See [`change_lastmod`].
+//!
+//! **One known exception (a follow-up, not yet fixed):** a nonfoil base card with a foil-★
+//! sibling. Its `price_usd_foil` is copied from the star by
+//! `scryfall::foil_variants::enrich_foil_variant_prices`, but Scryfall sends the base with no
+//! foil price, so every re-import's guarded upsert sees `NULL` against the stored copy as a
+//! change and rewrites the row (stamping `updated_at`, and briefly nulling the price), and the
+//! copy then writes the price back (stamping it again). Those base rows' `<lastmod>` therefore
+//! reads the latest card sync ("today") even when nothing about them moved — an over-report of
+//! freshness on that small set of URLs, never a missed change.
+//!
+//! Sets and precons have no such stamp — `card_sets` is upserted unguarded (its
+//! `updated_at` is "last sync touch", i.e. every row says today) and precons are rebuilt
+//! wholesale (ids and `updated_at` re-minted each sync, the tile price re-folded without a
+//! stamp) — and a per-set `MAX(cards.updated_at)` would be an unindexed pass over the whole
+//! `cards` heap (`updated_at` is deliberately in no index). So they keep their **release
+//! date**, the date their content took shape. See [`release_lastmod`].
+//!
+//! Every `<lastmod>` is a W3C date (`YYYY-MM-DD`), never in the future and never a
+//! nonsense epoch; with no trustworthy date the element is simply omitted.
 
 use std::collections::HashMap;
 
@@ -25,6 +56,7 @@ use axum::{
     http::header,
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use sea_orm::{
     ColumnTrait, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
     sea_query::NullOrdering,
@@ -58,10 +90,23 @@ const SITEMAP_CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 pub const SITEMAP_CACHE_CONTROL: &str =
     "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800";
 
+/// A change stamp dated before this year can't be a real sync write (no ingest predates
+/// it), so [`change_lastmod`] treats it as a nonsense epoch (a zeroed/defaulted column)
+/// and falls back to the release date instead of telling crawlers "1970".
+const CHANGE_STAMP_FLOOR_YEAR: i32 = 2000;
+
+/// Release dates before this year are garbage (`0000-01-01` parses as a date; the
+/// oldest real TCG release is 1993), so [`release_lastmod`] drops them.
+const RELEASE_FLOOR_YEAR: i32 = 1990;
+
+/// The W3C date format every `<lastmod>` here is emitted in.
+const LASTMOD_FORMAT: &str = "%Y-%m-%d";
+
 // ---------- Handlers ----------
 
 /// `GET /sitemap.xml` (and `/api/sitemap.xml`) -> the sitemap **index**: pointers to
-/// the `pages`, `sets`, per-chunk `cards`, and per-chunk `products` child sitemaps.
+/// the `pages`, `sets`, per-chunk `cards`, per-chunk `products` and per-chunk `precons`
+/// child sitemaps.
 /// Each entry carries a `<lastmod>` of the latest card-data sync so crawlers can
 /// tell when the catalog last changed. Children are always advertised at the root
 /// `/sitemaps/...` path, whichever alias served the index.
@@ -270,10 +315,13 @@ fn pages_body(base: &str) -> String {
 /// comfortably fit in one file, under [`MAX_URLS_PER_SITEMAP`]. `<lastmod>` is the
 /// set's release date for the card-set URLs; for the sealed-catalog URLs it's the
 /// *matching* card-set's release date when one resolves (a product's `set_code` may
-/// have no `card_sets` row), else omitted. Only the three columns the URL needs are
-/// selected from `card_sets`, and only the two (distinct) from `products`, so neither
-/// table's full rows are materialised.
+/// have no `card_sets` row), else omitted — and omitted too for an upcoming set whose
+/// release date is still in the future ([`release_lastmod`]). The release date, not a
+/// change date, because a set has no honest change stamp (see the module docs). Only the
+/// three columns the URL needs are selected from `card_sets`, and only the two (distinct)
+/// from `products`, so neither table's full rows are materialised.
 async fn sets_sitemap(state: &AppState, base: &str) -> Result<Response, AppError> {
+    let today = Utc::now().date_naive();
     let rows: Vec<(String, String, Option<String>)> = CardSet::find()
         .select_only()
         .column(card_set::Column::Game)
@@ -284,12 +332,17 @@ async fn sets_sitemap(state: &AppState, base: &str) -> Result<Response, AppError
         .all(&state.db)
         .await?;
 
-    // A (game, code) -> release-date lookup built from the rows just fetched, so the
-    // sealed-catalog set loop below can label its `<lastmod>` without a second
+    // A (game, code) -> validated release-date lookup built from the rows just fetched, so
+    // the sealed-catalog set loop below can label its `<lastmod>` without a second
     // `card_sets` query.
     let released_by_set: HashMap<(String, String), Option<String>> = rows
         .iter()
-        .map(|(game, code, released_at)| ((game.clone(), code.clone()), released_at.clone()))
+        .map(|(game, code, released_at)| {
+            (
+                (game.clone(), code.clone()),
+                release_lastmod(released_at.as_deref(), today),
+            )
+        })
         .collect();
 
     let mut body = String::new();
@@ -297,7 +350,7 @@ async fn sets_sitemap(state: &AppState, base: &str) -> Result<Response, AppError
         push_url(
             &mut body,
             &format!("{base}/cards/{game}/sets/{code}"),
-            released_at.as_deref(),
+            release_lastmod(released_at.as_deref(), today).as_deref(),
         );
     }
 
@@ -355,10 +408,21 @@ async fn sets_sitemap(state: &AppState, base: &str) -> Result<Response, AppError
 }
 
 /// One chunk of card detail pages (`n` is 1-based). Cards are ordered by the stable
-/// primary key so chunk boundaries stay put across requests. `<lastmod>` is the
-/// card's release date. A chunk past the end (or any request when there are no
+/// primary key so chunk boundaries stay put across requests. `<lastmod>` is the date
+/// the card's row last actually changed (`updated_at`, change-driven — a price move
+/// included), falling back to its release date only for a nonsense stamp
+/// ([`change_lastmod`]). A chunk past the end (or any request when there are no
 /// cards) is a `404` rather than an empty document, so a stale index entry reads as
-/// a clear miss. Only the three columns the URL needs are selected.
+/// a clear miss. Only the four columns the entry needs are selected.
+///
+/// Plan shape: the payload is a primary-key range scan (`id >= start ORDER BY id LIMIT`)
+/// — on Postgres an index scan of `cards_pkey` that visits the heap for each of its
+/// 5 000 rows (it already did: `external_id`/`released_at` are in no index keyed by
+/// `id`), on SQLite a seek into the rowid table b-tree, which *is* the row. So reading
+/// `updated_at` adds no access path and no extra page — it sits in the heap tuple the
+/// scan fetches anyway — and needs no index of its own (`updated_at` stays out of every
+/// `cards` index, `idx_cards_listing`'s `INCLUDE` above all, so a price write stays
+/// HOT-eligible).
 ///
 /// The payload window is taken by **keyset** (seek), not `OFFSET`: a plain `OFFSET`
 /// made the database scan and discard every row *before* the window while dragging the
@@ -373,11 +437,12 @@ async fn cards_sitemap(state: &AppState, base: &str, n: u64) -> Result<Response,
             "sitemap card chunk {n} is out of range"
         )));
     };
-    let rows: Vec<(String, String, Option<String>)> = Card::find()
+    let rows: Vec<(String, String, Option<String>, DateTime<Utc>)> = Card::find()
         .select_only()
         .column(card::Column::Game)
         .column(card::Column::ExternalId)
         .column(card::Column::ReleasedAt)
+        .column(card::Column::UpdatedAt)
         .filter(card::Column::Id.gte(start_id))
         .order_by_asc(card::Column::Id)
         .limit(MAX_URLS_PER_SITEMAP)
@@ -385,20 +450,24 @@ async fn cards_sitemap(state: &AppState, base: &str, n: u64) -> Result<Response,
         .all(&state.db)
         .await?;
 
+    let today = Utc::now().date_naive();
     let mut body = String::new();
-    for (game, external_id, released_at) in rows {
+    for (game, external_id, released_at, updated_at) in rows {
         push_url(
             &mut body,
             &format!("{base}/cards/{game}/cards/{external_id}"),
-            released_at.as_deref(),
+            change_lastmod(updated_at, released_at.as_deref(), today).as_deref(),
         );
     }
     Ok(xml_response(urlset(body)))
 }
 
 /// One chunk of sealed-product detail pages (`n` is 1-based) — `cards_sitemap`'s
-/// twin over the `products` table (issue #294). Same stable keyset window and
-/// 404-past-the-end behavior; the SPA's product route is `/sealed/{game}/{external_id}`.
+/// twin over the `products` table (issue #294). Same stable keyset window, same
+/// change-date `<lastmod>` (`products.updated_at`, bumped only by a real change in
+/// `tcgcsv::ingest::upsert_products`; [`change_lastmod`]) over the same `products_pkey`
+/// range scan, and the same 404-past-the-end behavior; the SPA's product route is
+/// `/sealed/{game}/{external_id}`.
 async fn products_sitemap(state: &AppState, base: &str, n: u64) -> Result<Response, AppError> {
     let Some(start_id) = chunk_start_id(&state.db, Product::find(), product::Column::Id, n).await?
     else {
@@ -406,11 +475,12 @@ async fn products_sitemap(state: &AppState, base: &str, n: u64) -> Result<Respon
             "sitemap product chunk {n} is out of range"
         )));
     };
-    let rows: Vec<(String, String, Option<String>)> = Product::find()
+    let rows: Vec<(String, String, Option<String>, DateTime<Utc>)> = Product::find()
         .select_only()
         .column(product::Column::Game)
         .column(product::Column::ExternalId)
         .column(product::Column::ReleasedAt)
+        .column(product::Column::UpdatedAt)
         .filter(product::Column::Id.gte(start_id))
         .order_by_asc(product::Column::Id)
         .limit(MAX_URLS_PER_SITEMAP)
@@ -418,12 +488,13 @@ async fn products_sitemap(state: &AppState, base: &str, n: u64) -> Result<Respon
         .all(&state.db)
         .await?;
 
+    let today = Utc::now().date_naive();
     let mut body = String::new();
-    for (game, external_id, released_at) in rows {
+    for (game, external_id, released_at, updated_at) in rows {
         push_url(
             &mut body,
             &format!("{base}/sealed/{game}/{external_id}"),
-            released_at.as_deref(),
+            change_lastmod(updated_at, released_at.as_deref(), today).as_deref(),
         );
     }
     Ok(xml_response(urlset(body)))
@@ -433,7 +504,10 @@ async fn products_sitemap(state: &AppState, base: &str, n: u64) -> Result<Respon
 /// shape as [`cards_sitemap`] / [`products_sitemap`] — see [`chunk_start_id`] for why the
 /// payload seeks rather than `OFFSET`s.
 ///
-/// `<lastmod>` is the deck's own release date. A precon is addressed by its **slug**, not its
+/// `<lastmod>` is the deck's own release date (omitted while it's in the future —
+/// [`release_lastmod`]): a precon has no honest change stamp, since the rebuild re-mints its
+/// row (and `updated_at`) every sync and `catalog::precon_values` re-folds its tile price
+/// without one. A precon is addressed by its **slug**, not its
 /// id (the tables are rebuilt wholesale each sync, so ids are re-minted while the slug is
 /// stable) — which is exactly what makes these URLs safe to advertise to a crawler. Slugs are
 /// ASCII by construction (`mtgjson::precons::slugify`), though `push_url` escapes regardless.
@@ -457,12 +531,13 @@ async fn precons_sitemap(state: &AppState, base: &str, n: u64) -> Result<Respons
         .all(&state.db)
         .await?;
 
+    let today = Utc::now().date_naive();
     let mut body = String::new();
     for (game, slug, released_at) in rows {
         push_url(
             &mut body,
             &format!("{base}/decks/{game}/precons/{slug}"),
-            released_at.as_deref(),
+            release_lastmod(released_at.as_deref(), today).as_deref(),
         );
     }
     Ok(xml_response(urlset(body)))
@@ -473,6 +548,37 @@ async fn precons_sitemap(state: &AppState, base: &str, n: u64) -> Result<Respons
 /// Pure chunk-count arithmetic, split out so it is unit-testable without a DB.
 fn chunk_count(total: u64) -> u64 {
     total.div_ceil(MAX_URLS_PER_SITEMAP)
+}
+
+/// A card/product URL's `<lastmod>`: the date its row last actually changed.
+///
+/// `updated_at` is change-driven (see the module docs), so it is the truthful answer —
+/// a price that moved yesterday says yesterday, a row untouched since March says March.
+/// Pure (takes `today`) so the edge rules are unit-testable:
+/// - a stamp later than `today` (clock skew between writer and reader) is clamped to
+///   `today` — the change happened, just not in the future;
+/// - a stamp before [`CHANGE_STAMP_FLOOR_YEAR`] (a zeroed/defaulted column) is not a real
+///   write, so the release date stands in ([`release_lastmod`]'s rules), else nothing.
+fn change_lastmod(
+    updated_at: DateTime<Utc>,
+    released_at: Option<&str>,
+    today: NaiveDate,
+) -> Option<String> {
+    let changed = updated_at.date_naive();
+    if changed.year() < CHANGE_STAMP_FLOOR_YEAR {
+        return release_lastmod(released_at, today);
+    }
+    Some(changed.min(today).format(LASTMOD_FORMAT).to_string())
+}
+
+/// A release date as a `<lastmod>`, or `None` when it can't honestly be one: unparseable
+/// (anything but a `YYYY-MM-DD` calendar date), before [`RELEASE_FLOOR_YEAR`], or still
+/// in the future (an upcoming set/precon/card — a future `<lastmod>` is invalid, and no
+/// truthful past date exists for it). Re-formatted, so the output is always canonical.
+fn release_lastmod(released_at: Option<&str>, today: NaiveDate) -> Option<String> {
+    let date = NaiveDate::parse_from_str(released_at?.trim(), LASTMOD_FORMAT).ok()?;
+    (date.year() >= RELEASE_FLOOR_YEAR && date <= today)
+        .then(|| date.format(LASTMOD_FORMAT).to_string())
 }
 
 /// The primary key of the first row in chunk `n` (1-based), or `None` when the chunk
@@ -667,6 +773,84 @@ mod tests {
         let mut bare = String::new();
         push_url(&mut bare, "https://x.test/", None);
         assert_eq!(bare, "  <url><loc>https://x.test/</loc></url>\n");
+    }
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, LASTMOD_FORMAT).unwrap()
+    }
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn change_lastmod_is_the_change_date_not_the_release_date() {
+        let today = day("2026-12-15");
+        // A long-released card whose price moved recently says when it moved.
+        assert_eq!(
+            change_lastmod(at("2026-12-14T03:10:00Z"), Some("2019-05-03"), today).as_deref(),
+            Some("2026-12-14")
+        );
+        // One untouched since March says March — not "today", not its release date.
+        assert_eq!(
+            change_lastmod(at("2026-03-04T23:59:59Z"), Some("2019-05-03"), today).as_deref(),
+            Some("2026-03-04")
+        );
+        // Changed before its (now past) release: still the change date.
+        assert_eq!(
+            change_lastmod(at("2026-01-02T00:00:00Z"), Some("2026-02-01"), today).as_deref(),
+            Some("2026-01-02")
+        );
+        // An upcoming card (release date in the future) changed today: today, never the
+        // future release date.
+        assert_eq!(
+            change_lastmod(at("2026-12-15T08:00:00Z"), Some("2027-02-06"), today).as_deref(),
+            Some("2026-12-15")
+        );
+    }
+
+    #[test]
+    fn change_lastmod_never_emits_a_future_date_or_an_epoch() {
+        let today = day("2026-12-15");
+        // Clock skew: a stamp past today is clamped to today.
+        assert_eq!(
+            change_lastmod(at("2026-12-16T00:00:01Z"), Some("2019-05-03"), today).as_deref(),
+            Some("2026-12-15")
+        );
+        // A zeroed stamp is no real write: fall back to the release date…
+        assert_eq!(
+            change_lastmod(at("1970-01-01T00:00:00Z"), Some("2019-05-03"), today).as_deref(),
+            Some("2019-05-03")
+        );
+        // …and with no usable release date either, omit `<lastmod>` entirely.
+        assert_eq!(
+            change_lastmod(at("1970-01-01T00:00:00Z"), None, today),
+            None
+        );
+        assert_eq!(
+            change_lastmod(at("1970-01-01T00:00:00Z"), Some("2027-02-06"), today),
+            None
+        );
+    }
+
+    #[test]
+    fn release_lastmod_validates_and_rejects_future_and_garbage() {
+        let today = day("2026-12-15");
+        assert_eq!(
+            release_lastmod(Some("1993-08-05"), today).as_deref(),
+            Some("1993-08-05")
+        );
+        assert_eq!(
+            release_lastmod(Some("2026-12-15"), today).as_deref(),
+            Some("2026-12-15")
+        );
+        // Upcoming: no honest past date exists, so no `<lastmod>`.
+        assert_eq!(release_lastmod(Some("2026-12-16"), today), None);
+        assert_eq!(release_lastmod(None, today), None);
+        assert_eq!(release_lastmod(Some(""), today), None);
+        assert_eq!(release_lastmod(Some("2026-13-01"), today), None);
+        assert_eq!(release_lastmod(Some("not a date"), today), None);
+        assert_eq!(release_lastmod(Some("0000-01-01"), today), None);
     }
 
     #[test]
