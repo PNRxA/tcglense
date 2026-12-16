@@ -517,7 +517,6 @@ const router = createRouter({
       name: 'life-play-stats',
       component: () => import('@/views/LifePlayStatsView.vue'),
       props: true,
-      meta: { requiresAuth: true },
     },
     {
       path: '/tools/:game/life/:sessionId',

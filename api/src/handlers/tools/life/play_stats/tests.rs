@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use sea_orm::prelude::DateTimeUtc;
 
 use super::super::counters::COUNTER_COMMANDER_DAMAGE;
-use super::super::{RESULT_LOSS, RESULT_WIN};
+use super::super::{RESULT_LOSS, RESULT_NONE, RESULT_WIN};
 use super::combat::{LossCause, lethal_source_ids, loss_cause};
 use super::dto::{LifeFormatCount, LifeLethalSource, LifeLossCauses, LifeWinRecord};
 use super::fold::{ChainTotal, GameRow, Inputs, OwnedDeck, SeatRow, fold, month_series};
@@ -100,6 +100,8 @@ fn only_seats_with_a_result_and_one_of_your_decks_are_yours() {
             // Someone else's (or a deleted) deck id: not in `decks`, never counted.
             seat(2, 10, 1, "Them", Some(99), RESULT_LOSS),
             seat(3, 10, 2, "Guest", None, RESULT_LOSS),
+            // One of your decks, but no recorded result: not yours either.
+            seat(4, 10, 3, "Unscored", Some(1), RESULT_NONE),
         ],
         decks,
         ..Inputs::default()
@@ -111,7 +113,8 @@ fn only_seats_with_a_result_and_one_of_your_decks_are_yours() {
     assert_eq!(stats.your_decks.tables, 1);
     assert_eq!(stats.your_decks.shared_table_games, 0);
     assert_eq!(stats.your_decks.by_seat.len(), 1);
-    assert_eq!(stats.your_decks.by_pod_size[0].players, 3);
+    assert_eq!(stats.your_decks.by_seat[0].position, 0);
+    assert_eq!(stats.your_decks.by_pod_size[0].players, 4);
 }
 
 #[test]
@@ -162,6 +165,52 @@ fn decks_sharing_a_commander_merge_partners_are_one_key_and_none_is_one_bucket()
         .expect("no-commander row");
     assert_eq!(none.record.games, 2);
     assert_eq!(none.decks, 2);
+}
+
+#[test]
+fn the_same_commander_in_different_printings_is_one_row() {
+    let decks = HashMap::from([
+        (1, deck("Krenko A", &[("krenko-m19", "Krenko, Mob Boss")])),
+        (2, deck("Krenko B", &[("krenko-ddt", "krenko, mob boss")])),
+    ]);
+    let inputs = Inputs {
+        games: vec![
+            game(10, Some("commander"), at(2026, 1, 1), Some(20)),
+            game(11, Some("commander"), at(2026, 1, 2), Some(20)),
+        ],
+        seats: vec![
+            seat(1, 10, 0, "Me", Some(2), RESULT_WIN),
+            seat(2, 11, 0, "Me", Some(1), RESULT_LOSS),
+        ],
+        decks,
+        ..Inputs::default()
+    };
+    let rows = fold(&inputs).your_decks.by_commander;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].decks, 2);
+    assert_eq!(rows[0].record.games, 2);
+    // The lowest deck id's command zone is the one shown.
+    assert_eq!(rows[0].commanders[0].card_id, "krenko-m19");
+}
+
+#[test]
+fn combat_games_count_only_tables_that_tracked_commander_damage() {
+    let decks = HashMap::from([(1, deck("Mine", &[]))]);
+    let inputs = Inputs {
+        // A non-commander game with no commander-damage chains: not a combat game.
+        games: vec![game(10, Some("modern"), at(2026, 1, 1), Some(30))],
+        seats: vec![
+            seat(1, 10, 0, "Me", Some(1), RESULT_LOSS),
+            seat(2, 10, 1, "Bob", None, RESULT_WIN),
+        ],
+        decks,
+        ..Inputs::default()
+    };
+    let stats = fold(&inputs);
+    assert_eq!(stats.your_decks.summary.games, 1);
+    assert_eq!(stats.combat.games, 0);
+    assert_eq!(stats.combat.dealt_per_game, None);
+    assert_eq!(stats.combat.taken_per_game, None);
 }
 
 #[test]

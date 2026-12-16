@@ -263,11 +263,11 @@ fn deck_seats(inputs: &Inputs, mine: &HashSet<i32>) -> LifeDeckSeatStats {
 
     let mut summary = LifeWinRecord::default();
     let mut per_table: HashMap<i32, i64> = HashMap::new();
-    // Keyed by the sorted commander card ids (partners = one key); `[]` is "no commander".
-    let mut by_commander: HashMap<
-        Vec<String>,
-        (Vec<DeckCommanderResponse>, HashSet<i32>, LifeWinRecord),
-    > = HashMap::new();
+    // Keyed by the commanders' card identity — their sorted, lower-cased names (partners = one
+    // key; the facets already list a command zone once per name) — never `card_id`, which is a
+    // *printing*: two decks on the same legend in different printings are one row. `[]` is "no
+    // commander". The row displays the command zone of its lowest deck id (deterministic).
+    let mut by_commander: HashMap<Vec<String>, CommanderRow> = HashMap::new();
     let mut by_seat: BTreeMap<i32, LifeWinRecord> = BTreeMap::new();
     let mut by_pod: BTreeMap<i32, LifeWinRecord> = BTreeMap::new();
     let mut by_format: HashMap<Option<String>, LifeWinRecord> = HashMap::new();
@@ -282,17 +282,20 @@ fn deck_seats(inputs: &Inputs, mine: &HashSet<i32>) -> LifeDeckSeatStats {
         summary.add(&seat.result);
         *per_table.entry(seat.session_id).or_default() += 1;
 
-        let mut key: Vec<String> = deck.commanders.iter().map(|c| c.card_id.clone()).collect();
-        key.sort();
-        let row = by_commander.entry(key).or_insert_with(|| {
-            (
-                deck.commanders.clone(),
-                HashSet::new(),
-                LifeWinRecord::default(),
-            )
-        });
-        row.1.insert(deck_id);
-        row.2.add(&seat.result);
+        let row = by_commander
+            .entry(commander_key(&deck.commanders))
+            .or_insert_with(|| CommanderRow {
+                shown_deck: deck_id,
+                commanders: deck.commanders.clone(),
+                decks: HashSet::new(),
+                record: LifeWinRecord::default(),
+            });
+        if deck_id < row.shown_deck {
+            row.shown_deck = deck_id;
+            row.commanders = deck.commanders.clone();
+        }
+        row.decks.insert(deck_id);
+        row.record.add(&seat.result);
 
         by_seat.entry(seat.position).or_default().add(&seat.result);
         by_pod
@@ -305,21 +308,30 @@ fn deck_seats(inputs: &Inputs, mine: &HashSet<i32>) -> LifeDeckSeatStats {
         by_format.entry(format).or_default().add(&seat.result);
     }
 
-    let mut by_commander: Vec<LifeCommanderRecord> = by_commander
-        .into_values()
-        .map(|(commanders, decks, record)| LifeCommanderRecord {
-            commanders,
-            decks: decks.len() as i64,
-            record: record.finish(),
+    let mut by_commander: Vec<(Vec<String>, LifeCommanderRecord)> = by_commander
+        .into_iter()
+        .map(|(key, row)| {
+            (
+                key,
+                LifeCommanderRecord {
+                    commanders: row.commanders,
+                    decks: row.decks.len() as i64,
+                    record: row.record.finish(),
+                },
+            )
         })
         .collect();
-    by_commander.sort_by(|a, b| {
+    // The key is the final tie-break, so tied rows never reorder between reads.
+    by_commander.sort_by(|(ka, a), (kb, b)| {
         b.record
             .games
             .cmp(&a.record.games)
             .then_with(|| a.commanders.is_empty().cmp(&b.commanders.is_empty()))
             .then_with(|| commander_label(&a.commanders).cmp(&commander_label(&b.commanders)))
+            .then_with(|| ka.cmp(kb))
     });
+    let by_commander: Vec<LifeCommanderRecord> =
+        by_commander.into_iter().map(|(_, row)| row).collect();
 
     let mut by_format: Vec<LifeFormatRecord> = by_format
         .into_iter()
@@ -357,6 +369,24 @@ fn deck_seats(inputs: &Inputs, mine: &HashSet<i32>) -> LifeDeckSeatStats {
             .collect(),
         by_format,
     }
+}
+
+/// One "by commander" row while folding.
+struct CommanderRow {
+    /// The deck whose command zone the row displays: the lowest id merged into it.
+    shown_deck: i32,
+    commanders: Vec<DeckCommanderResponse>,
+    decks: HashSet<i32>,
+    record: LifeWinRecord,
+}
+
+/// A command zone's identity: its cards' names, lower-cased, sorted and deduplicated — so
+/// partners in either order and any printing of the same legend are one key.
+fn commander_key(commanders: &[DeckCommanderResponse]) -> Vec<String> {
+    let mut key: Vec<String> = commanders.iter().map(|c| c.name.to_lowercase()).collect();
+    key.sort();
+    key.dedup();
+    key
 }
 
 fn commander_label(commanders: &[DeckCommanderResponse]) -> String {

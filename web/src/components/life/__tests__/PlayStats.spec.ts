@@ -12,6 +12,7 @@ describe('WinRecordTable', () => {
     const wrapper = mount(WinRecordTable, {
       props: {
         heading: 'Seat',
+        caption: "Your decks' record by seat",
         rows: [
           {
             key: '0',
@@ -34,6 +35,9 @@ describe('WinRecordTable', () => {
     expect(rows[1]!.text()).toContain('too few games')
     expect(rows[1]!.text()).not.toContain('0%')
     expect(rows[1]!.text()).toContain('2 decks')
+    const caption = wrapper.find('table caption')
+    expect(caption.text()).toBe("Your decks' record by seat")
+    expect(caption.classes()).toContain('sr-only')
   })
 })
 

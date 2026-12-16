@@ -75,20 +75,36 @@ const rate = computed(() =>
           <p class="text-muted-foreground mb-2 text-xs">
             The commander each deck has now — decks sharing one are merged.
           </p>
-          <WinRecordTable :rows="breakdowns.commander" heading="Commander" />
+          <WinRecordTable
+            :rows="breakdowns.commander"
+            heading="Commander"
+            caption="Your decks' record by commander"
+          />
         </div>
         <div class="bg-card rounded-xl border p-4 shadow-sm">
           <h3 class="text-sm font-medium">By seat</h3>
           <p class="text-muted-foreground mb-2 text-xs">Seat order at the table, not turn order.</p>
-          <WinRecordTable :rows="breakdowns.seat" heading="Seat" />
+          <WinRecordTable
+            :rows="breakdowns.seat"
+            heading="Seat"
+            caption="Your decks' record by seat"
+          />
         </div>
         <div class="bg-card rounded-xl border p-4 shadow-sm">
           <h3 class="mb-2 text-sm font-medium">By players at the table</h3>
-          <WinRecordTable :rows="breakdowns.pod" heading="Table" />
+          <WinRecordTable
+            :rows="breakdowns.pod"
+            heading="Table"
+            caption="Your decks' record by players at the table"
+          />
         </div>
         <div class="bg-card rounded-xl border p-4 shadow-sm">
           <h3 class="mb-2 text-sm font-medium">By format</h3>
-          <WinRecordTable :rows="breakdowns.format" heading="Format" />
+          <WinRecordTable
+            :rows="breakdowns.format"
+            heading="Format"
+            caption="Your decks' record by format"
+          />
         </div>
       </div>
     </template>

@@ -6,13 +6,19 @@ import { WIN_RATE_MIN_GAMES } from '@/lib/lifeLayout'
 // One "your decks" breakdown (by commander, seat, pod size or format): games, W–L–D and a win
 // rate. Same sample-size honesty as the deck records table — below `WIN_RATE_MIN_GAMES` the tally
 // is shown in full but the rate says why it isn't quoted. W–L–D share one column, and Games
-// (their sum) is dropped below `sm`, so the table still fits a phone.
-defineProps<{ rows: WinRecordRow[]; heading: string }>()
+// (their sum) is dropped below `sm`, so the table still fits a phone. `caption` is the table's
+// accessible name (visually hidden — the card's own heading already says it on screen).
+defineProps<{ rows: WinRecordRow[]; heading: string; caption: string }>()
 </script>
 
 <template>
   <div class="overflow-x-auto">
     <table class="w-full text-sm">
+      <caption class="sr-only">
+        {{
+          caption
+        }}
+      </caption>
       <thead class="text-muted-foreground border-b">
         <tr>
           <th scope="col" class="py-2 pr-3 text-left font-medium">{{ heading }}</th>
