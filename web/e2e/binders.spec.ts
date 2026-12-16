@@ -72,11 +72,13 @@ test.describe('binder form', () => {
       fewerCols: dialog.getByRole('button', { name: 'Fewer columns' }),
       moreCols: dialog.getByRole('button', { name: 'More columns' }),
     }
-    const count = dialog.getByText(/cards per page$/)
+    const count = dialog.getByText(/cards per page/)
 
     // Let the dialog's open animation settle before measuring.
     await dialog.evaluate((el) =>
-      Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+      Promise.all(
+        el.getAnimations({ subtree: true }).map((a: { finished: Promise<unknown> }) => a.finished),
+      ),
     )
 
     async function snapshot() {
