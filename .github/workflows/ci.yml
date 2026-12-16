@@ -86,9 +86,19 @@ jobs:
     defaults:
       run:
         working-directory: api
+    # Both images come from Docker Hub. An anonymous pull is rate-limited per source IP,
+    # and GitHub's runners share theirs — Docker Hub has refused every such pull for a
+    # stretch (429 / "authentication required" in "Initialize containers", before any code
+    # is checked out). So log in with the repo's Docker Hub secrets (the ones release.yml
+    # pushes with), which moves the pull onto the account's own allowance. Where the
+    # secrets are empty — a fork, or a pull request from one — the runner skips the login
+    # and pulls anonymously, exactly as before, so they stay optional.
     services:
       postgres:
         image: postgres:17
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -102,6 +112,9 @@ jobs:
           --health-retries 5
       redis:
         image: redis:7
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
         ports:
           - 6379:6379
         options: >-
