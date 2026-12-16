@@ -31,6 +31,7 @@ mod collection;
 mod collection_import;
 mod collection_products;
 mod combos;
+mod commander_stats;
 mod cors;
 mod deck_analysis;
 mod deck_from_opening;

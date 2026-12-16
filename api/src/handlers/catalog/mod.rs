@@ -37,6 +37,8 @@ mod art_tags;
 mod boosters;
 mod cards;
 mod combos;
+// `pub(crate)` for `state.rs`'s memo handle, like `trends` below.
+pub(crate) mod commander_stats;
 mod export;
 mod image;
 mod keywords;
@@ -70,6 +72,7 @@ pub(crate) use cards::MAX_PREVIEW_ROWS;
 pub use cards::{card_names, card_prints, get_card, list_cards, preview_cards};
 pub(crate) use cards::{filter_cards, other_printings_page, search_cards};
 pub use combos::card_combos;
+pub use commander_stats::commander_stats;
 pub use export::{export_cards, export_set_cards};
 pub use image::card_image;
 pub use keywords::list_keywords;
@@ -134,6 +137,7 @@ pub use cards::{
     __path_card_names, __path_card_prints, __path_get_card, __path_list_cards, __path_preview_cards,
 };
 pub use combos::__path_card_combos;
+pub use commander_stats::__path_commander_stats;
 pub use export::{__path_export_cards, __path_export_set_cards};
 pub use keywords::__path_list_keywords;
 pub use oracle_tags::{__path_card_oracle_tags, __path_list_oracle_tags};

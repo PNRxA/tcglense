@@ -909,6 +909,13 @@ pub fn build_router(state: AppState) -> Router {
         // two date slices and memoised in-process; the same for every visitor, so CDN + ETag
         // cached with the rest.
         .route("/api/games/{game}/trends", get(market_trends))
+        // The commander landscape (`handlers::catalog::commander_stats`): commanders per
+        // colour identity and by year, combos, Game Changers, popular commanders. Memoised
+        // per epoch, the same for every visitor — CDN + ETag cached with the rest.
+        .route(
+            "/api/games/{game}/stats/commander",
+            get(crate::handlers::catalog::commander_stats),
+        )
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))
