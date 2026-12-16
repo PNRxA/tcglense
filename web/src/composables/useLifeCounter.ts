@@ -6,6 +6,7 @@ import {
   deleteLifeSession,
   finishLifeSession,
   getLifeDeckRecords,
+  getLifePlayStats,
   getLifeSession,
   getLifeSessions,
   removeLifePlayer,
@@ -26,6 +27,7 @@ import type {
   LifeChange,
   LifeCounter,
   LifeDeckRecord,
+  LifePlayStats,
   LifeSeat,
   LifeSession,
   LifeSessionDetail,
@@ -111,6 +113,21 @@ export function useLifeDeckRecordsQuery(
   return useAuthedQuery<{ data: LifeDeckRecord[] }>(options)
 }
 
+/**
+ * The caller's play stats over finished games. Only finishing or deleting a game moves them, and
+ * both invalidate this key, so a minute of staleness costs nothing — and it's a whole-history
+ * aggregate in the API's tighter Analytics rate class, so it shouldn't refetch on every focus.
+ */
+export function useLifePlayStatsQuery(game: Ref<string>, enabled?: Ref<boolean>) {
+  const options = {
+    queryKey: ['life-play-stats', game],
+    queryFn: (token: string) => getLifePlayStats(token, game.value),
+    enabled,
+    staleTime: 60_000,
+  }
+  return useAuthedQuery<LifePlayStats>(options)
+}
+
 // ----- Cache maintenance -----
 
 /**
@@ -128,8 +145,9 @@ export function invalidateLeagues(qc: QueryClient, game: string) {
 export function adoptSession(qc: QueryClient, game: string, detail: LifeSessionDetail) {
   qc.setQueryData(lifeSessionKey(game, detail.session.id), detail)
   qc.invalidateQueries({ queryKey: ['life-sessions', game] })
-  // A finished game changes the per-deck record.
+  // A finished game changes the per-deck record, and the play stats built on the same seats.
   qc.invalidateQueries({ queryKey: ['life-deck-records', game] })
+  qc.invalidateQueries({ queryKey: ['life-play-stats', game] })
 }
 
 /**
@@ -282,6 +300,7 @@ export function useDeleteLifeSessionMutation() {
       qc.removeQueries({ queryKey: lifeSessionKey(vars.game, vars.sessionId) })
       invalidateLifeSessions(qc, vars.game)
       qc.invalidateQueries({ queryKey: ['life-deck-records', vars.game] })
+      qc.invalidateQueries({ queryKey: ['life-play-stats', vars.game] })
       // A deleted league game returns its match to pending and takes its result out of the
       // standings. The detail is gone, so whether it was one is unknown — refresh them all.
       invalidateLeagues(qc, vars.game)
