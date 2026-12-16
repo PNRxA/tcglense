@@ -163,6 +163,9 @@ pub use write::{
 // another. Re-exported here so the constant has one home, in the module that owns the rules.
 pub(crate) use analysis::rules::COLOUR_ORDER;
 pub(crate) use analysis::rules::{is_basic_land_printing, is_basic_land_type_line};
+// The cost reader's mana value, for the set stats' first-face fallback (a `reversible_card`
+// printing carries a face's `mana_cost` but no top-level `cmc`), as `CardFacts::from` reads it.
+pub(crate) use analysis::mana::mana_value_of;
 // The deck format vocabulary (`GET /api/games/{game}/formats`'s core), shared with the MCP
 // `get_catalog_info` tool.
 pub(crate) use analysis::formats::{DeckFormat, deck_formats_for};

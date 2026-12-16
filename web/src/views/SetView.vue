@@ -16,6 +16,7 @@ import DropSection from '@/components/cards/DropSection.vue'
 import GroupViewToggle from '@/components/cards/GroupViewToggle.vue'
 import SearchSyntaxHint from '@/components/cards/SearchSyntaxHint.vue'
 import SetScopeBar from '@/components/cards/SetScopeBar.vue'
+import SetStatsPanel from '@/components/sets/SetStatsPanel.vue'
 import StickySearchBar from '@/components/cards/StickySearchBar.vue'
 import { searchErrorMessage, useCardSearch, useDropFilter } from '@/composables/useCardSearch'
 import {
@@ -246,6 +247,10 @@ const searchError = computed(() => searchErrorMessage(listError.value))
           <template v-else-if="countLabel"> · {{ countLabel }}</template>
         </p>
       </header>
+
+      <!-- The set's catalog stats (collapsed; fetched once opened). Its own code only, so it
+           steps aside while the page folds related sets together. -->
+      <SetStatsPanel v-if="!includeRelated" :game="game" :code="code" class="mb-6" />
 
       <!-- The search bar sticks to the top of the viewport so it stays reachable
            while scrolling a long set. -->
