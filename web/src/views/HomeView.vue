@@ -8,10 +8,10 @@ import {
   Bot,
   Boxes,
   CalendarDays,
+  ChartColumn,
   ChartPie,
   ChevronRight,
   CircleCheck,
-  Crown,
   Code,
   Dices,
   ExternalLink,
@@ -162,12 +162,12 @@ const otherFeatures: FeatureLink[] = [
     to: '/trends',
   },
   {
-    icon: Crown,
-    title: 'Commander landscape',
+    icon: ChartColumn,
+    title: 'Catalog statistics',
     description:
-      'Every card that can lead a Commander deck, by colour identity and year — plus the most ' +
-      'popular commanders, the combo database and the Game Changers list.',
-    to: '/stats/mtg/commander',
+      'The whole catalog by the numbers — how the game has grown over time, its record ' +
+      'holders, and the colour pie in practice.',
+    to: '/stats',
   },
   {
     icon: CalendarDays,

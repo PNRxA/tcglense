@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, toRef, watch } from 'vue'
 import { X } from '@lucide/vue'
-import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ComboLandscape from '@/components/commanderStats/ComboLandscape.vue'
 import CommanderGrowthChart from '@/components/commanderStats/CommanderGrowthChart.vue'
 import CommanderIdentityTable from '@/components/commanderStats/CommanderIdentityTable.vue'
@@ -10,20 +9,27 @@ import CommanderStatsSkeleton from '@/components/commanderStats/CommanderStatsSk
 import CommanderStatsSummary from '@/components/commanderStats/CommanderStatsSummary.vue'
 import GameChangerList from '@/components/commanderStats/GameChangerList.vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
+import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
+import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { Button } from '@/components/ui/button'
 import { useGameName, useUnknownGame } from '@/composables/useCatalog'
 import { useCommanderLandscape } from '@/composables/useCommanderStats'
 import { identityName, undatedNote } from '@/lib/commanderStats'
 import { commanderStatsPageMeta, isNotFound, pageMetaOptions } from '@/lib/pageMeta'
 import { usePageMeta } from '@/lib/seo'
+import { statsPage } from '@/lib/statsPages'
 
-// The commander landscape: who can lead a Commander deck in each of the 32 colour identities
+// The commander landscape — one of the catalog-statistics pages under `/stats/{game}`: who can lead a Commander deck in each of the 32 colour identities
 // and how that grew by year, the most popular commanders, the combo database's shape and the
 // Game Changers list — one public read (`useCommanderLandscape`), the same for every visitor.
 // Picking an identity in the table points the growth chart and the popular list at it.
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
 const gameName = useGameName(game)
+// The page's entry in the stats registry: the heading and breadcrumbs read its wording, like
+// every other `/stats/{game}/…` page (the head tags are `commanderStatsPageMeta`'s, mirrored by
+// the server-rendered document).
+const page = statsPage('commander')
 const unknownGame = useUnknownGame(game)
 const {
   query,
@@ -66,22 +72,10 @@ usePageMeta(
 
 <template>
   <div class="mx-auto max-w-6xl px-4 py-10">
-    <PageBreadcrumbs
-      :items="[{ label: gameName, to: `/cards/${game}` }, { label: 'Commander landscape' }]"
-    />
+    <StatsSubpageHeader :game="game" :game-name="gameName" :page="page" />
 
-    <header class="mb-6">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} commander landscape</h1>
-      <p class="text-muted-foreground mt-2 max-w-3xl text-sm">
-        Every card that can lead a Commander deck, by colour identity and by the year it was first
-        printed — with the most popular commanders, the combo database and the Game Changers list.
-      </p>
-    </header>
-
-    <CommanderStatsSkeleton v-if="query.isPending.value" />
-    <p v-else-if="notFound" class="text-muted-foreground py-12">
-      There's no game called “{{ game }}”.
-    </p>
+    <StatsUnknownGame v-if="notFound" :game="game" />
+    <CommanderStatsSkeleton v-else-if="query.isPending.value" />
     <p v-else-if="query.isError.value || !data || !commanders" class="text-destructive py-12">
       Couldn't load the commander landscape. Please retry.
     </p>

@@ -14,6 +14,7 @@ use crate::config::Config;
 use crate::currency::CurrencyRates;
 use crate::email::Emailer;
 use crate::error::AppError;
+use crate::handlers::catalog::almanac::AlmanacCache;
 use crate::handlers::catalog::commander_stats::CommanderStatsCache;
 use crate::handlers::catalog::product_index_cache::ProductCardIndexCache;
 use crate::handlers::catalog::trends::MarketTrendsCache;
@@ -87,6 +88,9 @@ pub struct AppState {
     /// Process-local memo of the catalog-wide market trends: one computation per game and
     /// window, keyed on the game's price epoch. See `crate::handlers::catalog::trends`.
     pub market_trends: Arc<MarketTrendsCache>,
+    /// Process-local memo of the catalog almanac's four bodies: one computation per game,
+    /// keyed on the game's price epoch. See `crate::handlers::catalog::almanac`.
+    pub almanac: Arc<AlmanacCache>,
     /// Process-local memo of each game's commander landscape, keyed on its price epoch. See
     /// `crate::handlers::catalog::commander_stats`.
     pub commander_stats: Arc<CommanderStatsCache>,
@@ -209,6 +213,7 @@ impl AppState {
             product_card_index: Arc::new(ProductCardIndexCache::default()),
             precon_catalog: Arc::new(PreconCatalogCache::default()),
             market_trends: Arc::new(MarketTrendsCache::default()),
+            almanac: Arc::new(AlmanacCache::default()),
             commander_stats: Arc::new(CommanderStatsCache::default()),
             play: Arc::new(PlayRegistry::default()),
             fingerprint_index: Arc::new(RwLock::new(Arc::new(FingerprintIndex::default()))),

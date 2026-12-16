@@ -114,7 +114,8 @@ async function mountView() {
     history: createMemoryHistory(),
     routes: [
       { path: '/stats/:game/commander', component: CommanderStatsView, props: true },
-      { path: '/cards/:game', component: { template: '<div />' } },
+      { path: '/stats', component: { template: '<div />' } },
+      { path: '/stats/:game', component: { template: '<div />' } },
       { path: '/cards/:game/cards/:id', component: { template: '<div />' } },
     ],
   })
@@ -139,7 +140,10 @@ describe('CommanderStatsView', () => {
     const wrapper = await mountView()
     expect(h.calls).toEqual(['mtg'])
     const text = wrapper.text()
-    expect(text).toContain('Magic commander landscape')
+    // The stats sub-page heading: Statistics → game → page, the registry's title.
+    expect(wrapper.find('h1').text()).toBe('Commander landscape')
+    expect(wrapper.find('nav').text()).toContain('Statistics')
+    expect(wrapper.find('nav').text()).toContain('Magic')
     expect(text).toContain('New in 2021')
     expect(text).toContain('+3')
     expect(text).toContain('Azorius')
