@@ -20,6 +20,7 @@ use crate::handlers::catalog::product_index_cache::ProductCardIndexCache;
 use crate::handlers::catalog::reprints::ReprintStatsCache;
 use crate::handlers::catalog::trends::MarketTrendsCache;
 use crate::handlers::collection::PreconCatalogCache;
+use crate::handlers::precons::stats::PreconStatsCache;
 use crate::handlers::spa::SpaDocuments;
 use crate::handlers::tools::play::registry::PlayRegistry;
 use crate::ratelimit::{AuthRateLimiter, UserRateLimiter};
@@ -89,6 +90,9 @@ pub struct AppState {
     /// Process-local memo of the catalog-wide market trends: one computation per game and
     /// window, keyed on the game's price epoch. See `crate::handlers::catalog::trends`.
     pub market_trends: Arc<MarketTrendsCache>,
+    /// Process-local memo of the precon catalog stats: one body per game, keyed on the price
+    /// epoch and the precon tables' rebuild. See `crate::handlers::precons::stats`.
+    pub precon_stats: Arc<PreconStatsCache>,
     /// Process-local memo of the catalog almanac's four bodies: one computation per game,
     /// keyed on the game's price epoch. See `crate::handlers::catalog::almanac`.
     pub almanac: Arc<AlmanacCache>,
@@ -217,6 +221,7 @@ impl AppState {
             product_card_index: Arc::new(ProductCardIndexCache::default()),
             precon_catalog: Arc::new(PreconCatalogCache::default()),
             market_trends: Arc::new(MarketTrendsCache::default()),
+            precon_stats: Arc::new(PreconStatsCache::default()),
             almanac: Arc::new(AlmanacCache::default()),
             reprint_stats: Arc::new(ReprintStatsCache::default()),
             play: Arc::new(PlayRegistry::default()),

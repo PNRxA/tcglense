@@ -24,6 +24,7 @@ describe('STATS_PAGES', () => {
       ['tags', 'Browse tags', '/stats/mtg/tags/function'],
       ['reprints', 'Reprint watch', '/stats/mtg/reprints'],
       ['artists', 'Artists & art', '/stats/mtg/artists'],
+      ['precons', 'Preconstructed decks', '/stats/mtg/precons'],
     ])
   })
 
@@ -46,6 +47,7 @@ describe('STATS_PAGES', () => {
       ['tags', 'stats-tags-function', 'mtg', false],
       ['reprints', 'stats-reprints', 'mtg', false],
       ['artists', 'stats-artists', 'mtg', false],
+      ['precons', 'stats-precons', 'mtg', false],
     ])
   })
 })

@@ -91,9 +91,9 @@ use crate::{
         openapi::openapi_json,
         precons::{
             add_precon_to_collection, card_precons, copy_precon_deck, get_precon,
-            list_precon_groups, list_precons, precon_bracket, precon_combos, precon_facets,
-            precon_goldfish, precon_legality, precon_mana, precon_odds, precon_roles, precon_stats,
-            precon_tokens,
+            list_precon_groups, list_precons, precon_bracket, precon_catalog_stats, precon_combos,
+            precon_facets, precon_goldfish, precon_legality, precon_mana, precon_odds,
+            precon_roles, precon_stats, precon_tokens,
         },
         search::universal_search,
         sharing::{
@@ -919,6 +919,11 @@ pub fn build_router(state: AppState) -> Router {
         // two date slices and memoised in-process; the same for every visitor, so CDN + ETag
         // cached with the rest.
         .route("/api/games/{game}/trends", get(market_trends))
+        // Catalog-wide precon stats (`handlers::precons::stats`): the cards the most precons
+        // run, decks per year / type / colour identity, value vs MSRP. Folded once per price
+        // epoch + precon rebuild and memoised in-process; the same for every visitor, so CDN +
+        // ETag cached with the rest. `stats` is a new static sibling of `cards`/`sets`.
+        .route("/api/games/{game}/stats/precons", get(precon_catalog_stats))
         // The catalog almanac (`handlers::catalog::almanac`): catalog-shape statistics —
         // the timeline, the records, the colour pie, the function tags — computed once per
         // catalog epoch and memoised in-process; the same for every visitor, so CDN + ETag

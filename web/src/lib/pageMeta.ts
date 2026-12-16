@@ -24,6 +24,7 @@ import type {
 } from '@/lib/api'
 import { ApiError, cardImageUrl, productImageUrl } from '@/lib/api'
 import { KIND_LABELS, glossaryPath, keywordPath } from '@/lib/keywords'
+import { preconStatsPath } from '@/lib/precons'
 import { productTypeLabel } from '@/lib/productType'
 import { releasesPath } from '@/lib/releases'
 import { ruleCrumbs, ruleLabel, ruleMetaDescription, rulePath, rulesPath } from '@/lib/rules'
@@ -345,6 +346,25 @@ export function releasesPageMeta(game: string, gameName: string, notFound = fals
       `preconstructed decks and sealed products, with release dates from the catalog and a ` +
       `day-before heads-up on TCGLense.`,
     canonicalPath: releasesPath(game),
+    noindex: false,
+  }
+}
+
+// ---------- Precon catalog stats ----------
+
+/** A game's preconstructed-deck catalog stats — the stats hub's `precons` page, titled like its
+ * siblings (`useStatsSubpage`: `<page> · <game> statistics`). `notFound` = the game isn't in the
+ * loaded games registry (the API answers that URL a real 404): `noindex`, with no canonical. */
+export function preconStatsPageMeta(game: string, gameName: string, notFound = false): PageMeta {
+  const title = `Preconstructed decks · ${gameName} statistics`
+  if (notFound) return { title, noindex: true }
+  return {
+    title,
+    description:
+      `Stats across every ${gameName} preconstructed deck — the cards printed in the most ` +
+      `precons, decks released per year by type, colour-identity coverage, and estimated ` +
+      `value against MSRP, on TCGLense.`,
+    canonicalPath: preconStatsPath(game),
     noindex: false,
   }
 }

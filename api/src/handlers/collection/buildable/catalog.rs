@@ -43,7 +43,6 @@ use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::analytics_cache::BODY_TTL;
-use crate::entities::precon_deck_card::PreconBoard;
 use crate::entities::prelude::{Card, PreconDeck, PreconDeckCard};
 use crate::entities::{card, precon_deck, precon_deck_card};
 use crate::error::AppError;
@@ -52,23 +51,11 @@ use crate::state::AppState;
 
 use super::fold::{CatalogRow, PreconCatalog, build_catalog};
 
-/// The boards that make a precon's **deck proper** — the command zone and the mainboard, the
-/// copies `precon_decks.card_count` and the tile's `price_usd` count. The sideboard (extras a
-/// box ships beside the deck) is never part of what "building" a precon means.
-pub(super) const DECK_PROPER_BOARDS: [PreconBoard; 2] = [PreconBoard::Commander, PreconBoard::Main];
-
-/// Which rebuild of a game's precon tables is live: the highest precon id (`None` when the
-/// game has none). One indexed aggregate.
-pub(super) async fn catalog_version(state: &AppState, game: &str) -> Result<Option<i32>, AppError> {
-    Ok(PreconDeck::find()
-        .select_only()
-        .column_as(precon_deck::Column::Id.max(), "version")
-        .filter(precon_deck::Column::Game.eq(game))
-        .into_tuple::<Option<i32>>()
-        .one(&state.db)
-        .await?
-        .flatten())
-}
+// The deck proper's boards and the precon catalog's version live with the precons
+// (`handlers::precons`), shared with the public precon catalog stats.
+pub(super) use crate::handlers::precons::{
+    DECK_PROPER_BOARDS, precon_catalog_version as catalog_version,
+};
 
 /// A folded catalog side and what it was folded from.
 struct Memo {

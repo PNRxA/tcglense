@@ -23,6 +23,7 @@ import {
   keywordIndexPageMeta,
   keywordPageMeta,
   preconPageMeta,
+  preconStatsPageMeta,
   releasesPageMeta,
   rulePageMeta,
   rulesPageMeta,
@@ -83,6 +84,8 @@ function build(c: GoldenCase): PageMeta {
       return releasesPageMeta(a.game, a.gameName, a.notFound)
     case 'releasesHub':
       return RELEASES_HUB_META
+    case 'preconStats':
+      return preconStatsPageMeta(a.game, a.gameName, a.notFound)
     default:
       throw new Error(`unknown golden page kind: ${c.page}`)
   }

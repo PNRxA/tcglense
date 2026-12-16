@@ -146,6 +146,7 @@ async fn seed_products(db: &DatabaseConnection) -> Result<u64, IngestError> {
                     product::Column::ImageUrl,
                     product::Column::PriceUsd,
                     product::Column::PriceUsdFoil,
+                    product::Column::Msrp,
                     product::Column::ReleasedAt,
                     product::Column::UpdatedAt,
                 ])
