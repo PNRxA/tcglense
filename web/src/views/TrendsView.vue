@@ -33,7 +33,7 @@ import {
 const props = defineProps<{ game: string }>()
 const game = toRef(props, 'game')
 const gameName = useGameName(game)
-const { params, query, singles, series, empty, dateLine, answeredWindow, moversExpanded } =
+const { params, query, singles, series, summary, empty, dateLine, answeredWindow, moversExpanded } =
   useMarketTrends(game)
 
 const showSealed = computed({
@@ -86,8 +86,8 @@ usePageMeta({
       :aria-busy="query.isPlaceholderData.value"
     >
       <TrendSummary
-        v-if="series.total.as_of"
-        :series="series"
+        v-if="summary?.as_of"
+        :series="summary"
         :window="answeredWindow"
         :kind="params.kind.value"
       />

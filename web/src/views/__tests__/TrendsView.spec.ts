@@ -243,6 +243,21 @@ describe('TrendsView', () => {
     expect(wrapper.text()).toContain('Biggest movers')
   })
 
+  it('degrades to the compared-only view for a body cached before `total` existed', async () => {
+    h.respond = (window) => {
+      const data = trends(window) as unknown as Record<string, Record<string, unknown>>
+      delete data.singles!.total
+      delete data.sealed!.total
+      return data
+    }
+    const { wrapper } = await mountAt('/trends/mtg')
+    const text = wrapper.text()
+    expect(text).not.toContain('Total market value')
+    expect(text).toContain('Compared value')
+    expect(text).toContain('Compared value covers 4 printings')
+    expect(text).toContain('Dollar Gainer')
+  })
+
   it('shows an error state when the read fails', async () => {
     h.respond = () => {
       throw new Error('boom')

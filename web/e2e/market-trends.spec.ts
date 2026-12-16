@@ -32,7 +32,7 @@ test.describe('market trends', () => {
     await expect(page.getByRole('heading', { level: 1 })).toContainText('market trends')
     await expect(page.getByText(/compared with/)).toBeVisible()
     // The window-independent total sits beside the window's compared value, with why they differ.
-    await expect(page.getByText('Total market value')).toBeVisible()
+    await expect(page.getByTestId('trend-total')).toBeVisible()
     await expect(page.getByText(/^Compared value covers .+ priced printings/)).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Biggest movers' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'By rarity' })).toBeVisible()
@@ -88,7 +88,7 @@ test.describe('market trends', () => {
     await page.goto('/trends/mtg?window=year')
     await expect(page.getByText('Not enough price history for this window yet.')).toBeVisible()
     // The total doesn't depend on the window, so it is still there.
-    await expect(page.getByText('Total market value')).toBeVisible()
+    await expect(page.getByTestId('trend-total')).toBeVisible()
     await page.getByRole('button', { name: 'Show the last 7 days' }).click()
     await expect(page).toHaveURL(/\/trends\/mtg$/)
     await expect(page.getByRole('heading', { name: 'Biggest movers' })).toBeVisible()

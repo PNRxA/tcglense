@@ -3307,8 +3307,9 @@ interesting decisions are the ones *not* taken:
   the guard is for the `$` lists and the aggregates, which have no floor. A flat pair (e.g.
   $0.00 both days) is never implausible: it claims no move.
 - **Two market figures, on purpose.** The compared `market` is an index: it sums only items
-  priced on both dates and released by the baseline, so a `−3%` means the same printings got 3%
-  cheaper, not that new sets joined or old listings dropped out — and so it covers fewer items
+  priced on both dates, past both pair guards (not released after the baseline, not an
+  implausible pair), so a `−3%` means the same printings got 3% cheaper, not that new sets
+  joined, old listings dropped out or a placeholder price moved it — and so it covers fewer items
   as the window lengthens (on live data ~101k printings for `day`, ~90k for `year`). Readers
   took that shrinking sum for "the market's value" and asked why it changed with the window, so
   each series also carries `total`: every item priced on the latest complete date, one copy

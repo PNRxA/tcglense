@@ -28,8 +28,13 @@ const props = defineProps<{
 
 const money = useCurrency()
 const compared = computed(() => props.series.baseline != null)
-const total = computed(() => money.formatUsd(props.series.total.total_usd) ?? '—')
-const coverage = computed(() => totalLine(props.series.total, props.kind))
+// `total` is null for a body cached from before the field existed (`summarySeries`): the
+// compared-only view, no total tile.
+const totalOf = computed(() => (props.series.total?.as_of ? props.series.total : null))
+const total = computed(() =>
+  totalOf.value ? (money.formatUsd(totalOf.value.total_usd) ?? '—') : null,
+)
+const coverage = computed(() => (totalOf.value ? totalLine(totalOf.value, props.kind) : null))
 const comparedNow = computed(() => money.formatUsd(props.series.market.total_now) ?? '—')
 const fromLine = computed(() => comparedFromLine(props.series, money.formatUsd))
 const change = computed(() =>
@@ -42,7 +47,7 @@ const count = (n: number) => n.toLocaleString()
 <template>
   <div class="space-y-3">
     <dl class="grid gap-3 sm:grid-cols-3">
-      <div class="bg-card rounded-xl border p-4 shadow-sm">
+      <div v-if="totalOf" class="bg-card rounded-xl border p-4 shadow-sm" data-testid="trend-total">
         <dt class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
           Total market value
         </dt>

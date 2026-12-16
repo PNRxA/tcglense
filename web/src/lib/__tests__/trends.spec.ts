@@ -13,6 +13,7 @@ import {
   priceTierLabel,
   rarityLabel,
   statsChange,
+  summarySeries,
   totalLine,
   trendsPath,
   trendsQuery,
@@ -176,16 +177,46 @@ describe('the total and the compared value', () => {
     const note = comparedNote(series, 'singles')!
     expect(note).toMatch(/^Compared value covers 10 of the 12 priced printings: /)
     expect(note).toContain('priced on both')
-    expect(note).toContain('released by')
+    expect(note).toContain('and not released after')
     expect(note).toContain('like-for-like')
     expect(note).toContain("the total market value doesn't.")
     expect(note).not.toContain('moved nothing')
     expect(comparedNote(series, 'sealed')).toContain('12 priced products')
   })
 
-  it('says when the day fallback compares the capture before the latest', () => {
-    const note = comparedNote({ ...series, as_of: '2026-12-14', baseline: '2026-12-13' }, 'singles')
+  it('says when the day fallback compares the capture before the latest, never "X of the Y"', () => {
+    // The fallback's pairs come from two earlier captures, so they needn't be a subset of the
+    // latest date's priced items: the count stands alone.
+    const note = comparedNote(
+      {
+        ...series,
+        as_of: '2026-12-14',
+        baseline: '2026-12-13',
+        market: stats({ priced: 15 }),
+      },
+      'singles',
+    )!
+    expect(note).toMatch(/^Compared value covers 15 printings: /)
+    expect(note).not.toMatch(/ of the \d/)
     expect(note).toMatch(/The latest prices \(.+\) moved nothing, so this compares the capture/)
+  })
+
+  it('never claims more compared than priced', () => {
+    const note = comparedNote({ ...series, market: stats({ priced: 13 }) }, 'sealed')!
+    expect(note).toMatch(/^Compared value covers 13 products: /)
+  })
+
+  it('reads a body cached from before `total` existed as no total', () => {
+    const { total: _omitted, ...old } = series
+    const summary = summarySeries(old)
+    expect(summary.total).toBeNull()
+    expect(summary.market).toBe(series.market)
+    expect(summarySeries(series).total).toBe(total)
+    // The note still explains the compared value, without naming the missing total.
+    const note = comparedNote(summary, 'singles')!
+    expect(note).toMatch(/^Compared value covers 10 printings: /)
+    expect(note).toMatch(/changes with the window\.$/)
+    expect(note).not.toContain('total market value')
   })
 
   it('leaves a window with no baseline, or no history, to the empty states', () => {

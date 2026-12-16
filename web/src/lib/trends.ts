@@ -212,35 +212,60 @@ export function totalLine(total: MarketTotal, kind: TrendKind): string | null {
   )
 }
 
-/** The fields of a series the summary words. */
+/** The fields of a series the summary words. `total` is `null` when the body lacks it. */
 export interface TrendSummarySeries {
   as_of: string | null
   baseline: string | null
   market: TrendStats
-  total: MarketTotal
+  total: MarketTotal | null
+}
+
+/**
+ * A series as the summary reads it. The one place a missing `total` is tolerated: the trends
+ * URL is unchanged and publicly cached (browser + CDN, stale-while-revalidate), so right after
+ * a deploy the page can receive a body cached from before `total` existed — read as `null`, the
+ * page degrades to the compared-only view instead of throwing.
+ */
+export function summarySeries(series: {
+  as_of: string | null
+  baseline: string | null
+  market: TrendStats
+  total?: MarketTotal | null
+}): TrendSummarySeries {
+  return {
+    as_of: series.as_of,
+    baseline: series.baseline,
+    market: series.market,
+    total: series.total ?? null,
+  }
 }
 
 /**
  * Why the compared value is not the total, in plain words with the series' own numbers: only
- * items priced on both dates (and released by the baseline) are compared, so a longer window
- * covers fewer of them — which keeps the change like-for-like — while the total is the same for
- * every window. The `day` fallback (the latest capture moved nothing, so `as_of` trails the
- * total's date) says so. `null` with no history, and for a window the history doesn't reach —
- * the compared tile's own empty state says that.
+ * items priced on both dates (and not released after the baseline) are compared, so a longer
+ * window covers fewer of them — which keeps the change like-for-like — while the total is the
+ * same for every window. "X of the Y" only when the compared items are a subset of the total's:
+ * on the `day` fallback (`as_of` trails the total's date) they are pairs of two earlier
+ * captures, so the count stands alone and the note says why. `null` with no history, and for a
+ * window the history doesn't reach — the compared tile's own empty state says that.
  */
 export function comparedNote(series: TrendSummarySeries, kind: TrendKind): string | null {
   const { as_of: asOf, baseline, market, total } = series
-  if (!asOf || !baseline || !total.as_of) return null
-  const nouns = itemNoun(kind, 2)
+  if (!asOf || !baseline) return null
+  const latest = total?.as_of ?? null
   const from = formatTrendDate(baseline)
+  const covers =
+    total && latest === asOf && market.priced <= total.priced
+      ? `${count(market.priced)} of the ${count(total.priced)} priced ${itemNoun(kind, 2)}`
+      : `${count(market.priced)} ${itemNoun(kind, market.priced)}`
   let note =
-    `Compared value covers ${count(market.priced)} of the ${count(total.priced)} priced ` +
-    `${nouns}: only those priced on both ${from} and ${formatTrendDate(asOf)}, and released ` +
-    `by ${from}, so its change is like-for-like. A longer window reaches fewer of them, so ` +
-    `this figure changes with the window; the total market value doesn't.`
-  if (asOf !== total.as_of) {
+    `Compared value covers ${covers}: only those priced on both ${from} and ` +
+    `${formatTrendDate(asOf)}, and not released after ${from}, so its change is like-for-like. ` +
+    `A longer window reaches fewer of them, so this figure changes with the window` +
+    (latest ? `; the total market value doesn't.` : '.')
+  if (latest && asOf !== latest) {
     note +=
-      ` The latest prices (${formatTrendDate(total.as_of)}) moved nothing, so this compares ` +
+      ` The latest prices (${formatTrendDate(latest)}) moved nothing, so this compares ` +
       `the capture before them.`
   }
   return note
