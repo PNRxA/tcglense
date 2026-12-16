@@ -13,7 +13,9 @@ use axum::{
 };
 use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 
-use crate::handlers::catalog::{almanac_color_pie, almanac_records, almanac_timeline};
+use crate::handlers::catalog::{
+    almanac_color_pie, almanac_function_tags, almanac_records, almanac_timeline,
+};
 
 use crate::{
     error::AppError,
@@ -917,6 +919,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/games/{game}/stats/timeline", get(almanac_timeline))
         .route("/api/games/{game}/stats/records", get(almanac_records))
         .route("/api/games/{game}/stats/color-pie", get(almanac_color_pie))
+        .route(
+            "/api/games/{game}/stats/function-tags",
+            get(almanac_function_tags),
+        )
         .route("/api/games/{game}/cards/{id}", get(get_card))
         .route("/api/games/{game}/cards/{id}/image", get(card_image))
         .route("/api/games/{game}/cards/{id}/prices", get(card_prices))

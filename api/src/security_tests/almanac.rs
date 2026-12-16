@@ -13,7 +13,7 @@ use super::harness::*;
 use crate::entities::{card, card_set};
 use crate::test_support::{card_model, card_set_model};
 
-const PATHS: [&str; 3] = ["timeline", "records", "color-pie"];
+const PATHS: [&str; 4] = ["timeline", "records", "color-pie", "function-tags"];
 
 fn record<'a>(body: &'a Value, key: &str) -> &'a Value {
     body["records"]
@@ -114,6 +114,33 @@ async fn the_almanac_is_public_shared_cacheable_and_well_formed_over_the_seed() 
             .contains(&json!("tutor"))
     );
     assert!(pie["totals"]["white"].as_u64().unwrap() > 0);
+
+    // The whole vocabulary over the counted cards: the seed's seven tags on seven cards.
+    let tags = &bodies[3];
+    assert_eq!(tags["available"], true);
+    assert_eq!(tags["total_tags"], 7);
+    assert_eq!(tags["tagged_cards"], 7);
+    assert_eq!(tags["cards"], tags["method"]["cards"]);
+    let top: Vec<(&str, u64)> = tags["top"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["slug"].as_str().unwrap(), t["cards"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(top[0], ("ramp", 3), "{top:?}");
+    assert_eq!(
+        top[1..3],
+        [("mana-rock", 2), ("removal", 2)],
+        "ties by slug"
+    );
+    assert_eq!(tags["top"][1]["label"], "mana rock");
+    let trend = &tags["trends"][0];
+    assert_eq!(
+        trend["by_year"].as_array().unwrap().len(),
+        tags["years"].as_array().unwrap().len()
+    );
+    assert_eq!(trend["by_rarity"].as_array().unwrap().len(), 4);
+    assert_eq!(trend["by_type"].as_array().unwrap().len(), 8);
 }
 
 #[tokio::test]
@@ -333,6 +360,11 @@ async fn the_almanac_counts_by_one_seam_and_is_memoised_per_epoch() {
         "no tags imported: unknown, not zero"
     );
     assert!(pie["tags"].as_array().unwrap().is_empty());
+    let (_, _, tags) = send(&app, get("/api/games/mtg/stats/function-tags")).await;
+    assert_eq!(tags["available"], false, "{tags}");
+    assert_eq!(tags["total_tags"], 0);
+    assert!(tags["top"].as_array().unwrap().is_empty());
+    assert_eq!(tags["cards"], 2);
 
     // A card written without an epoch bump is not seen (the memo answers) ...
     insert(&app, printing(8, "shock", "new", "2026-02-01")).await;

@@ -3516,6 +3516,17 @@ interesting decisions are the ones *not* taken:
 - **Rulings and tags are joined in Rust, not SQL.** A grouped count and per-slug index walks
   folded against the pass's own card map avoid a `cards ⋈ card_oracle_tags` join (and its
   dialect-specific plan) and guarantee the colour pie counts exactly the timeline's cards.
+- **Function tags count lands; the colour pie doesn't.** The pie asks what each *colour* does,
+  and almost every land is colourless, so lands would swamp that bucket; the function-tag stats
+  ask how common a *function* is, and fetches, dual lands and utility lands really are ramp,
+  fixing and card draw. Rarity is the first printing's (a later reprint's is often a special
+  treatment's), card type the front face's.
+- **Tag browse is a mode of the existing listing, not a new route.** Any of `sort`/`dir`/
+  `page`/`page_size` switches `/{art,oracle}-tags` to a `Page`; without them the legacy
+  `{ data }` body (web autocomplete, CLI) is untouched, and the MCP tools call the `q` core
+  directly, so their output can't move. The count order sorts a game's few thousand tag rows
+  without an index of its own (the name order and the filter ride `(game, slug)`) — bounded,
+  so no migration.
 - **Dropped:** "most artists" (artist ids are per printing, and the honest per-card figure needs
   another fold for little reader value) and a per-year "most colours" (boring: five-colour cards
   are rare and constant).

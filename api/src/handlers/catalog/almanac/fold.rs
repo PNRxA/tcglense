@@ -27,6 +27,7 @@ pub(super) struct CardRow {
     pub type_line: Option<String>,
     pub colors: Option<String>,
     pub layout: Option<String>,
+    pub rarity: Option<String>,
     pub oracle_text: Option<String>,
     pub power: Option<String>,
     pub toughness: Option<String>,
@@ -70,6 +71,11 @@ pub(super) struct CardFacts {
     pub keywords: Vec<String>,
     pub bucket: Bucket,
     pub pips: u32,
+    /// The front face's card types ([`facts::card_types`] bits).
+    pub types: u8,
+    /// The first counted printing's rarity (the card's rarity as designed; a later
+    /// reprint's is often a special treatment's).
+    pub first_rarity: Option<String>,
 }
 
 impl CardFacts {
@@ -97,6 +103,8 @@ impl CardFacts {
                 cost.as_deref(),
             ),
             pips: facts::colored_pips(cost.as_deref()),
+            types: facts::card_types(row.type_line.as_deref()),
+            first_rarity: row.rarity.clone(),
         }
     }
 
@@ -172,12 +180,19 @@ impl Fold {
                     .insert(key, CardFacts::read(row, counted.released));
             }
             Some(card) => {
-                let first = card.first.min(counted.released);
+                // The earliest printing's date and rarity (a tie keeps the one seen first:
+                // the pass reads in id order, so the outcome is deterministic).
+                let (first, first_rarity) = if counted.released < card.first {
+                    (counted.released, row.rarity.clone())
+                } else {
+                    (card.first, card.first_rarity.take())
+                };
                 let printings = card.printings + 1;
                 if rep_rank(row, counted.released) > card.rep_rank {
                     *card = CardFacts::read(row, counted.released);
                 }
                 card.first = first;
+                card.first_rarity = first_rarity;
                 card.printings = printings;
             }
         }
@@ -208,6 +223,7 @@ pub(super) mod tests {
             toughness: Some("2".into()),
             keywords: Some("Trample".into()),
             reprint: Some(false),
+            rarity: Some("common".into()),
             ..CardRow::default()
         }
     }

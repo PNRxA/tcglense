@@ -127,6 +127,7 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::catalog::almanac_timeline,
         crate::handlers::catalog::almanac_records,
         crate::handlers::catalog::almanac_color_pie,
+        crate::handlers::catalog::almanac_function_tags,
         // --- Sealed products ---
         crate::handlers::catalog::list_products,
         crate::handlers::catalog::product_facets,

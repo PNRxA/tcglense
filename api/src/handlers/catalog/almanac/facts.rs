@@ -105,6 +105,27 @@ pub(super) fn land_and_creature(type_line: Option<&str>) -> (bool, bool) {
     (land, creature)
 }
 
+/// The card types [`card_types`] reads, each a bit (in this order).
+pub(super) const CARD_TYPES: [&str; 8] = [
+    "Creature",
+    "Instant",
+    "Sorcery",
+    "Artifact",
+    "Enchantment",
+    "Planeswalker",
+    "Land",
+    "Battle",
+];
+
+/// The front face's card types as bits over [`CARD_TYPES`] (an artifact creature is both).
+pub(super) fn card_types(type_line: Option<&str>) -> u8 {
+    let (types, _, _) = split_type_line(type_line);
+    types
+        .split(',')
+        .filter_map(|t| CARD_TYPES.iter().position(|known| *known == t))
+        .fold(0, |bits, i| bits | (1 << i))
+}
+
 /// A power/toughness that is a plain integer (`"3"`, `"-1"`); `None` for `*`, `1+*`, `X`, `∞`,
 /// `1.5` or nothing.
 pub(super) fn integer_stat(value: Option<&str>) -> Option<i32> {
@@ -198,6 +219,19 @@ mod tests {
             (true, true)
         );
         assert_eq!(land_and_creature(None), (false, false));
+    }
+
+    #[test]
+    fn card_types_read_the_front_face() {
+        assert_eq!(card_types(Some("Artifact Creature — Golem")), 0b1001);
+        assert_eq!(card_types(Some("Legendary Planeswalker — Jace")), 1 << 5);
+        assert_eq!(
+            card_types(Some("Sorcery // Land")),
+            1 << 2,
+            "front face only"
+        );
+        assert_eq!(card_types(Some("Kindred Instant — Elf")), 1 << 1);
+        assert_eq!(card_types(None), 0);
     }
 
     #[test]

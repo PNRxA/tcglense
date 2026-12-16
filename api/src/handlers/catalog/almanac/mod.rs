@@ -6,6 +6,8 @@
 //! - `GET /api/games/{game}/stats/records` — superlatives (longest name, highest mana value,
 //!   most printings, most rulings …), each with its top cards.
 //! - `GET /api/games/{game}/stats/color-pie` — curated function tags × colour buckets.
+//! - `GET /api/games/{game}/stats/function-tags` — the whole function-tag vocabulary over the
+//!   counted cards: the commonest tags, and the top ones by year, rarity and card type.
 //!
 //! **One eligibility seam** ([`eligibility`]) decides which printings count, and every figure
 //! reads its verdict; the payloads carry the rules and what they left out ([`AlmanacMethod`]).
@@ -25,6 +27,7 @@ mod dto;
 mod eligibility;
 mod facts;
 mod fold;
+mod function_tags;
 mod load;
 mod pie;
 mod records;
@@ -47,8 +50,8 @@ use crate::state::AppState;
 
 pub use cache::AlmanacCache;
 use dto::{
-    AlmanacColorCounts, AlmanacColorPie, AlmanacMethod, AlmanacRecord, AlmanacRecordEntry,
-    AlmanacRecords, AlmanacTimeline,
+    AlmanacColorCounts, AlmanacColorPie, AlmanacFunctionTags, AlmanacMethod, AlmanacRecord,
+    AlmanacRecordEntry, AlmanacRecords, AlmanacTimeline,
 };
 
 use cache::AlmanacBodies;
@@ -139,6 +142,66 @@ pub async fn almanac_color_pie(
     Ok(json_body_response(bodies.color_pie.clone()))
 }
 
+/// Function-tag statistics
+///
+/// `GET /api/games/{game}/stats/function-tags` -> the whole function (oracle) tag vocabulary
+/// over the almanac's counted cards (lands included, joke sets not): the 50 tags most cards
+/// carry with their share of all cards, how many cards carry any tag, and the top 12 tags by
+/// year (share of each year's new cards), by first-printing rarity and by card type.
+/// `available: false` when no tags have been imported (unknown, not zero). The same for every
+/// visitor and CDN-cacheable.
+#[utoipa::path(
+    get,
+    path = "/api/games/{game}/stats/function-tags",
+    tag = "Catalog",
+    params(("game" = String, Path, description = "Game id slug, e.g. `mtg`")),
+    responses(
+        (status = 200, description = "The function-tag statistics.", body = AlmanacFunctionTags),
+        (status = 404, description = "Unknown game."),
+    ),
+)]
+pub async fn almanac_function_tags(
+    State(state): State<AppState>,
+    Path(game): Path<String>,
+) -> Result<axum::response::Response, AppError> {
+    let bodies = bodies(&state, &game).await?;
+    Ok(json_body_response(bodies.function_tags.clone()))
+}
+
+/// The function-tag statistics: `available` is the colour pie's probe (any mapping row).
+async fn function_tags(
+    state: &AppState,
+    game: &str,
+    fold: &Fold,
+    method: AlmanacMethod,
+    partial_year: Option<i32>,
+    available: bool,
+) -> Result<AlmanacFunctionTags, AppError> {
+    let db = &state.db;
+    let mut tags = function_tags::TagFold::new(fold);
+    let total_tags = if available {
+        load::fold_taggings(db, game, &mut tags).await?;
+        load::function_tag_total(db, game).await?
+    } else {
+        0
+    };
+    let meta = load::function_tag_meta(db, game, tags.top_slugs()).await?;
+    let built = tags.build(&meta);
+    Ok(AlmanacFunctionTags {
+        cards: method.cards,
+        method,
+        available,
+        total_tags,
+        tagged_cards: built.tagged_cards,
+        top: built.top,
+        partial_year,
+        years: built.years,
+        rarities: built.rarities,
+        types: built.types,
+        trends: built.trends,
+    })
+}
+
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|v| (*v).to_string()).collect()
 }
@@ -159,7 +222,7 @@ fn serialize<T: serde::Serialize>(value: &T, what: &str) -> Result<Vec<u8>, AppE
     serde_json::to_vec(value).map_err(|err| AppError::Internal(format!("serialize {what}: {err}")))
 }
 
-/// One computation: the reads, the folds, the record holders' hydration, three bodies.
+/// One computation: the reads, the folds, the record holders' hydration, four bodies.
 async fn compute(state: &AppState, game: &str) -> Result<AlmanacBodies, AppError> {
     let db = &state.db;
     let as_of = load::as_of(db, game).await?;
@@ -211,6 +274,15 @@ async fn compute(state: &AppState, game: &str) -> Result<AlmanacBodies, AppError
         unavailable,
     };
 
+    let function_tags = function_tags(
+        state,
+        game,
+        &fold,
+        method.clone(),
+        timeline.partial_year,
+        tags.is_some(),
+    )
+    .await?;
     let color_pie = match tags {
         None => AlmanacColorPie {
             method,
@@ -235,6 +307,7 @@ async fn compute(state: &AppState, game: &str) -> Result<AlmanacBodies, AppError
         timeline: serialize(&timeline, "almanac timeline")?,
         records: serialize(&records, "almanac records")?,
         color_pie: serialize(&color_pie, "almanac colour pie")?,
+        function_tags: serialize(&function_tags, "almanac function tags")?,
     })
 }
 

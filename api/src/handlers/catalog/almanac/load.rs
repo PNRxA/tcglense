@@ -13,23 +13,29 @@
 //! - **The tags** are a one-row existence probe, the curated slugs' metadata, then each chosen
 //!   slug's oracle ids keyset-paged along `card_oracle_tags`' `(game, tag_slug, oracle_id)`
 //!   index.
+//! - **The whole vocabulary's mappings** (function-tag stats) are read through the tag
+//!   engine's own [`TagKind`] seam ([`OracleTags`]' mapping columns), keyset-paged along that
+//!   same `(game, tag_slug, oracle_id)` index and folded page by page into a [`TagFold`];
+//!   the vocabulary size is one `COUNT`, and only the listed tags' metadata is read.
 //! - **The as-of date** is the card sync's `ingest_state` row's finish time.
 
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect,
 };
 
 use crate::entities::prelude::{Card, CardOracleTag, CardRuling, CardSet, OracleTag};
 use crate::entities::{card, card_oracle_tag, card_ruling, card_set, oracle_tag};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
+use crate::scryfall::tags::{OracleTags, TagKind};
 
 use super::eligibility::{SetFacts, set_release};
 use super::fold::{CardRow, Fold};
+use super::function_tags::TagFold;
 use super::pie::{CURATED, TagRows, candidate_slugs};
 
 /// Card rows per keyset page (rules text included, so smaller than the trends' slices).
@@ -143,6 +149,7 @@ pub(super) async fn fold_cards(
                 card::Column::TypeLine,
                 card::Column::Colors,
                 card::Column::Layout,
+                card::Column::Rarity,
                 card::Column::OracleText,
                 card::Column::Power,
                 card::Column::Toughness,
@@ -282,4 +289,87 @@ async fn tagged_oracle_ids(
         }
     }
     Ok(out)
+}
+
+/// Every function-tag mapping row of `game`, folded into `tags` page by page — keyset-paged
+/// in `(tag_slug, oracle_id)` order along the mapping's `(game, tag_slug, oracle_id)` index.
+pub(super) async fn fold_taggings(
+    db: &DatabaseConnection,
+    game: &str,
+    tags: &mut TagFold<'_>,
+) -> Result<(), AppError> {
+    let cols = OracleTags::mapping_columns();
+    let mut after: Option<(String, String)> = None;
+    loop {
+        let mut query = <OracleTags as TagKind>::Mapping::find()
+            .select_only()
+            .column(cols.tag_slug)
+            .column(cols.target)
+            .filter(cols.game.eq(game));
+        if let Some((slug, target)) = &after {
+            query = query.filter(
+                Condition::any().add(cols.tag_slug.gt(slug.as_str())).add(
+                    Condition::all()
+                        .add(cols.tag_slug.eq(slug.as_str()))
+                        .add(cols.target.gt(target.as_str())),
+                ),
+            );
+        }
+        let page: Vec<(String, String)> = query
+            .order_by_asc(cols.tag_slug)
+            .order_by_asc(cols.target)
+            .limit(TAG_PAGE)
+            .into_tuple()
+            .all(db)
+            .await?;
+        let full = page.len() as u64 == TAG_PAGE;
+        for (slug, oracle) in &page {
+            tags.push(slug, oracle);
+        }
+        after = page.into_iter().next_back();
+        if !full {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// How many function tags `game`'s imported vocabulary has.
+pub(super) async fn function_tag_total(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<u32, AppError> {
+    let cols = OracleTags::tag_columns();
+    let total: Option<i64> = <OracleTags as TagKind>::Tag::find()
+        .select_only()
+        .column_as(cols.slug.count(), "total")
+        .filter(cols.game.eq(game))
+        .into_tuple()
+        .one(db)
+        .await?;
+    Ok(total.map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)))
+}
+
+/// The `(label, description)` of each of `slugs` (one `IN` read of at most the top list).
+pub(super) async fn function_tag_meta(
+    db: &DatabaseConnection,
+    game: &str,
+    slugs: Vec<String>,
+) -> Result<HashMap<String, (String, Option<String>)>, AppError> {
+    if slugs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(OracleTag::find()
+        .select_only()
+        .column(oracle_tag::Column::Slug)
+        .column(oracle_tag::Column::Label)
+        .column(oracle_tag::Column::Description)
+        .filter(oracle_tag::Column::Game.eq(game))
+        .filter(oracle_tag::Column::Slug.is_in(slugs))
+        .into_tuple::<(String, String, Option<String>)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|(slug, label, description)| (slug, (label, description)))
+        .collect())
 }

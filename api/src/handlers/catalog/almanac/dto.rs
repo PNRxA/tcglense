@@ -225,3 +225,95 @@ pub struct AlmanacPieTag {
     pub cards: u32,
     pub counts: AlmanacColorCounts,
 }
+
+/// `GET /api/games/{game}/stats/function-tags`: the **whole** function (oracle) tag
+/// vocabulary over the counted cards — not the colour pie's curated list. The unit is the
+/// card (`oracle_id`) as everywhere in the almanac, joke sets excluded; unlike the colour pie,
+/// **lands are included** (a land can ramp, fix or draw).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct AlmanacFunctionTags {
+    pub method: AlmanacMethod,
+    /// `false` when no function tags have been imported: every list below is then empty
+    /// and every count 0 — unknown, not "no card does anything".
+    pub available: bool,
+    /// How many tags the imported vocabulary has (whether or not a counted card carries
+    /// them).
+    pub total_tags: u32,
+    /// Counted cards (= `method.cards`), the denominator of every `share`.
+    pub cards: u32,
+    /// Counted cards carrying at least one tag.
+    pub tagged_cards: u32,
+    /// The tags most cards carry (at most 50): count desc, then slug.
+    pub top: Vec<AlmanacFunctionTag>,
+    /// The year `method.as_of` falls in while still under way (as the timeline's).
+    pub partial_year: Option<i32>,
+    /// Each year's new cards (first counted printing that year) — the denominators of
+    /// `trends[].by_year[].share`. Oldest first; only years with new cards.
+    pub years: Vec<AlmanacYearCount>,
+    /// Each main rarity's counted cards, by the card's first printing (`common`,
+    /// `uncommon`, `rare`, `mythic`; other rarities aren't bucketed).
+    pub rarities: Vec<AlmanacBucketCount>,
+    /// Each card type's counted cards, by the front face (an artifact creature counts in
+    /// both).
+    pub types: Vec<AlmanacBucketCount>,
+    /// The first 12 of `top`, broken down by year, rarity and card type.
+    pub trends: Vec<AlmanacTagTrend>,
+}
+
+/// One function tag over the counted cards.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct AlmanacFunctionTag {
+    /// The tag's slug (the `otag:` search value).
+    pub slug: String,
+    pub label: String,
+    pub description: Option<String>,
+    /// Counted cards carrying it (hierarchy-expanded: a parent counts its children's cards).
+    /// Our own count over the almanac's cards, so it can be below the tag lookup's `count`,
+    /// which counts every stored card (tokens, joke cards …).
+    pub cards: u32,
+    /// `cards` ÷ every counted card, 0–1 (4 dp).
+    pub share: f64,
+}
+
+/// A named bucket's counted cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct AlmanacBucketCount {
+    pub key: String,
+    pub cards: u32,
+}
+
+/// A tag's cards within one bucket, and their share of the bucket's cards (0–1, 4 dp; 0 for
+/// an empty bucket).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct AlmanacBucketShare {
+    pub key: String,
+    pub cards: u32,
+    pub share: f64,
+}
+
+/// One tag's new-card count in one year, as a share of that year's new cards.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct AlmanacTagYear {
+    pub year: i32,
+    pub cards: u32,
+    pub share: f64,
+}
+
+/// One top tag broken down: per year (new cards — "is removal getting more common?"), per
+/// first-printing rarity and per front-face card type, one entry per `years` / `rarities` /
+/// `types` entry, in the same order (zeros included).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct AlmanacTagTrend {
+    pub slug: String,
+    pub label: String,
+    pub cards: u32,
+    pub by_year: Vec<AlmanacTagYear>,
+    pub by_rarity: Vec<AlmanacBucketShare>,
+    pub by_type: Vec<AlmanacBucketShare>,
+}

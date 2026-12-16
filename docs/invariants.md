@@ -3904,7 +3904,7 @@ Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
 
 ## Catalog statistics (almanac)
 
-- **One eligibility seam.** `GET /api/games/{game}/stats/{timeline,records,color-pie}`
+- **One eligibility seam.** `GET /api/games/{game}/stats/{timeline,records,color-pie,function-tags}`
   (`handlers::catalog::almanac`) count only what `almanac/eligibility.rs` `classify` admits —
   a listed row (read through `catalog_cards`, so no folded foil-★), paper (printing and set),
   English, a game-card layout (`EXCLUDED_LAYOUTS`), a counted set type (`EXCLUDED_SET_TYPES`),
@@ -3926,11 +3926,18 @@ Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
   printings (selected columns only, each page folded and dropped — rules text never
   accumulates), a grouped rulings count, per-tag keyset reads on `card_oracle_tags`'
   `(game, tag_slug, oracle_id)` index — no SQL join, no per-row subplan, no `.paginate()` —
-  then pure folds in Rust; only record holders are hydrated. All three bodies come out of that
+  then pure folds in Rust; only record holders are hydrated. All four bodies come out of that
   one computation, memoised per game (`almanac/cache.rs`, `AppState::almanac`) under the
   game's price epoch (every sync tick bumps it) + `BODY_TTL`, single-flight per game; an error
   is never memoised.
-- **Unknown is not zero.** No oracle tags imported → the colour pie answers `available: false`
+- **Function tags: the whole vocabulary, read through the tag engine's seam.**
+  `stats/function-tags` keyset-walks every `card_oracle_tags` row through `OracleTags`'
+  `TagKind` mapping columns (never a second listing core), keeping only rows whose oracle id
+  is a counted card as interned `(tag, card)` ids — no strings retained — and counts there:
+  lands **included** (unlike the colour pie), rarity = the card's first counted printing's,
+  card type = the front face's.
+- **Unknown is not zero.** No oracle tags imported → the colour pie and the function-tag
+  stats answer `available: false`
   (a `200`, no tags); a record with nothing to rank (no rulings imported …) is listed in
   `unavailable`, never a row of zeros; a curated tag the data lacks is in `missing_tags`.
 - **The same answer for every visitor:** public catalog cache group (CDN + `ETag`), per-IP

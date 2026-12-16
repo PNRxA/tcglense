@@ -1,4 +1,4 @@
-//! The almanac's process-local memo: per game, the three serialized bodies of one computation,
+//! The almanac's process-local memo: per game, the four serialized bodies of one computation,
 //! shared by every visitor until the catalog they were computed from can have changed.
 //!
 //! The same small pattern as the market trends' memo (`trends/cache.rs`), copied rather than
@@ -25,6 +25,7 @@ pub(crate) struct AlmanacBodies {
     pub(super) timeline: Vec<u8>,
     pub(super) records: Vec<u8>,
     pub(super) color_pie: Vec<u8>,
+    pub(super) function_tags: Vec<u8>,
 }
 
 struct Memo {
@@ -97,6 +98,7 @@ mod tests {
             timeline: vec![tag],
             records: vec![tag],
             color_pie: vec![tag],
+            function_tags: vec![tag],
         }
     }
 
