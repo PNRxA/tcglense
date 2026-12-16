@@ -253,6 +253,7 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 
 **[Catalog statistics (almanac)](./docs/invariants.md#catalog-statistics-almanac)**
 - `/api/games/{game}/stats/*` count only what `almanac/eligibility.rs` `classify` admits (one seam; joke sets are printings, never designs); a printing counts in its release year, a card (`oracle_id`) once in its first printing's year; `as_of` is the card sync's stored finish time, never the clock; one keyset-paged pass per price epoch into a per-game memo, same for every visitor; no data is `available: false` / `unavailable` / `null`, never zeros; function-tag stats read every mapping through the `OracleTags` `TagKind` seam (lands in, unlike the colour pie).
+
 **[Artist & art-tag stats](./docs/invariants.md#artist-and-art-tag-statistics)**
 - `/api/games/{game}/stats/artists` counts `catalog_cards` printings only; a credit is split on ` & ` / ` // ` and each artist (keyed by name, never paired with `artist_ids`) gets the whole printing — exactly one recorded artist id keeps a ` & ` name whole, none or ≥ 2 split; the artist link is the `a:` substring search (can list more than the row); artworks are `illustration_id`; folded once per catalog epoch (`default_cards` + `art_tags` ingest rows + the foil-★ fold fingerprint, 6 h TTL) from keyset walks, closed `sort` (else 422); art tags absent = `null`, never zeros; shares over tagged artworks only.
 
