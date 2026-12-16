@@ -7,6 +7,7 @@ import {
   asTrendWindow,
   comparisonLine,
   parseTrendsQuery,
+  summarySeries,
   trendsQuery,
   type TrendsParams,
 } from '@/lib/trends'
@@ -86,7 +87,8 @@ export function useTrendsParams(): TrendsParamRefs {
  * figures on screen answered (the response's own, so a held placeholder keeps its label while
  * the URL has already moved on). `moversExpanded` is the movers' "Show more" state: per-view and
  * deliberately not in the URL, collapsing again whenever the lists change (game, window, kind,
- * ranking or floor).
+ * ranking or floor). `summary` is the series as the summary tiles read it (`summarySeries`:
+ * a body cached from before `total` existed reads as no total).
  */
 export function useMarketTrends(game: Ref<string>) {
   const params = useTrendsParams()
@@ -96,6 +98,7 @@ export function useMarketTrends(game: Ref<string>) {
   const series = computed(() =>
     data.value ? (params.kind.value === 'sealed' ? data.value.sealed : data.value.singles) : null,
   )
+  const summary = computed(() => (series.value ? summarySeries(series.value) : null))
   const empty = computed(() => series.value != null && series.value.baseline == null)
   const dateLine = computed(() => (series.value ? comparisonLine(series.value) : null))
   const answeredWindow = computed(() => asTrendWindow(data.value?.window) ?? params.window.value)
@@ -110,6 +113,7 @@ export function useMarketTrends(game: Ref<string>) {
     data,
     singles,
     series,
+    summary,
     empty,
     dateLine,
     answeredWindow,
