@@ -304,6 +304,14 @@ fn pages_body(base: &str) -> String {
     for game in catalog::GAMES {
         push_url(&mut body, &format!("{base}/trends/{}", game.id), None);
     }
+    // Each game's precon catalog stats — a public, canonical, parameterless page.
+    for game in catalog::GAMES {
+        push_url(
+            &mut body,
+            &format!("{base}/stats/{}/precons", game.id),
+            None,
+        );
+    }
     push_url(&mut body, &format!("{base}/terms"), None);
     push_url(&mut body, &format!("{base}/privacy"), None);
     body
@@ -975,6 +983,21 @@ mod tests {
             );
         }
         assert!(!body.contains("/trends/mtg?"));
+    }
+
+    #[test]
+    fn pages_body_covers_the_precon_stats() {
+        let body = pages_body("https://x.test");
+        for game in catalog::GAMES {
+            assert!(
+                body.contains(&format!(
+                    "<loc>https://x.test/stats/{}/precons</loc>",
+                    game.id
+                )),
+                "missing precon stats for {}",
+                game.id
+            );
+        }
     }
 
     #[test]

@@ -1954,6 +1954,35 @@
         "noindex": false,
         "documentTitle": "Release calendar · TCGLense"
       }
+    },
+    {
+      "name": "precon stats",
+      "page": "preconStats",
+      "args": {
+        "game": "mtg",
+        "gameName": "Magic: The Gathering"
+      },
+      "expected": {
+        "title": "Preconstructed deck stats — Magic: The Gathering",
+        "description": "Stats across every Magic: The Gathering preconstructed deck — the cards printed in the most precons, decks released per year by type, colour-identity coverage, and estimated value against MSRP, on TCGLense.",
+        "canonicalPath": "/stats/mtg/precons",
+        "noindex": false,
+        "documentTitle": "Preconstructed deck stats — Magic: The Gathering · TCGLense"
+      }
+    },
+    {
+      "name": "precon stats: unknown game (404)",
+      "page": "preconStats",
+      "args": {
+        "game": "nosuchgame",
+        "gameName": "NOSUCHGAME",
+        "notFound": true
+      },
+      "expected": {
+        "title": "Preconstructed deck stats — NOSUCHGAME",
+        "noindex": true,
+        "documentTitle": "Preconstructed deck stats — NOSUCHGAME · TCGLense"
+      }
     }
   ]
 }

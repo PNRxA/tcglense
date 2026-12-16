@@ -151,6 +151,22 @@ pub(crate) fn is_basic_land_type_line(type_line: Option<&str>) -> bool {
     ["basic", "land"].iter().all(|word| has_word(&front, word))
 }
 
+/// [`is_basic_land_type_line`] for a stored printing: its top-level `cards.type_line`, else —
+/// a `reversible_card` printing keeps its type line per face — its first stored face's
+/// (`cards.card_faces` JSON), as `CardFacts::from` reads it. An unparseable faces column reads
+/// as no line (not basic). `card_faces` is only read when `type_line` is `None`, so a reader
+/// may leave it `None` whenever the top-level line is set. Shared by the precon ranking
+/// (`handlers::collection::buildable`) and the precon catalog stats (`handlers::precons::stats`).
+pub(crate) fn is_basic_land_printing(type_line: Option<&str>, card_faces: Option<&str>) -> bool {
+    if type_line.is_some() {
+        return is_basic_land_type_line(type_line);
+    }
+    let faces: Vec<crate::scryfall::model::StoredFace> = card_faces
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    is_basic_land_type_line(faces.first().and_then(|f| f.type_line.as_deref()))
+}
+
 /// Oracle text as lowercased ability lines with reminder text stripped, so a keyword test
 /// matches the ability itself and never the parenthetical that explains it (every Partner
 /// card's reminder text names Partner, and so does nothing else).

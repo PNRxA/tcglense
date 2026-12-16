@@ -21,6 +21,9 @@ struct SeedProduct {
     released_at: &'static str,
     price_usd: Option<&'static str>,
     price_usd_foil: Option<&'static str>,
+    /// The curated MSRP, for the deck products whose precon the stats page compares against
+    /// it (one deck valued above its MSRP, one below); `None` elsewhere, like most real rows.
+    msrp: Option<&'static str>,
 }
 
 impl SeedProduct {
@@ -41,6 +44,7 @@ impl SeedProduct {
             image_url: Set(None),
             price_usd: Set(self.price_usd.map(str::to_string)),
             price_usd_foil: Set(self.price_usd_foil.map(str::to_string)),
+            msrp: Set(self.msrp.map(str::to_string)),
             released_at: Set(Some(self.released_at.to_string())),
             created_at: Set(now),
             updated_at: Set(now),
@@ -64,6 +68,7 @@ pub(super) fn dummy_products() -> Vec<product::ActiveModel> {
             released_at: "2024-01-15",
             price_usd: Some("249.99"),
             price_usd_foil: None,
+            msrp: None,
         },
         SeedProduct {
             external_id: "900002",
@@ -73,6 +78,7 @@ pub(super) fn dummy_products() -> Vec<product::ActiveModel> {
             released_at: "2024-01-15",
             price_usd: Some("4.49"),
             price_usd_foil: None,
+            msrp: None,
         },
         SeedProduct {
             external_id: "900003",
@@ -82,6 +88,7 @@ pub(super) fn dummy_products() -> Vec<product::ActiveModel> {
             released_at: "2024-01-15",
             price_usd: Some("39.99"),
             price_usd_foil: None,
+            msrp: None,
         },
         SeedProduct {
             external_id: "900004",
@@ -91,6 +98,7 @@ pub(super) fn dummy_products() -> Vec<product::ActiveModel> {
             released_at: "2024-06-20",
             price_usd: Some("44.99"),
             price_usd_foil: None,
+            msrp: Some("19.99"),
         },
         SeedProduct {
             external_id: "900005",
@@ -101,6 +109,7 @@ pub(super) fn dummy_products() -> Vec<product::ActiveModel> {
             // A product with no market price yet — exercises the null-price path.
             price_usd: None,
             price_usd_foil: None,
+            msrp: None,
         },
         // Secret Lair Drop products: sealed products whose `sld` set is pinned to the
         // sealed landing's "Featured" section regardless of its early release date, so the
@@ -113,6 +122,7 @@ pub(super) fn dummy_products() -> Vec<product::ActiveModel> {
             released_at: "2019-12-02",
             price_usd: Some("39.99"),
             price_usd_foil: Some("49.99"),
+            msrp: Some("39.99"),
         },
         SeedProduct {
             external_id: "900007",
@@ -122,6 +132,7 @@ pub(super) fn dummy_products() -> Vec<product::ActiveModel> {
             released_at: "2019-12-02",
             price_usd: Some("29.99"),
             price_usd_foil: None,
+            msrp: None,
         },
     ]
     .into_iter()

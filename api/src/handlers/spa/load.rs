@@ -120,6 +120,19 @@ pub(crate) async fn resolve(
                 page(meta, summary)
             }
         },
+        Page::PreconStats => match game() {
+            None => Outcome::NotFound,
+            Some(g) => {
+                let meta = pages::precon_stats(g.id, g.name);
+                let summary = Summary::new(format!("Preconstructed deck stats — {}", g.name))
+                    .para(meta.description.clone().unwrap_or_default())
+                    .item(Item::link(
+                        format!("{} preconstructed decks", g.name),
+                        format!("/decks/{}/precons", g.id),
+                    ));
+                page(meta, summary)
+            }
+        },
         Page::KeywordIndex => match game() {
             None => Outcome::NotFound,
             Some(g) => keyword_index(origin, g),

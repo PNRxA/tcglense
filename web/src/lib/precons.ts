@@ -21,6 +21,11 @@ export function preconsPath(game: string): string {
   return `/decks/${encodeURIComponent(game)}/precons`
 }
 
+/** A game's precon catalog stats page (`GET /api/games/{game}/stats/precons`). */
+export function preconStatsPath(game: string): string {
+  return `/stats/${encodeURIComponent(game)}/precons`
+}
+
 /** The boards a published decklist is stated in, in reading order. */
 export const PRECON_BOARDS = ['commander', 'main', 'side'] as const
 

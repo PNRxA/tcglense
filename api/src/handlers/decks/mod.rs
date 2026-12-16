@@ -104,7 +104,7 @@ pub(crate) use needed::{needed_buy_list_for, needed_cards_for};
 // collection's "what can I build" reads (`handlers::collection::buildable`, issue #762).
 pub(crate) use needed::{
     Supply, buy_list_from, collection_supply, identity_key, needed_cards_from,
-    precon_shortfall_rows,
+    precon_shortfall_rows, representative,
 };
 pub use read::{get_deck, list_decks};
 pub use sections::{create_section, delete_section, reorder_sections, update_section};
@@ -162,7 +162,7 @@ pub use write::{
 // which must agree with them or the same deck would read Mardu on one page and Rakdos on
 // another. Re-exported here so the constant has one home, in the module that owns the rules.
 pub(crate) use analysis::rules::COLOUR_ORDER;
-pub(crate) use analysis::rules::is_basic_land_type_line;
+pub(crate) use analysis::rules::{is_basic_land_printing, is_basic_land_type_line};
 // The deck format vocabulary (`GET /api/games/{game}/formats`'s core), shared with the MCP
 // `get_catalog_info` tool.
 pub(crate) use analysis::formats::{DeckFormat, deck_formats_for};

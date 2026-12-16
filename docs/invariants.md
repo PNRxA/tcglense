@@ -2426,6 +2426,36 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`precons::filtered_precons`) and dresses its rows through the browse's `dress_tiles` — the
   public routes are untouched (a test pins their tile keys and cache header, signed in or not).
 
+## Preconstructed-deck stats
+
+- **One population, the browse's.** `GET /api/games/{game}/stats/precons`
+  (`handlers::precons::stats`) reads its decks through `precons::filtered_precons` with no
+  filter set — the one `filtered_query` every precon listing reads — so `deck_count` is the
+  browse `total` and no stat counts a deck the listing doesn't (pinned by
+  `security_tests::precon_stats`).
+- **Deck proper, folded by card, basics out.** The card folds read only the command zone and
+  the mainboard (`precons::DECK_PROPER_BOARDS`, shared with "what can I build"; never the
+  sideboard). A precon row is one finish of one printing, so the staples fold **by card** —
+  `decks::identity_key` (oracle id, else name) over every printing and both finishes — and
+  count **distinct decks**, not copies (one deck reaches the fold in one call,
+  `CardFold::add_deck`); basic lands are left out through `decks::is_basic_land_printing`, the
+  deck analysis's test (the first face's line for a reversible printing, the seam
+  `collection/buildable/fold.rs` reads too). The valuable-printings list keeps the row's grain
+  and prices it at the finish shipped — `catalog::precon_values`' convention.
+- **Unknown is never zero.** A deck with no release date, colour identity, linked product,
+  MSRP or estimated value lands in an explicit unknown bucket (`year: null`,
+  `color_identity_unknown`, `no_product` / `no_msrp` / `unpriced` — every deck in exactly one
+  value bucket, judged in that order); an amount or ratio that cannot be known is `null`. The
+  value is `precon_decks.price_cents`, an estimate from today's singles prices (priced at $0 ≠
+  unpriced), and MSRP is the curated `products.msrp` — worded as such on the wire.
+- **Computed once per price epoch and precon catalog version, the same for every visitor.**
+  One body per game, memoised in-process (`stats/cache.rs`, `AppState::precon_stats`) under the
+  game's analytics price epoch + `precons::precon_catalog_version` (`MAX(precon_decks.id)`),
+  `BODY_TTL` as the backstop, single-flight per game, a body whose fold saw the version move
+  served but not kept. No auth extractor, no parameter, public catalog cache group (CDN +
+  `ETag`), per-IP `PublicCatalog`. The reads stay bounded (header rows, products by id, the
+  deck-proper rows a chunk of decks at a time); never a per-row subplan. Not an MCP tool.
+
 ## Price alerts and release heads-ups
 
 - **Price alerts** (`/api/alerts*`, issue #525): the REST routes **and** the delivery

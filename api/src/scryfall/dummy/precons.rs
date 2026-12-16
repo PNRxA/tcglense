@@ -124,7 +124,9 @@ fn dummy_precons() -> Vec<SeedPrecon> {
             name: "Dummy Base Set Jumpstart: Tide",
             set_code: "dmb",
             deck_type: "Jumpstart",
-            released_at: "2024-01-15",
+            // A theme dated apart from its set, so the precon stats' by-year spread has a third
+            // year offline (2019, 2023, 2024) without another seeded deck.
+            released_at: "2023-08-04",
             product_external_id: None,
             cards: theme(6),
         },
@@ -357,6 +359,13 @@ mod tests {
                 .len()
                 >= 2,
             "…across more than one deck type"
+        );
+        // The precon stats' by-year spread has something to spread over offline.
+        let years: std::collections::HashSet<&str> =
+            precons.iter().map(|p| &p.released_at[..4]).collect();
+        assert!(
+            years.len() >= 3,
+            "precons span at least three release years"
         );
     }
 

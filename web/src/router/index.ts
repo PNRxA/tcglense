@@ -485,6 +485,15 @@ const router = createRouter({
       component: () => import('@/views/TrendsView.vue'),
       props: true,
     },
+    // Precon catalog stats: the cards the most precons run, decks per year / type / colour
+    // identity, and estimated value vs MSRP (`GET /api/games/{game}/stats/precons`). Public and
+    // indexable; the API serves its head (`Page::PreconStats`) from `preconStatsPageMeta`.
+    {
+      path: '/stats/:game/precons',
+      name: 'game-precon-stats',
+      component: () => import('@/views/PreconStatsView.vue'),
+      props: true,
+    },
     // Tools: the play aids that sit beside the catalog rather than inside it. Same shape as
     // the keyword glossary — a game hub, each game's index, then the tool — so a second tool
     // (or a second game's tools) needs no new route shape. The two hub pages are public and

@@ -203,6 +203,9 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - Facets fold at ingest; the tile price is re-folded from live prices each tick (`precon_values`); every route shape reads one `filtered_query` (the collection's "what can I build" ranking too, via `filtered_precons`); the public payload never carries a per-user field — owned counts are separate authed reads.
 - A row is a single finish — everything that makes deck rows folds by card; board → section is decided once in the copy (`Commander`/`Sideboard`); Secret Lair drops are dropped at derivation (`NOT_A_DECK_TYPES`).
 
+**[Preconstructed-deck stats](./docs/invariants.md#preconstructed-deck-stats)**
+- `/stats/precons` reads the browse's own population (`filtered_precons`, unfiltered); deck proper only, folded by card (`identity_key`, distinct decks), basics out (`is_basic_land_printing`); unknown ≠ 0 (explicit buckets, `null` amounts); one body per game per price epoch + `precon_catalog_version`, same for every visitor.
+
 **[Price alerts & release heads-ups](./docs/invariants.md#price-alerts-and-release-heads-ups)**
 - REST is session-only, out of OpenAPI; the alert **rules** are also MCP tools (the REST cores, `load_alert` first), the delivery **channels** never (booleans + app URL only); edge-triggered against the live price column; Discord webhooks host-allow-listed and sent over `notify_http` (no redirects); credentials redacted in `Debug`; email off by default.
 - The evaluator keyset-paginates and narrows by `updated_at` — **any new writer of `cards`/`products.price_usd*` must bump `updated_at`**, and nothing may stamp it wholesale (it is also the sitemap's card/product `<lastmod>`).
