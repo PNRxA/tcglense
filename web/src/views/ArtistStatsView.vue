@@ -59,7 +59,6 @@ usePageMeta({
         :game="game"
         :rows="rows"
         :hidden-rows="hiddenRows"
-        :limit="data.artists.limit"
         :total-artists="data.artists.total_artists"
         :min-artworks="data.signature_min_artworks"
         :tags-loaded="data.art_tags != null"

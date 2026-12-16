@@ -36,6 +36,10 @@ export function artistSortQuery(sort: ArtistSort, current: LocationQuery): Locat
 
 /**
  * The card-search query for an artist's printings: the `a:` substring filter on their name,
+ * not an exact-artist match — so for an artist whose name is part of another credit
+ * ("Kev" inside "Kev Walker") the search also lists that credit's printings, more cards than
+ * the leaderboard row counts. There is no exact-artist leaf, deliberately; the link's title
+ * says "crediting" rather than promising the row's count.
  * written through the shared query builder (so `a:"Rebecca Guay"` is quoted in one place).
  * The search's quoting can't carry a `"`, so a name holding one searches its longest
  * quote-free run instead — still a substring of the stored credit, so it still matches. A
@@ -66,14 +70,49 @@ export function yearSpan(first: number | null, last: number | null): string {
   return first === last ? String(first) : `${first}–${last}`
 }
 
-/** A 0–1 share as a percent: one decimal under 10%, whole above (and `<0.1%` for a sliver). */
+/**
+ * A 0–1 share as a percent: one decimal under 10%, whole from 10% up (and `<0.1%` for a
+ * sliver). Rounded to one decimal **before** the format is picked, so 9.96% reads `10%`,
+ * never `10.0%`.
+ */
 export function formatShare(share: number): string {
   const pct = share * 100
-  if (pct > 0 && pct < 0.1) return '<0.1%'
-  return pct < 10 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`
+  const tenths = Math.round(pct * 10) / 10
+  if (pct > 0 && tenths < 0.1) return '<0.1%'
+  return tenths < 10 ? `${tenths.toFixed(1)}%` : `${Math.round(pct)}%`
 }
 
-/** A lift as a multiplier: `2.4×` (one decimal), `12×` from ten up. */
+/**
+ * A lift as a multiplier: `2.4×` (one decimal), `12×` from ten up — rounded to one decimal
+ * first, so 9.96 reads `10×`, never `10.0×`.
+ */
 export function formatLift(lift: number): string {
-  return lift < 10 ? `${lift.toFixed(1)}×` : `${Math.round(lift)}×`
+  const tenths = Math.round(lift * 10) / 10
+  return tenths < 10 ? `${tenths.toFixed(1)}×` : `${Math.round(lift)}×`
+}
+
+/** `n` with its noun, singular for one: `1 printing`, `3 printings` (locale-grouped). */
+export function countOf(n: number, singular: string, plural = `${singular}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? singular : plural}`
+}
+
+/**
+ * The leaderboard's count line, true at every size: `shown` rows on screen, `available` with
+ * "Show more" (the API's cut), of `total` artists ranked. Empty when no artist is credited
+ * (the card says so itself).
+ */
+export function leaderboardSummary(shown: number, available: number, total: number): string {
+  if (total <= 0) return ''
+  if (total === 1) return '1 artist credited.'
+  if (shown >= total) return `All ${total.toLocaleString()} artists, ranked.`
+  const more = available > shown ? ` (${available.toLocaleString()} with “Show more”)` : ''
+  return `The top ${shown.toLocaleString()} of ${total.toLocaleString()} artists${more}.`
+}
+
+/** The co-credit note under the artist count: singular for one, plain for none. */
+export function coCreditNote(multiArtistPrintings: number): string {
+  if (multiArtistPrintings <= 0) return 'No printing is co-credited'
+  return multiArtistPrintings === 1
+    ? '1 co-credited printing counts for each of its artists'
+    : `${multiArtistPrintings.toLocaleString()} co-credited printings count for each of their artists`
 }

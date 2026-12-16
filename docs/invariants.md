@@ -3909,18 +3909,28 @@ Rationale: [`tradeoffs.md` § Market trends](./tradeoffs.md#market-trends).
   folded foil-★ variant is never a printing, year or artwork of its own). A credit is split on
   ` & ` / ` // ` (`aggregate::split_credit`) and each co-artist is credited with the **whole**
   printing; artists are keyed by the case-folded name, never paired with `cards.artist_ids`
-  (opaque, unordered, not reliably pairable). An artwork is an `illustration_id` — a reprint
-  of the same painting is one artwork; a printing without one counts as a printing only.
-  The leaderboard's artist link is the card search's `a:` substring filter on that split
-  name, so it finds the co-credited printings the count includes.
+  (opaque, unordered, not reliably pairable). The ids' **count** only gates the ` & ` split:
+  a printing recording exactly one artist id is one artist whose name holds the ampersand
+  (`"Greg & Tim Hildebrandt"` — kept whole, not a multi-artist printing); two or more ids, or
+  none recorded (absent/empty), split; ` // ` (faces) always splits, repeats folding away.
+  An artwork is an `illustration_id` — a reprint of the same painting is one artwork; a
+  printing without one counts as a printing only. The leaderboard's artist link is the card
+  search's `a:` **substring** filter on that split name, so it finds the co-credited
+  printings the count includes — and, for a name that is part of another credit (`Kev` in
+  `Kev Walker`), that credit's printings too, so it can list more cards than the row counts
+  (deliberately no exact-artist leaf; the link is titled "Search cards crediting …", pinned
+  by `the_artist_link_is_a_substring_search`).
 - **Bounded reads, folded in Rust, once per catalog epoch.** One `catalog_cards` keyset walk
   by id and one `card_art_tags` keyset walk on the unique `(game, tag_slug, illustration_id)`
   index (rows mapped straight to artwork indexes), no `GROUP BY`/per-row subplan; the folds
   (`aggregate.rs`, `tags.rs`) are pure and unit-tested. Memoised per game (`cache.rs`,
   `AppState::artist_stats`), single-flight, keyed on the game's `default_cards` + `art_tags`
   `ingest_state` rows (status, version, finish time — read per request, a two-row point read)
-  with a 6 h TTL backstop for what moves the listed catalog without an ingest row (the
-  per-tick ★ fold); every `sort`'s body comes from the one pass. `sort` is a closed set
+  **plus a fingerprint of the game's foil-★ folds** (`COUNT(id)`, `SUM(id)`,
+  `SUM(folded_onto_id)` over `folded_onto_id IS NOT NULL` — `m..076`'s partial index, the
+  ~500 folded rows, never the table), because the real tick records `default_cards` complete
+  inside `scryfall::refresh` *before* `refresh_foil_variant_folds` runs; a 6 h TTL is the
+  backstop for what moves neither (a reseed); every `sort`'s body comes from the one pass. `sort` is a closed set
   (`printings`/`illustrations`, else `422`) because it is the memo and CDN key. Public catalog
   cache group, the same for every visitor; not an MCP tool.
 - **Tags absent is `null`, never zero.** No `art_tags` metadata for the game (the Tagger

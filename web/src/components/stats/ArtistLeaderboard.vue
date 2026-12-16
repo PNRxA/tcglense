@@ -1,22 +1,26 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import ArtistLeaderboardRow from '@/components/stats/ArtistLeaderboardRow.vue'
 import type { ArtistRow, ArtistSort } from '@/lib/api'
-import { ARTIST_SORT_OPTIONS } from '@/lib/artistStats'
+import { ARTIST_SORT_OPTIONS, leaderboardSummary } from '@/lib/artistStats'
 
 // The artist leaderboard card: the ordering toggle (printings or distinct artworks — a URL
 // parameter, owned by the page), the rows, and a "Show all" for the rest of the API's cut.
 const sort = defineModel<ArtistSort>('sort', { required: true })
 const expanded = defineModel<boolean>('expanded', { required: true })
-defineProps<{
+const props = defineProps<{
   game: string
   rows: readonly ArtistRow[]
   hiddenRows: number
-  limit: number
   totalArtists: number
   minArtworks: number
   tagsLoaded: boolean
 }>()
+
+const summary = computed(() =>
+  leaderboardSummary(props.rows.length, props.rows.length + props.hiddenRows, props.totalArtists),
+)
 </script>
 
 <template>
@@ -25,9 +29,8 @@ defineProps<{
       <div class="min-w-0">
         <h2 class="text-base font-semibold">Most prolific artists</h2>
         <p class="text-muted-foreground mt-0.5 text-xs">
-          The top {{ Math.min(limit, totalArtists).toLocaleString() }} of
-          {{ totalArtists.toLocaleString() }} artists. Signature tags are the art tags an artist
-          paints more often than the catalog does.
+          {{ summary }} Signature tags are the art tags an artist paints more often than the catalog
+          does.
         </p>
       </div>
       <div

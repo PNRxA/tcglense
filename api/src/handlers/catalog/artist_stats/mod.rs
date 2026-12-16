@@ -11,7 +11,8 @@
 //! **Off the grids' fold.** Every count is over the listed printings of
 //! [`crate::handlers::catalog::catalog_cards`], so a folded foil-★ variant never counts as a
 //! printing of its own. A co-credit (`"A & B"`) is split and each co-artist credited with the
-//! whole printing, keyed by name ([`aggregate`]).
+//! whole printing, keyed by name — unless the printing records exactly one artist id, when the
+//! ampersand is part of one artist's name ([`aggregate`]).
 //!
 //! **Computed once per catalog epoch, never per request** ([`cache`]): one keyset-paged fold of
 //! the listed printings and one of the art-tag mapping ([`load`]), merged in Rust (pure,

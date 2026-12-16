@@ -64,6 +64,35 @@ describe('ArtistLeaderboardRow', () => {
     expect(wrapper.text()).toContain('11×')
   })
 
+  it('titles the artist link as a search, not a count', () => {
+    const wrapper = mountRow(makeRow())
+    const link = wrapper.findAll('a').find((a) => a.text().startsWith('Rebecca Guay'))
+    expect(link?.attributes('title')).toBe('Search cards crediting Rebecca Guay')
+  })
+
+  it('shows "Most printed" only for an artwork printed more than once, in the singular', () => {
+    const many = mountRow(makeRow())
+    expect(many.text()).toContain('Most printed:')
+    expect(many.text()).toContain('120 printings')
+    expect(many.text()).toContain('80 artworks')
+    const once = mountRow(
+      makeRow({
+        printings: 1,
+        illustrations: 1,
+        top_artwork: { ...makeRow().top_artwork!, printings: 1 },
+      }),
+    )
+    expect(once.text()).not.toContain('Most printed')
+    expect(once.text()).toContain('1 printing')
+    expect(once.text()).not.toContain('1 printings')
+    expect(once.text()).toContain('1 artwork')
+    expect(once.text()).not.toContain('1 artworks')
+    // The thumbnail still links the artwork.
+    expect(once.findAll('a').some((a) => a.attributes('href') === '/cards/mtg/cards/card-1')).toBe(
+      true,
+    )
+  })
+
   it('says when there is too little tagged work, or nothing stands out', () => {
     const few = mountRow(makeRow({ tagged_artworks: 3, signature_tags: null }))
     expect(few.text()).toContain('Too few tagged artworks (3 of the 10 needed)')

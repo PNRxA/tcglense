@@ -13,6 +13,13 @@
 //! per-artist counts sum to more than the credited printings; the leaderboard's totals say how
 //! many printings were co-credited.
 //!
+//! **The id count only decides whether ` & ` may split** ([`split_credit`]): one artist's name
+//! can itself hold an ampersand (`"Greg & Tim Hildebrandt"` is one credited artist, one id), so
+//! a credit carrying **exactly one** artist id is never split on ` & ` — it is one artist and
+//! not a multi-artist printing. Two or more ids, or none recorded (absent or empty), split as
+//! above. ` // ` (the face separator) splits whatever the ids say; the faces of a one-artist
+//! card fold back together as repeats.
+//!
 //! An **artwork** is an `illustration_id`: a reprint of the same painting adds a printing but
 //! not an artwork. A printing without one still counts as a printing (and its date in the
 //! artist's active years), but towards no artwork.
@@ -21,14 +28,23 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, NaiveDate};
 
-/// The separators a credit string joins co-artists with.
-const CREDIT_SEPARATORS: [&str; 2] = [" & ", " // "];
+/// The separator a credit string joins co-artists with.
+const CO_ARTIST_SEPARATOR: &str = " & ";
+/// The separator a multi-face credit joins its faces' credits with.
+const FACE_SEPARATOR: &str = " // ";
 
 /// The credit split into its artists, in order, without blanks or (case-insensitive)
-/// repeats.
-pub(super) fn split_credit(credit: &str) -> Vec<&str> {
+/// repeats. `artist_ids` is how many artist ids the printing records (`cards.artist_ids`,
+/// `0` when absent or empty): with exactly one, the credit names one artist, so ` & ` is part
+/// of that name and only the face separator splits.
+pub(super) fn split_credit(credit: &str, artist_ids: usize) -> Vec<&str> {
+    let separators: &[&str] = if artist_ids == 1 {
+        &[FACE_SEPARATOR]
+    } else {
+        &[CO_ARTIST_SEPARATOR, FACE_SEPARATOR]
+    };
     let mut parts: Vec<&str> = vec![credit];
-    for separator in CREDIT_SEPARATORS {
+    for separator in separators {
         parts = parts
             .into_iter()
             .flat_map(|part| part.split(separator))
@@ -46,6 +62,13 @@ pub(super) fn split_credit(credit: &str) -> Vec<&str> {
     names
 }
 
+/// How many artist ids a stored `cards.artist_ids` value lists (comma-joined; blanks skipped).
+pub(super) fn artist_id_count(artist_ids: Option<&str>) -> usize {
+    artist_ids.map_or(0, |ids| {
+        ids.split(',').filter(|id| !id.trim().is_empty()).count()
+    })
+}
+
 /// The key an artist folds under: lowercased, inner whitespace collapsed.
 pub(super) fn artist_key(name: &str) -> String {
     name.split_whitespace()
@@ -60,6 +83,8 @@ pub(super) struct Printing<'a> {
     pub id: i32,
     pub name: &'a str,
     pub artist: Option<&'a str>,
+    /// How many artist ids the printing records ([`artist_id_count`]; `0` = none).
+    pub artist_ids: usize,
     pub illustration: Option<&'a str>,
     /// The printing's release date, else its set's.
     pub released: Option<NaiveDate>,
@@ -150,7 +175,10 @@ impl Catalog {
     pub(super) fn push(&mut self, printing: Printing<'_>) {
         self.printings += 1;
         let artwork = printing.illustration.map(|id| self.artwork(id, printing));
-        let names = printing.artist.map(split_credit).unwrap_or_default();
+        let names = printing
+            .artist
+            .map(|credit| split_credit(credit, printing.artist_ids))
+            .unwrap_or_default();
         if names.is_empty() {
             return;
         }
@@ -294,6 +322,7 @@ pub(super) mod tests {
             id,
             name,
             artist,
+            artist_ids: 0,
             illustration,
             released: date(released),
         }
@@ -309,17 +338,74 @@ pub(super) mod tests {
 
     #[test]
     fn a_credit_splits_into_its_artists() {
-        assert_eq!(split_credit("Rebecca Guay"), vec!["Rebecca Guay"]);
+        assert_eq!(split_credit("Rebecca Guay", 1), vec!["Rebecca Guay"]);
         assert_eq!(
-            split_credit("Jesper Ejsing & Kev Walker"),
+            split_credit("Jesper Ejsing & Kev Walker", 2),
             vec!["Jesper Ejsing", "Kev Walker"]
         );
-        assert_eq!(split_credit("A // B & C"), vec!["A", "B", "C"]);
+        assert_eq!(split_credit("A // B & C", 0), vec!["A", "B", "C"]);
         // Repeats (a two-face credit naming one artist twice) and blanks fold away.
-        assert_eq!(split_credit("Nils Hamm // nils  hamm"), vec!["Nils Hamm"]);
-        assert!(split_credit("  ").is_empty());
+        assert_eq!(
+            split_credit("Nils Hamm // nils  hamm", 1),
+            vec!["Nils Hamm"]
+        );
+        assert!(split_credit("  ", 0).is_empty());
         // An ampersand inside a name (no surrounding spaces) is not a separator.
-        assert_eq!(split_credit("Tom&Jerry"), vec!["Tom&Jerry"]);
+        assert_eq!(split_credit("Tom&Jerry", 0), vec!["Tom&Jerry"]);
+    }
+
+    #[test]
+    fn the_artist_id_count_decides_whether_an_ampersand_splits() {
+        // One id: one artist whose name holds ` & ` — kept whole.
+        assert_eq!(
+            split_credit("Greg & Tim Hildebrandt", 1),
+            vec!["Greg & Tim Hildebrandt"]
+        );
+        // Two (or more) ids: a co-credit.
+        assert_eq!(
+            split_credit("Greg & Tim Hildebrandt", 2),
+            vec!["Greg", "Tim Hildebrandt"]
+        );
+        // No ids recorded: the name-based split.
+        assert_eq!(
+            split_credit("Greg & Tim Hildebrandt", 0),
+            vec!["Greg", "Tim Hildebrandt"]
+        );
+        // One id still folds a multi-face credit's faces.
+        assert_eq!(
+            split_credit("Greg & Tim Hildebrandt // Greg & Tim Hildebrandt", 1),
+            vec!["Greg & Tim Hildebrandt"]
+        );
+
+        assert_eq!(artist_id_count(None), 0);
+        assert_eq!(artist_id_count(Some("")), 0);
+        assert_eq!(artist_id_count(Some("a")), 1);
+        assert_eq!(artist_id_count(Some("a,b")), 2);
+        assert_eq!(artist_id_count(Some("a,,")), 1);
+    }
+
+    #[test]
+    fn a_one_id_credit_is_one_artist_and_not_multi_artist() {
+        let mut catalog = Catalog::default();
+        catalog.push(Printing {
+            artist_ids: 1,
+            ..printing(
+                1,
+                "Shivan Dragon",
+                Some("Greg & Tim Hildebrandt"),
+                Some("art-1"),
+                "2000-01-01",
+            )
+        });
+        catalog.push(Printing {
+            artist_ids: 2,
+            ..printing(2, "Duo", Some("Ann & Bo"), Some("art-2"), "2000-01-01")
+        });
+        assert_eq!(catalog.credited_printings, 2);
+        assert_eq!(catalog.multi_artist_printings, 1);
+        let names: Vec<&str> = catalog.artists.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Greg & Tim Hildebrandt", "Ann", "Bo"]);
+        assert_eq!(artist(&catalog, "Greg & Tim Hildebrandt").printings, 1);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import {
   artTagCardsQuery,
   artistCardsQuery,
   cardSearchLink,
+  countOf,
   formatLift,
   formatShare,
   yearSpan,
@@ -31,9 +32,11 @@ const top = computed(() => props.artist.top_artwork)
 const topLink = computed(() =>
   top.value ? `/cards/${props.game}/cards/${encodeURIComponent(top.value.card_id)}` : null,
 )
+// A "most printed" artwork only says something when it was printed more than once.
+const showTop = computed(() => (top.value?.printings ?? 0) > 1)
 const tagLink = (tag: SignatureTag) => cardSearchLink(props.game, artTagCardsQuery(tag.slug))
 const tagTitle = (tag: SignatureTag) =>
-  `${tag.artworks} of ${props.artist.tagged_artworks ?? 0} tagged artworks ` +
+  `${tag.artworks} of ${countOf(props.artist.tagged_artworks ?? 0, 'tagged artwork')} ` +
   `(${formatShare(tag.share)}) vs ${formatShare(tag.catalog_share)} of all tagged art`
 </script>
 
@@ -59,7 +62,7 @@ const tagTitle = (tag: SignatureTag) =>
         <RouterLink
           :to="artistLink"
           class="min-w-0 truncate font-medium hover:underline"
-          :title="`Search ${artist.name}'s cards`"
+          :title="`Search cards crediting ${artist.name}`"
         >
           {{ artist.name }}
         </RouterLink>
@@ -70,7 +73,7 @@ const tagTitle = (tag: SignatureTag) =>
               <span class="text-foreground font-semibold">{{
                 artist.printings.toLocaleString()
               }}</span>
-              printings
+              {{ artist.printings === 1 ? 'printing' : 'printings' }}
             </dd>
           </div>
           <div class="flex gap-1">
@@ -79,7 +82,7 @@ const tagTitle = (tag: SignatureTag) =>
               <span class="text-foreground font-semibold">{{
                 artist.illustrations.toLocaleString()
               }}</span>
-              artworks
+              {{ artist.illustrations === 1 ? 'artwork' : 'artworks' }}
             </dd>
           </div>
           <div class="flex gap-1">
@@ -88,7 +91,7 @@ const tagTitle = (tag: SignatureTag) =>
           </div>
         </dl>
       </div>
-      <p v-if="top && topLink" class="text-muted-foreground mt-0.5 truncate text-xs">
+      <p v-if="top && topLink && showTop" class="text-muted-foreground mt-0.5 truncate text-xs">
         Most printed:
         <RouterLink :to="topLink" class="text-foreground hover:underline">{{
           top.name

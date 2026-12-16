@@ -6,7 +6,11 @@
 //! foil-★ fold, the tags-absent shape and the epoch-keyed memo.
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait, IntoActiveModel, NotSet};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, NotSet,
+    QueryFilter,
+};
 
 use super::harness::*;
 use crate::catalog::ingest_state::{self, StateFields};
@@ -34,6 +38,23 @@ async fn printing(
         .exec(&app.state.db)
         .await
         .expect("insert printing");
+}
+
+/// Insert a dated, illustrated printing with its credit and recorded artist ids
+/// (`cards.artist_ids`, comma-joined; `None` = not recorded).
+async fn credited(app: &TestApp, id: i32, artist: &str, artist_ids: Option<&str>) {
+    let model = card::Model {
+        name: format!("Card {id}"),
+        artist: Some(artist.to_string()),
+        artist_ids: artist_ids.map(str::to_string),
+        illustration_id: Some(format!("art-{id}")),
+        released_at: Some("2001-01-01".to_string()),
+        ..crate::test_support::card_model(id)
+    };
+    card::Entity::insert(model.into_active_model())
+        .exec(&app.state.db)
+        .await
+        .expect("insert credited printing");
 }
 
 async fn tag(app: &TestApp, slug: &str, arts: &[&str]) {
@@ -404,4 +425,118 @@ async fn an_artist_name_searches_to_their_printings() {
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["Duo", "Solo"]);
+}
+
+/// A credit holding ` & ` is one artist when the printing records exactly one artist id; two
+/// ids, or none recorded, split it.
+#[tokio::test]
+async fn a_one_id_ampersand_credit_is_one_artist() {
+    let app = test_app().await;
+    credited(&app, 1, "Greg & Tim Hildebrandt", Some("hildebrandts")).await;
+    credited(&app, 2, "Ann & Bo", Some("ann,bo")).await;
+    credited(&app, 3, "Cy & Di", None).await;
+    credited(&app, 4, "Ed & Flo", Some("")).await;
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/stats/artists")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let artists = &body["artists"];
+    assert_eq!(artists["credited_printings"], 4);
+    assert_eq!(
+        artists["multi_artist_printings"], 3,
+        "the one-id credit is not a co-credit"
+    );
+    let mut names: Vec<&str> = artists["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "Ann",
+            "Bo",
+            "Cy",
+            "Di",
+            "Ed",
+            "Flo",
+            "Greg & Tim Hildebrandt"
+        ]
+    );
+    assert_eq!(row(&body, "Greg & Tim Hildebrandt")["printings"], 1);
+}
+
+/// The foil-★ fold moves the memo's epoch on its own: the real tick records the card import
+/// complete before the fold pass runs, so a memo computed in between must not outlive it.
+#[tokio::test]
+async fn a_fold_change_moves_the_epoch_without_an_ingest_row() {
+    let app = test_app().await;
+    printing(
+        &app,
+        1,
+        "Bolt",
+        Some("Ann"),
+        Some("bolt"),
+        Some("2001-01-01"),
+        None,
+    )
+    .await;
+    printing(
+        &app,
+        2,
+        "Bolt",
+        Some("Ann"),
+        Some("bolt"),
+        Some("2020-01-01"),
+        None,
+    )
+    .await;
+
+    let (_, _, before) = send(&app, get("/api/games/mtg/stats/artists")).await;
+    assert_eq!(before["artists"]["printings"], 2, "{before}");
+    assert_eq!(row(&before, "Ann")["last_year"], 2020);
+
+    // The fold pass folds #2 (a ★) onto #1 — no ingest row moves.
+    card::Entity::update_many()
+        .col_expr(card::Column::FoldedOntoId, Expr::value(1))
+        .filter(card::Column::Id.eq(2))
+        .exec(&app.state.db)
+        .await
+        .expect("fold the star");
+
+    let (_, _, after) = send(&app, get("/api/games/mtg/stats/artists")).await;
+    assert_eq!(after["artists"]["printings"], 1, "{after}");
+    let ann = row(&after, "Ann");
+    assert_eq!(ann["printings"], 1);
+    assert_eq!(ann["last_year"], 2001, "the folded ★ is no longer counted");
+    assert_eq!(ann["top_artwork"]["printings"], 1);
+}
+
+/// The artist link is the card search's `a:` **substring** filter, not an exact-artist match:
+/// for an artist whose name is part of another credit it finds that credit's printings too,
+/// so it can list more cards than the row counts. Pinned so a change is a deliberate one.
+#[tokio::test]
+async fn the_artist_link_is_a_substring_search() {
+    let app = test_app().await;
+    credited(&app, 1, "Kev", None).await;
+    credited(&app, 2, "Kev Walker", None).await;
+
+    let (_, _, stats) = send(&app, get("/api/games/mtg/stats/artists")).await;
+    assert_eq!(row(&stats, "Kev")["printings"], 1);
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/cards?q=a%3A%22Kev%22&sort=name")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut names: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Card 1", "Card 2"],
+        "`a:` matches the longer credit too"
+    );
 }

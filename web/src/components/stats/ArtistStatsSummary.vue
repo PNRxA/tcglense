@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { ArtistStats } from '@/lib/api'
-import { formatShare } from '@/lib/artistStats'
+import { coCreditNote, formatShare } from '@/lib/artistStats'
 
 // The page's headline tiles: how many artists, printings and distinct artworks the counts are
 // over, and — when the art-tag data is loaded — how much of the art is tagged (every tag share
@@ -15,7 +15,7 @@ const tiles = computed(() => {
     {
       label: 'Artists',
       value: a.total_artists.toLocaleString(),
-      note: `${a.multi_artist_printings.toLocaleString()} co-credited printings count for each artist`,
+      note: coCreditNote(a.multi_artist_printings),
     },
     {
       label: 'Printings',

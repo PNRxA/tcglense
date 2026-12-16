@@ -3,11 +3,13 @@
 //! catalog it was computed from can have changed.
 //!
 //! **Keyed on the game's catalog epoch** (`load::catalog_epoch`: the card-data and art-tag
-//! ingest rows), read per request — a point read of two rows, where a miss is a whole-catalog
-//! fold. Every instance reads the same rows, so unlike the trends' price epoch it moves
-//! everywhere at once. **[`TTL`] stays as a backstop** for what changes the listed catalog
-//! without an ingest row moving (the per-tick foil-★ fold, a reseed): a memo answers at most
-//! `TTL` after its computation started.
+//! ingest rows, plus a fingerprint of the game's foil-★ folds), read per request — a point read
+//! of two rows and a few hundred folded rows over a partial index, where a miss is a
+//! whole-catalog fold. Every instance reads the same rows, so unlike the trends' price epoch it
+//! moves everywhere at once. The fold fingerprint is there because the real tick records the
+//! card import complete *before* its fold pass runs. **[`TTL`] stays as a backstop** for what
+//! changes the listed catalog without moving either (a reseed): a memo answers at most `TTL`
+//! after its computation started.
 //!
 //! **Single-flight per game**: a miss takes the game's compute gate and re-checks under it, so a
 //! cold burst computes once; a hit never touches the gate. A computation error is returned to
@@ -27,7 +29,8 @@ use crate::error::AppError;
 use super::aggregate::ArtistSort;
 
 /// The backstop age-out. The catalog changes about daily (the card-sync tick), and the epoch
-/// catches every ingest-driven change, so this only bounds the staleness of a fold change.
+/// catches every ingest-driven change and every fold change, so this only bounds what moves
+/// neither (a reseed).
 pub(super) const TTL: Duration = Duration::from_secs(6 * 3600);
 
 /// One computation's serialized bodies, one per [`ArtistSort`].

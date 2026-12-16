@@ -6,8 +6,11 @@ import {
   artistSortQuery,
   artistStatsPath,
   cardSearchLink,
+  coCreditNote,
+  countOf,
   formatLift,
   formatShare,
+  leaderboardSummary,
   parseArtistSort,
   yearSpan,
 } from '@/lib/artistStats'
@@ -75,5 +78,39 @@ describe('artist stats wording', () => {
     expect(formatShare(0)).toBe('0.0%')
     expect(formatLift(2.345)).toBe('2.3×')
     expect(formatLift(14.6)).toBe('15×')
+  })
+
+  it('rounds to one decimal before picking the format', () => {
+    expect(formatShare(0.0996)).toBe('10%')
+    expect(formatShare(0.0994)).toBe('9.9%')
+    expect(formatShare(0.00096)).toBe('0.1%')
+    expect(formatShare(0.0004)).toBe('<0.1%')
+    expect(formatLift(9.96)).toBe('10×')
+    expect(formatLift(9.94)).toBe('9.9×')
+  })
+
+  it('counts with a singular for one', () => {
+    expect(countOf(1, 'printing')).toBe('1 printing')
+    expect(countOf(0, 'printing')).toBe('0 printings')
+    expect(countOf(1200, 'artwork')).toBe(`${(1200).toLocaleString()} artworks`)
+  })
+
+  it('says how much of the leaderboard is shown, truthfully at every size', () => {
+    expect(leaderboardSummary(0, 0, 0)).toBe('')
+    expect(leaderboardSummary(1, 1, 1)).toBe('1 artist credited.')
+    expect(leaderboardSummary(7, 7, 7)).toBe('All 7 artists, ranked.')
+    expect(leaderboardSummary(20, 100, 3000)).toBe(
+      `The top 20 of ${(3000).toLocaleString()} artists (100 with “Show more”).`,
+    )
+    expect(leaderboardSummary(100, 100, 3000)).toBe(
+      `The top 100 of ${(3000).toLocaleString()} artists.`,
+    )
+    expect(leaderboardSummary(20, 40, 40)).toBe('The top 20 of 40 artists (40 with “Show more”).')
+  })
+
+  it('words the co-credit note for none, one and many', () => {
+    expect(coCreditNote(0)).toBe('No printing is co-credited')
+    expect(coCreditNote(1)).toBe('1 co-credited printing counts for each of its artists')
+    expect(coCreditNote(3)).toBe('3 co-credited printings count for each of their artists')
   })
 })
