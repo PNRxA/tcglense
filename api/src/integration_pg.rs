@@ -2539,3 +2539,60 @@ async fn concurrent_assistant_joins_seat_one_on_pg() {
     wide.close().await.expect("close");
     db.teardown().await;
 }
+
+/// The life play stats' event aggregate (`play_stats/chains.rs`) on live Postgres: both
+/// groupings answer the brute-force fold, and with the planner steered off the plans a
+/// handful of rows invites (seq and bitmap scans — on a real-size dataset it picks the index
+/// itself) it reads the events index-only through the covering index.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn life_play_stats_chain_aggregate_on_pg() {
+    use crate::db::Dialect;
+    use crate::handlers::tools::life::play_stats_chain_tests as chains;
+    use sea_orm::{Statement, TransactionTrait};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+    let me = chains::seed(conn).await;
+    let expected = chains::brute_force(conn, me).await;
+    assert_eq!(expected.len(), 18, "{expected:?}");
+    assert_eq!(
+        chains::aggregate(conn, Dialect::Postgres, me).await,
+        expected
+    );
+    assert_eq!(chains::aggregate(conn, Dialect::Sqlite, me).await, expected);
+
+    // The visibility map (an index-only scan needs it) and statistics.
+    conn.execute_unprepared("VACUUM ANALYZE life_events")
+        .await
+        .expect("vacuum");
+    let txn = conn.begin().await.expect("begin");
+    for set in ["enable_seqscan", "enable_bitmapscan"] {
+        txn.execute_unprepared(&format!("SET LOCAL {set} = off"))
+            .await
+            .expect("set");
+    }
+    let built = chains::statement(Dialect::Postgres, conn.get_database_backend(), me);
+    let plan: Vec<String> = txn
+        .query_all(Statement::from_sql_and_values(
+            conn.get_database_backend(),
+            format!("EXPLAIN {}", built.sql),
+            built.values.map(|v| v.0).unwrap_or_default(),
+        ))
+        .await
+        .expect("explain")
+        .iter()
+        .map(|row| row.try_get::<String>("", "QUERY PLAN").expect("plan line"))
+        .collect();
+    txn.rollback().await.expect("rollback");
+    assert!(
+        plan.iter().any(|l| l.contains("Index Only Scan")
+            && l.contains("idx_life_events_session_counter_chain")),
+        "the events must be read index-only through the covering index: {plan:?}"
+    );
+
+    db.teardown().await;
+}
