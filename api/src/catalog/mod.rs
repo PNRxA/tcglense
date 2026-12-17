@@ -482,15 +482,18 @@ pub(crate) async fn maintain_cards(db: &DatabaseConnection) {
     .await;
 }
 
-/// The one Postgres-only `VACUUM (ANALYZE)` loop behind every `maintain_*` pass: each table
-/// in turn, `refreshed` logged at `info` on success, `failed` at `warn` on error — never
-/// propagated, so maintenance can't fail the sync that calls it. `VACUUM` cannot run inside a
-/// transaction; `execute_unprepared` runs it autocommit. A no-op on SQLite (single writer, no
-/// MVCC visibility map; its planner stats are a deliberate non-goal). `tables` are fixed
-/// literals, so the `format!` carries no untrusted input.
-async fn vacuum_analyze(
+/// The one Postgres-only `VACUUM (ANALYZE)` loop behind every `maintain_*` pass — and behind
+/// the wholesale-swap ingests (`scryfall::tags::store`, `scryfall::rulings`,
+/// `spellbook::ingest::replace_combos`), which call it right after their swap transaction
+/// commits: each table in turn, `refreshed` logged at `info` on success, `failed` at `warn` on
+/// error — never propagated, so maintenance can't fail the sync that calls it. `VACUUM` cannot
+/// run inside a transaction; `execute_unprepared` runs it autocommit, so callers pass the
+/// plain connection, never a transaction. A no-op on SQLite (single writer, no MVCC visibility
+/// map; its planner stats are a deliberate non-goal). `tables` are fixed literals or entity
+/// table names, so the `format!` carries no untrusted input.
+pub(crate) async fn vacuum_analyze(
     db: &DatabaseConnection,
-    tables: &[&'static str],
+    tables: &[&str],
     refreshed: &str,
     failed: &str,
 ) {

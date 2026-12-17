@@ -1,7 +1,9 @@
 //! The atomic swap of one tag kind's two tables.
 
 use chrono::Utc;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, EntityName, EntityTrait, QueryFilter, TransactionTrait,
+};
 
 use super::super::GAME;
 use super::super::ingest::IngestError;
@@ -21,6 +23,16 @@ const MAPPING_BATCH: usize = 4000;
 /// old tag set or the new one, never a half-rebuilt one (same contract as rulings; there
 /// is no natural per-row id to upsert on once the hierarchy is expanded). The network
 /// download already finished, so the transaction is DB-only.
+///
+/// After the commit both tables get a `VACUUM (ANALYZE)` (Postgres only, a failure only
+/// logged — [`crate::catalog::vacuum_analyze`]): the swap leaves the *entire* previous set as
+/// dead tuples and every page's all-visible bit clear, and autovacuum's one pass typically
+/// lands while the load is still in flight (an unchanged daily re-import is skipped, so it
+/// never reaches the 20% trigger again). Measured on a fresh real-catalog Postgres 16 sync:
+/// 0 of 5,113 `card_oracle_tags` pages and 4,385 of 11,254 `card_art_tags` pages all-visible,
+/// so every index-only scan (the `otag:`/`art:` leaves, the tag browse, the almanac's and the
+/// artist stats' whole-table walks) paid one heap fetch per row. Runs only here — i.e. only
+/// on a pass that actually swapped rows, never on a version-gated skip.
 pub(super) async fn replace_tags<K: TagKind>(
     db: &DatabaseConnection,
     expanded: Expanded,
@@ -96,5 +108,14 @@ pub(super) async fn replace_tags<K: TagKind>(
     }
 
     txn.commit().await?;
+
+    let (mapping, tag) = (K::Mapping::default(), K::Tag::default());
+    crate::catalog::vacuum_analyze(
+        db,
+        &[mapping.table_name(), tag.table_name()],
+        "refreshed tag-table stats + visibility map after the swap",
+        "post-swap VACUUM (ANALYZE) of a tag table failed",
+    )
+    .await;
     Ok(())
 }

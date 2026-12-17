@@ -16,7 +16,8 @@ use chrono::Utc;
 use reqwest::Client;
 use sea_orm::{
     ActiveValue::{NotSet, Set},
-    ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect, TransactionTrait,
+    ColumnTrait, DatabaseConnection, EntityName, EntityTrait, QueryFilter, QuerySelect,
+    TransactionTrait,
 };
 
 use super::client;
@@ -216,6 +217,12 @@ async fn collect_rulings(
 /// in one transaction, so a concurrent reader sees either the old list or the new one,
 /// never a half-rebuilt one. The network download already finished, so the transaction is
 /// DB-only and short-lived.
+///
+/// After the commit the table gets a `VACUUM (ANALYZE)` (Postgres only, a failure only
+/// logged — [`crate::catalog::vacuum_analyze`]), for the same reason as the tag swap
+/// (`scryfall::tags::store`): the swap leaves the whole previous table dead and no page
+/// all-visible, and a skipped unchanged re-import never trips autovacuum again (measured 0 of
+/// 3,097 pages all-visible after a fresh real-catalog sync).
 async fn replace_rulings(db: &DatabaseConnection, rows: Vec<Row>) -> Result<(), IngestError> {
     let now = Utc::now();
     let txn = db.begin().await?;
@@ -246,5 +253,13 @@ async fn replace_rulings(db: &DatabaseConnection, rows: Vec<Row>) -> Result<(), 
             .await?;
     }
     txn.commit().await?;
+
+    crate::catalog::vacuum_analyze(
+        db,
+        &[CardRuling.table_name()],
+        "refreshed card_rulings stats + visibility map after the swap",
+        "post-swap VACUUM (ANALYZE) of card_rulings failed",
+    )
+    .await;
     Ok(())
 }
