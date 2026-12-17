@@ -61,6 +61,9 @@ use crate::state::AppState;
 pub(crate) mod counters;
 mod events;
 mod play_stats;
+// The play-stats event aggregate's fixture, for `integration_pg.rs`.
+#[cfg(test)]
+pub(crate) use play_stats::chain_tests as play_stats_chain_tests;
 mod players;
 mod read;
 mod replay;
