@@ -41,6 +41,8 @@ pub(super) async fn replace_tags<K: TagKind>(
     let tag_cols = K::tag_columns();
     let mapping_cols = K::mapping_columns();
     let txn = db.begin().await?;
+    // The post-swap VACUUM below needs the commit flushed (see the helper).
+    crate::catalog::commit_swap_synchronously(&txn).await?;
     K::Mapping::delete_many()
         .filter(mapping_cols.game.eq(GAME))
         .exec(&txn)

@@ -319,6 +319,8 @@ pub async fn replace_combos(
     records: Vec<ComboRecord>,
 ) -> Result<usize, IngestError> {
     let txn = db.begin().await?;
+    // The post-swap VACUUM below needs the commit flushed (see the helper).
+    crate::catalog::commit_swap_synchronously(&txn).await?;
     // Children first: SQLite doesn't enforce the cascade unless foreign keys are on.
     ComboPiece::delete_many()
         .filter(combo_piece::Column::Game.eq(GAME))

@@ -226,6 +226,8 @@ async fn collect_rulings(
 async fn replace_rulings(db: &DatabaseConnection, rows: Vec<Row>) -> Result<(), IngestError> {
     let now = Utc::now();
     let txn = db.begin().await?;
+    // The post-swap VACUUM below needs the commit flushed (see the helper).
+    crate::catalog::commit_swap_synchronously(&txn).await?;
     CardRuling::delete_many()
         .filter(card_ruling::Column::Game.eq(GAME))
         .exec(&txn)

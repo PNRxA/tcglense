@@ -2553,12 +2553,10 @@ async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
     // pool, idle). Loaded twice so the second pass also has the first set's dead tuples to
     // clear, which is the daily re-import's shape.
     //
-    // One cluster setting would defeat it: under `synchronous_commit = off` a `VACUUM` can't
-    // mark a page all-visible until the inserting commit's WAL is flushed (it can't set the
-    // tuples' commit hint bits before then — up to `wal_writer_delay`, 200 ms, later), and this
-    // small table's whole `VACUUM` finishes inside that window. So the test's database is
-    // pinned to synchronous commits (Postgres' default) whatever the cluster's own default is,
-    // through a fresh pool that picks the database-level setting up.
+    // Under `synchronous_commit = off` a `VACUUM` can't mark a page all-visible until the
+    // inserting commit's WAL is flushed, and this small table's whole `VACUUM` finishes inside
+    // `wal_writer_delay` — so on such a cluster this also pins the swap's own synchronous
+    // commit (`catalog::commit_swap_synchronously`); on a default cluster it is moot.
     use crate::scryfall::tags::{OracleTags, replace_for_test};
     use sea_orm::{DbBackend, Statement};
 
@@ -2566,15 +2564,7 @@ async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
         return;
     };
     let db = PgTestDb::create(&base).await;
-    db.admin
-        .execute_unprepared(&format!(
-            r#"ALTER DATABASE "{}" SET synchronous_commit = on"#,
-            db.name
-        ))
-        .await
-        .expect("pin synchronous commits");
-    let synchronous = db.wide_pool(2).await;
-    let conn = &synchronous;
+    let conn = db.conn();
 
     let targets: Vec<String> = (0..3000).map(|i| format!("oracle-{i:05}")).collect();
     let all: Vec<&str> = targets.iter().map(String::as_str).collect();
@@ -2622,6 +2612,5 @@ async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
         }
     }
 
-    synchronous.close().await.expect("close");
     db.teardown().await;
 }
