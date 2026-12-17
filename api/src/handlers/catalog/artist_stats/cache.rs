@@ -1,6 +1,8 @@
 //! The artist statistics' process-local memo: one computed set of response bodies per game —
 //! every `?sort=` ordering's body from the one computation — shared by every visitor until the
-//! catalog it was computed from can have changed.
+//! catalog it was computed from can have changed. A configuration of the shared [`EpochMemo`]
+//! (single-flight per game, an error never memoised; see that module for the mechanics) with
+//! its own epoch and backstop:
 //!
 //! **Keyed on the game's catalog epoch** (`load::catalog_epoch`: the card-data and art-tag
 //! ingest rows, plus a fingerprint of the game's foil-★ folds), read per request — a point read
@@ -9,22 +11,13 @@
 //! moves everywhere at once. The fold fingerprint is there because the real tick records the
 //! card import complete *before* its fold pass runs. **[`TTL`] stays as a backstop** for what
 //! changes the listed catalog without moving either (a reseed): a memo answers at most `TTL`
-//! after its computation started.
-//!
-//! **Single-flight per game**: a miss takes the game's compute gate and re-checks under it, so a
-//! cold burst computes once; a hit never touches the gate. A computation error is returned to
-//! its caller and never memoised. Bounded: one entry per registered game, replaced when the
-//! epoch moves or it ages out. Held per-[`crate::state::AppState`] (the test suites build many
-//! states over independent databases in one process).
-//!
-//! The shape copies the market trends' memo (`trends/cache.rs`) minus its shared reference;
-//! a generic epoch-keyed single-flight memo is the extraction both (and their siblings) want.
+//! after its computation started. Bounded: one entry per registered game.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use crate::error::AppError;
+use crate::handlers::shared::epoch_memo::EpochMemo;
 
 use super::aggregate::ArtistSort;
 
@@ -48,28 +41,20 @@ impl StatsBodies {
     }
 }
 
-struct Memo {
-    epoch: String,
-    computed_at: Instant,
-    value: Arc<StatsBodies>,
+/// The memo handle held in [`crate::state::AppState`].
+pub struct ArtistStatsCache {
+    memo: EpochMemo<String, StatsBodies>,
 }
 
-/// The memo handle held in [`crate::state::AppState`].
-#[derive(Default)]
-pub struct ArtistStatsCache {
-    entries: Mutex<HashMap<String, Memo>>,
-    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+impl Default for ArtistStatsCache {
+    fn default() -> Self {
+        Self {
+            memo: EpochMemo::new(TTL),
+        }
+    }
 }
 
 impl ArtistStatsCache {
-    fn hit(&self, game: &str, epoch: &str) -> Option<Arc<StatsBodies>> {
-        let entries = self.entries.lock().expect("artist stats memo mutex");
-        entries
-            .get(game)
-            .filter(|memo| memo.epoch == epoch && memo.computed_at.elapsed() < TTL)
-            .map(|memo| memo.value.clone())
-    }
-
     /// The bodies for `game` at `epoch`, from the memo or computed now (at most once across
     /// concurrent callers of the same game).
     pub(super) async fn get_or_compute<F, Fut>(
@@ -82,31 +67,7 @@ impl ArtistStatsCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<StatsBodies, AppError>>,
     {
-        if let Some(bodies) = self.hit(game, &epoch) {
-            return Ok(bodies);
-        }
-        let gate = {
-            let mut gates = self.gates.lock().expect("artist stats gates mutex");
-            gates.entry(game.to_string()).or_default().clone()
-        };
-        let _held = gate.lock().await;
-        if let Some(bodies) = self.hit(game, &epoch) {
-            return Ok(bodies);
-        }
-        let computed_at = Instant::now();
-        let bodies = Arc::new(compute().await?);
-        self.entries
-            .lock()
-            .expect("artist stats memo mutex")
-            .insert(
-                game.to_string(),
-                Memo {
-                    epoch,
-                    computed_at,
-                    value: bodies.clone(),
-                },
-            );
-        Ok(bodies)
+        self.memo.get_or_compute(game, epoch, compute).await
     }
 }
 
@@ -120,6 +81,11 @@ mod tests {
         StatsBodies {
             by_sort: vec![(ArtistSort::Printings, vec![tag])],
         }
+    }
+
+    #[test]
+    fn the_artist_stats_age_out_at_their_own_backstop() {
+        assert_eq!(ArtistStatsCache::default().memo.ttl(), TTL);
     }
 
     #[tokio::test]
@@ -149,41 +115,6 @@ mod tests {
             .unwrap();
         assert_eq!(moved.body(ArtistSort::Printings), Some(&[3u8][..]));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(cache.entries.lock().unwrap().len(), 1, "one entry per game");
-    }
-
-    #[tokio::test]
-    async fn concurrent_misses_compute_once_and_errors_are_not_memoised() {
-        let cache = Arc::new(ArtistStatsCache::default());
-        let failed = cache
-            .get_or_compute("mtg", String::new(), || async {
-                Err(AppError::Internal("db down".into()))
-            })
-            .await;
-        assert!(failed.is_err());
-        assert!(cache.entries.lock().unwrap().is_empty());
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            let (cache, calls) = (cache.clone(), calls.clone());
-            handles.push(tokio::spawn(async move {
-                cache
-                    .get_or_compute("mtg", String::new(), || async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        tokio::task::yield_now().await;
-                        Ok(bodies(9))
-                    })
-                    .await
-                    .unwrap()
-            }));
-        }
-        for handle in handles {
-            assert_eq!(
-                handle.await.unwrap().body(ArtistSort::Printings),
-                Some(&[9u8][..])
-            );
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "single-flight");
+        assert_eq!(cache.memo.len(), 1, "one entry per game");
     }
 }
