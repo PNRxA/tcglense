@@ -101,7 +101,11 @@ pub(crate) async fn assert_artist_cases(db: &DatabaseConnection, dialect: Dialec
     let all: BTreeSet<i32> = ROWS.iter().map(|r| r.0).collect();
     for &(query, expected) in CASES {
         let expected: BTreeSet<i32> = expected.iter().copied().collect();
-        assert_eq!(ids(db, query, dialect).await, expected, "{dialect:?} {query}");
+        assert_eq!(
+            ids(db, query, dialect).await,
+            expected,
+            "{dialect:?} {query}"
+        );
         let negated = format!("-{query}");
         let complement: BTreeSet<i32> = all.difference(&expected).copied().collect();
         assert_eq!(
@@ -126,7 +130,10 @@ mod tests {
     #[test]
     fn an_empty_exact_artist_is_refused() {
         let err = parse(r#"a="   ""#, Dialect::Sqlite).unwrap_err();
-        assert!(err.to_string().contains("an artist name is required"), "{err}");
+        assert!(
+            err.to_string().contains("an artist name is required"),
+            "{err}"
+        );
     }
 
     #[test]

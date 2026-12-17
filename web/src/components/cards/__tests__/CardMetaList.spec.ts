@@ -196,9 +196,9 @@ describe('CardMetaList print details (issue #673)', () => {
     expect(link, 'the artist should render as a link').toBeTruthy()
     const href = link!.attributes('href') ?? ''
     expect(href).toContain('/cards/mtg/cards?q=')
-    // A name with spaces is quoted by the shared search builder: a:"Rebecca Guay".
+    // The exact-artist leaf, quoted by the shared search builder: a="Rebecca Guay".
     const q = new URLSearchParams(href.slice(href.indexOf('?'))).get('q')
-    expect(q).toBe('a:"Rebecca Guay"')
+    expect(q).toBe('a="Rebecca Guay"')
   })
 
   it('links the artist credit on to the game\u2019s artist statistics', () => {

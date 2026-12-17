@@ -1,6 +1,6 @@
 import type { SetCost, SetReprints, SetStatBucket, SetStats } from '@/lib/api'
 import { bucketColor, bucketEdge, bucketLabel } from '@/lib/holdingBreakdown'
-import { setArtist } from '@/lib/searchBuilder'
+import { setExactArtist } from '@/lib/searchBuilder'
 
 // The set page's stats panel (`GET …/sets/{code}/stats`): how each stat's buckets read, what
 // colour their bars take, which sections a set has anything to say in, and the search links
@@ -149,9 +149,12 @@ export function keywordQuery(keyword: string): string {
   return `kw:"${keyword.replace(/"/g, '')}"`
 }
 
-/** The search for an artist's printings — the card page's own `a:` token. */
+/** The search for an artist's printings — `a="<name>"`, one whole credited artist (the card
+ * page's and the artist leaderboard's link too), so "Ann Lee" never lists "Joann Lee". The
+ * set's own split keeps a joint credit whole unless it has one id per name; either way the
+ * name is a whole run of the credit, so the link finds every printing the row counts. */
 export function artistQuery(artist: string): string {
-  return setArtist('', artist)
+  return setExactArtist('', artist)
 }
 
 /** The priced share of a set's printings, for the cost block's coverage line. */

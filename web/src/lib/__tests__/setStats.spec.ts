@@ -98,7 +98,7 @@ describe('setStats', () => {
 
   it('builds the set-grid searches for a keyword and an artist', () => {
     expect(keywordQuery('First strike')).toBe('kw:"First strike"')
-    expect(artistQuery('Rebecca Guay')).toBe('a:"Rebecca Guay"')
+    expect(artistQuery('Rebecca Guay')).toBe('a="Rebecca Guay"')
     expect(pricedShare(fullStats.cost!)).toBe(0.9)
   })
 })

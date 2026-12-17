@@ -3862,7 +3862,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   price leaf reads the heap once per pass). `edhrec_rank` is the one deliberate exception: a
   provider column `flush_cards` upserts each tick, kept for `order:edhrec` (the MCP search
   default), so a row whose rank moved takes a non-HOT update — and is full (Postgres' 32-column cap, key included; a test pins it), so a column
-  joins it only by trading one out (drop-and-recreate migration);
+  joins it only by trading one out (drop-and-recreate migration). The flip side: a leaf over
+  `INCLUDE`d columns may use any expression of them and stay index-only, but one stray
+  non-`INCLUDE` column puts the whole listing on the heap — the exact-artist leaf (`a=`) reads
+  `artist` alone for that reason, never `artist_ids` (pinned by
+  `artist_exact_reads_only_the_artist_column`);
   index-only rides `maintain_cards`' post-tick `VACUUM` (the ingest section's rule). SQLite has
   no `INCLUDE`: its copy is key-only plus a trailing `folded_onto_id` (its covering check needs
   the predicate's column), pinned by a planner canary.
@@ -4133,12 +4137,20 @@ Rationale: [`tradeoffs.md` § Commander landscape](./tradeoffs.md#commander-land
   **first** artist only (Scryfall joins the faces' artists in face order); a back-face artist
   keeps the printing, not that artwork. Every other layout's one artwork goes to every
   co-artist. A back face's own painting isn't stored, so it is no one's artwork (pinned by
-  `a_double_sided_printings_front_artwork_is_the_front_artists_alone`). The leaderboard's artist link is the card
-  search's `a:` **substring** filter on that split name, so it finds the co-credited
-  printings the count includes — and, for a name that is part of another credit (`Kev` in
-  `Kev Walker`), that credit's printings too, so it can list more cards than the row counts
-  (deliberately no exact-artist leaf; the link is titled "Search cards crediting …", pinned
-  by `the_artist_link_is_a_substring_search`).
+  `a_double_sided_printings_front_artwork_is_the_front_artists_alone`). The leaderboard's
+  artist link (like the set stats' and the card page's) is the card search's **exact-artist
+  leaf**, `a="<name>"` (`scryfall::search::compile::artist`; written by `setExactArtist` in
+  `web/src/lib/searchBuilder.ts`): the printings whose credit, cut at ` & ` / ` // `,
+  holds the name as a whole run of parts — so it lists exactly the printings the row counts
+  (`Kev` never finds `Kev Walker`, `Ann Lee` never `Joann Lee`; a co-credit is found by each
+  of its artists), pinned by `the_artist_link_lists_exactly_the_rows_printings`. **One
+  deliberate gap:** the leaf reads the credit string only, never `artist_ids` (`artist` rides
+  `idx_cards_listing`'s `INCLUDE`, full at Postgres' 32-column cap; `artist_ids` doesn't, so
+  reading it would take every `a=` listing onto the heap), so the ` & ` inside a one-id duo
+  is a separator to it — `a="Tim Hildebrandt"` would also list `"Greg & Tim Hildebrandt"`'s
+  printings, which the duo's row (not Tim's) counts. The duo's own link finds them exactly.
+  A change to `split_credit` must keep every name it yields a whole run of the credit, or
+  the link stops finding that row's printings (`scryfall::search::artist_exact_tests`).
 - **Bounded reads, folded in Rust, once per catalog epoch.** One `catalog_cards` keyset walk
   by id and one `card_art_tags` keyset walk on the unique `(game, tag_slug, illustration_id)`
   index (rows mapped straight to artwork indexes), no `GROUP BY`/per-row subplan; the folds

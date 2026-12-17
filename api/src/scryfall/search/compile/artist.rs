@@ -15,11 +15,17 @@
 //! whole when the printing records exactly one artist id (`"Greg & Tim Hildebrandt"`); a string
 //! leaf can't see that count, so it treats that ` & ` as a separator like any other: the duo's
 //! own link still finds it (a run of two parts), and so would a link for one of its halves
-//! (`a="Tim Hildebrandt"`) — the one way the link can list a printing its row does not count.
-//! Reading `artist_ids` would close that gap and take every `a=` listing off the index-only
-//! path: on Postgres `artist` is in `m..089`'s `idx_cards_listing` `INCLUDE` list (which is
-//! full, at Postgres' 32-column cap) and `artist_ids` is not, so the count and the id page
-//! would read the `cards` heap row by row. The rendered SQL is pinned to read `artist` only
+//! (`a="Tim Hildebrandt"`) — the one way a leaderboard link can list a printing its row does
+//! not count. (The set stats' own split is stricter still — it keeps a credit whole unless it
+//! has one id per name, and never cuts ` // ` — so a set row's link can also list a printing
+//! that row keeps under a joint name; the row's own printings are always found.) Reading
+//! `artist_ids` would close that gap and take every `a=` listing off the index-only path: on
+//! Postgres `artist` is in `m..089`'s `idx_cards_listing` `INCLUDE` list (which is full, at
+//! Postgres' 32-column cap) and `artist_ids` is not. Measured on Postgres 16 over 110k
+//! synthetic printings with a realistic 27.5k-page heap: `a=` counts with a parallel
+//! index-only scan of the listing index (1.3k buffers, the same as `a:`) and its default-order
+//! page walks it index-only (60 buffers); the same leaf reading `artist_ids` too is a 27.5k-
+//! buffer seq scan. The rendered SQL is pinned to read `artist` only
 //! (`artist_exact_reads_only_the_artist_column`).
 //!
 //! One `LIKE` over a delimiter-wrapped expression of `artist` — the `array_member_expr`
@@ -100,7 +106,10 @@ mod tests {
         let n = |v| credit_needle(Dialect::Sqlite, v);
         assert_eq!(n("  Ann   LEE "), Some("ann lee".into()));
         assert_eq!(n("Ann Lee // Bo"), Some("ann lee & bo".into()));
-        assert_eq!(n("Greg & Tim Hildebrandt"), Some("greg & tim hildebrandt".into()));
+        assert_eq!(
+            n("Greg & Tim Hildebrandt"),
+            Some("greg & tim hildebrandt".into())
+        );
         assert_eq!(n("   "), None);
         // SQLite's LOWER() is ASCII-only; Postgres' folds the accent's capital too.
         assert_eq!(n("Émile"), Some("Émile".into()));

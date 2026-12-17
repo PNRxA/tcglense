@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, Coins, Palette, Sparkles } from '@lucide/vue'
 import type { CardDetailOrTile } from '@/lib/api'
 import { colorLettersToText } from '@/lib/mana'
 import { finishLabel, frameEffectLabel, promoTypeLabel } from '@/lib/printDetails'
-import { setArtist } from '@/lib/searchBuilder'
+import { setExactArtist } from '@/lib/searchBuilder'
 import { artistStatsPath } from '@/lib/artistStats'
 import ManaSymbols from '@/components/cards/ManaSymbols.vue'
 
@@ -33,12 +33,13 @@ const colorIdentityText = computed(() => colorLettersToText(props.card.color_ide
 // The mana this card can produce — the same colour-letter list, so the same pips.
 const producedManaText = computed(() => colorLettersToText(props.card.produced_mana ?? []))
 
-/** The card-browse search for this printing's illustrator — the same `a:` token the
- * advanced-search panel writes, built through the shared query builder so the quoting of
- * a name with spaces (`a:"Rebecca Guay"`) stays in one place. */
+/** The card-browse search for this printing's credit — the exact-artist leaf
+ * (`a="Rebecca Guay"`), built through the shared query builder so the quoting stays in one
+ * place: one whole credited artist, so "Ann Lee" never lists "Joann Lee"; a joint credit
+ * (`"A & B"`) finds the printings crediting that same run of artists. */
 const artistSearch = computed(() => ({
   path: `/cards/${props.game}/cards`,
-  query: { q: setArtist('', props.card.artist ?? '') },
+  query: { q: setExactArtist('', props.card.artist ?? '') },
 }))
 
 /** Shared chip shape; the tint per chip comes from the maps below. */
@@ -192,7 +193,7 @@ const hiddenCount = computed(() => {
         <dd class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <!-- Every printing this illustrator painted, one click away. A multi-artist card
                credits all of them in the one string, as printed, so the link searches that
-               exact credit. -->
+               whole credit (`a=`, never a substring). -->
           <RouterLink :to="artistSearch" class="hover:underline">{{ card.artist }}</RouterLink>
           <!-- The game's artist leaderboard: where this artist ranks, and what the art
                depicts. -->

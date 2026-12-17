@@ -30,14 +30,21 @@ const TOKEN_RE = /^(-)?([a-z]+)(!=|>=|<=|[:=><])(.*)$/i
 /**
  * Split a query into whitespace-separated tokens, keeping a `"quoted phrase"` (and a
  * quoted filter value like `o:"draw a card"`) intact as a single token so an edit
- * never severs it.
+ * never severs it. Inside quotes `\"` and `\\` are escapes, as the backend lexer reads
+ * them (`a="Dan \"Danger\" Frazier"` is one token).
  */
 export function tokenizeQuery(query: string): string[] {
   const tokens: string[] = []
   let current = ''
   let inQuote = false
-  for (const ch of query) {
-    if (ch === '"') {
+  const chars = [...query]
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!
+    const next = chars[i + 1]
+    if (inQuote && ch === '\\' && (next === '"' || next === '\\')) {
+      current += ch + next
+      i++
+    } else if (ch === '"') {
       inQuote = !inQuote
       current += ch
     } else if (!inQuote && /\s/.test(ch)) {
@@ -62,10 +69,12 @@ export function parseToken(token: string): ParsedToken | null {
   // (`t:`) isn't a usable filter, so treat it — and any impossible empty group — as opaque.
   if (!key || !op || !value) return null
   // A structural paren means the token is inside a `(group)` — e.g. the trailing `)` in
-  // `(t:creature or t:artifact)` glues onto `t:artifact)`. The builder never emits parens,
-  // so treat any paren-bearing value as opaque, leaving the group intact rather than
-  // editing off its closing `)` and unbalancing the query.
-  if (value.includes('(') || value.includes(')')) return null
+  // `(t:creature or t:artifact)` glues onto `t:artifact)`. The builder never emits a
+  // structural paren, so treat a paren-bearing value as opaque, leaving the group intact
+  // rather than editing off its closing `)` and unbalancing the query — unless the value is
+  // wholly quoted (`a="Studio (X)"`), whose parens are text.
+  const quoted = value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+  if (!quoted && (value.includes('(') || value.includes(')'))) return null
   return { neg: neg === '-', key: key.toLowerCase(), op, value }
 }
 

@@ -614,7 +614,10 @@ pub(super) mod tests {
         assert_eq!(year(god.first), Some(2016));
         let (top, count) = god.top_artwork(&catalog.artworks).unwrap();
         assert_eq!(
-            (catalog.artworks[top as usize].illustration_id.as_str(), count),
+            (
+                catalog.artworks[top as usize].illustration_id.as_str(),
+                count
+            ),
             ("god-art", 1)
         );
         // Every double-sided layout Scryfall gives no top-level artwork reads the same way.

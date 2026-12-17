@@ -27,6 +27,7 @@ import {
   getUsd,
   RARITY_OPTIONS,
   setArtist,
+  setExactArtist,
   setCardFlag,
   setCollectorNumber,
   setColors,
@@ -282,6 +283,27 @@ describe('free-text filters (oracle text, set, artist)', () => {
   it('round-trips the artist without touching the artists count key', () => {
     expect(setArtist('artists>1', 'rebecca guay')).toBe('artists>1 a:"rebecca guay"')
     expect(getArtist('a:"rebecca guay" artists>1')).toBe('rebecca guay')
+  })
+
+  it('writes the exact artist (a=) quoted and escaped, and reads it back verbatim', () => {
+    expect(setExactArtist('t:elf', 'Rebecca Guay')).toBe('t:elf a="Rebecca Guay"')
+    const tricky = 'Dan "Danger" Frazier (Studio) \\ 100%'
+    const query = setExactArtist('c:g', tricky)
+    expect(query).toBe('c:g a="Dan \\"Danger\\" Frazier (Studio) \\\\ 100%"')
+    expect(getArtist(query)).toBe(tricky)
+    // The escaped quotes and the parens never sever the token or hide it from the builder.
+    expect(setExactArtist(query, '')).toBe('c:g')
+    expect(setArtist(query, 'Kev')).toBe('c:g a="Kev"')
+  })
+
+  it('keeps an exact artist exact when the panel edits it', () => {
+    // A stats link lands on `a="…"`; editing the field must not widen it to a substring.
+    expect(setArtist('a="Ann Lee"', 'Ann Le')).toBe('a="Ann Le"')
+    expect(setArtist('a="Ann Lee"', 'Ann Lee ')).toBe('a="Ann Lee "')
+    expect(getArtist('a="Ann Lee "')).toBe('Ann Lee ')
+    expect(setArtist('a="Ann Lee"', '')).toBe('')
+    // The substring form stays the substring form.
+    expect(setArtist('a:"Ann Lee"', 'Bo')).toBe('a:Bo')
   })
 })
 

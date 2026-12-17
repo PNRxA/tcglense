@@ -1519,7 +1519,10 @@ fn artist_exact_reads_only_the_artist_column() {
     for s in [sql(r#"a="Ann Lee""#), pg_sql(r#"a="Ann Lee""#)] {
         let lowered = s.to_lowercase();
         assert!(!lowered.contains("artist_ids"), "{s}");
-        assert!(!lowered.contains("(select") && !lowered.contains("join"), "{s}");
+        assert!(
+            !lowered.contains("(select") && !lowered.contains("join"),
+            "{s}"
+        );
         assert_eq!(lowered.matches("artist").count(), 1, "{s}");
     }
 }

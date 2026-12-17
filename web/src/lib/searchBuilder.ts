@@ -256,11 +256,22 @@ export function setToughness(query: string, range: RangeSelection): string {
 
 // --- Free-text filters (oracle text, set code, artist) --------------------------------
 
-/** Strip the surrounding quotes of a quoted filter value so the input shows plain text. */
+/** Strip the surrounding quotes of a quoted filter value so the input shows plain text,
+ * reading its `\"` / `\\` escapes as the backend lexer does. */
 function unquote(value: string): string {
   return value.length >= 2 && value.startsWith('"') && value.endsWith('"')
-    ? value.slice(1, -1)
+    ? value.slice(1, -1).replace(/\\(["\\])/g, '$1')
     : value
+}
+
+/**
+ * Quote a name verbatim for an exact match: always quoted, `\` and `"` escaped the way the
+ * search lexer reads them — never dropped, since an exact match must carry every character
+ * (the server collapses whitespace itself, so a half-typed trailing space survives the panel's
+ * round trip). Whitespace-only clears the filter.
+ */
+function quoteExactValue(value: string): string {
+  return value.trim() ? `"${value.replace(/["\\]/g, (c) => `\\${c}`)}"` : ''
 }
 
 /**
@@ -294,8 +305,24 @@ export function getArtist(query: string): string {
   return unquote(readFilter(query, ARTIST_KEYS)?.value ?? '')
 }
 
+/**
+ * Write the artist filter. `a:` is a substring of the credit; a query already holding the
+ * exact form (`a="…"`, one whole credited artist — what the stats pages' links open) keeps
+ * `=` when the field is edited, so the panel never quietly widens it to a substring.
+ */
 export function setArtist(query: string, value: string): string {
+  if (readFilter(query, ARTIST_KEYS)?.op === '=') return setExactArtist(query, value)
   return upsertFilter(query, ARTIST_KEYS, 'a', ':', quoteTextValue(value))
+}
+
+/**
+ * Write `a="<name>"` — the search's exact-artist leaf: the printings whose credit names that
+ * artist as a whole (`"Ann Lee"`, `"Ann Lee & Bo"`, `"Bo // Ann Lee"`), never a credit that
+ * merely contains the text (`"Joann Lee"`). The artist links (card page, artist leaderboard,
+ * set stats) are written through here.
+ */
+export function setExactArtist(query: string, name: string): string {
+  return upsertFilter(query, ARTIST_KEYS, 'a', '=', quoteExactValue(name))
 }
 
 // --- Collector number ----------------------------------------------------------------

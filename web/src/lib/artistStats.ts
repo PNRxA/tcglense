@@ -1,6 +1,6 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router'
 import type { ArtistSort } from '@/lib/api'
-import { addTag, setArtist } from '@/lib/searchBuilder'
+import { addTag, setExactArtist } from '@/lib/searchBuilder'
 import { statsPagePath } from '@/lib/statsPages'
 
 // The artist-stats page's pure half: where the page lives, its one URL parameter (the
@@ -36,23 +36,14 @@ export function artistSortQuery(sort: ArtistSort, current: LocationQuery): Locat
 }
 
 /**
- * The card-search query for an artist's printings: the `a:` substring filter on their name,
- * not an exact-artist match — so for an artist whose name is part of another credit
- * ("Kev" inside "Kev Walker") the search also lists that credit's printings, more cards than
- * the leaderboard row counts. There is no exact-artist leaf, deliberately; the link's title
- * says "crediting" rather than promising the row's count.
- * written through the shared query builder (so `a:"Rebecca Guay"` is quoted in one place).
- * The search's quoting can't carry a `"`, so a name holding one searches its longest
- * quote-free run instead — still a substring of the stored credit, so it still matches. A
- * co-credited printing (`"A & B"`) matches each of its artists' links: the substring is in
- * the joined credit, which is also how the leaderboard counts it.
+ * The card-search query for an artist's printings: `a="<name>"`, the search's exact-artist
+ * leaf — the printings whose credit names this artist as a whole, so the link lists exactly
+ * what the leaderboard row counts: a co-credit (`"A & B"`, `"A // B"`) under each of its
+ * artists, never a credit that merely contains the name ("Kev" is not "Kev Walker"). Written
+ * through the shared query builder, which quotes and escapes the name (a `"` included).
  */
 export function artistCardsQuery(name: string): string {
-  const longest = name
-    .split('"')
-    .map((part) => part.trim())
-    .reduce((best, part) => (part.length > best.length ? part : best), '')
-  return setArtist('', longest)
+  return setExactArtist('', name)
 }
 
 /** The card-search query for an art tag: the `art:` filter on its slug. */

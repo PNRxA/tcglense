@@ -3629,6 +3629,24 @@ interesting decisions are the ones *not* taken:
   `trends/cache.rs` locally rather than extracting a shared helper (a candidate once a third
   per-epoch catalog memo appears).
 
+## Artist links (the exact-artist leaf)
+
+- **`a=` is ours, not Scryfall's.** Scryfall's `a:` is a substring, and the stats pages' artist
+  links used it — so "Ann Lee" listed "Joann Lee", and a short name ("Kev") every longer credit
+  holding it. The links now open `a="<name>"`: the name must be a whole run of the credit's
+  ` & ` / ` // ` parts. `=` was free (on a text column it had meant the same substring as `:`),
+  reads as "exactly" the way `c=` / `cn=` already do, and keeps `a:` exactly Scryfall's.
+- **A string leaf, not an id-aware one.** The stats fold reads `artist_ids`' count to keep a
+  one-id duo (`"Greg & Tim Hildebrandt"`) whole; the leaf could too, but `artist_ids` is not in
+  `idx_cards_listing`'s `INCLUDE` (full at Postgres' 32-column cap) while `artist` is, so the
+  id-aware leaf turned the listing's index-only scan (~1.3k buffers) into a full heap scan
+  (~27k) on every artist link. The price is one rare over-match — a link for one half of a
+  one-id duo also lists the duo — documented rather than paid for on every click.
+- **Separators are interchangeable.** The leaderboard cuts ` // ` and the set stats don't, and
+  the card page links a whole credit (`"A // B"`), so the leaf reads ` // ` as ` & ` on both
+  sides: every name either fold yields, and every whole credit, is a run that finds its own
+  printings.
+
 ## Images & assets
 
 - **Image caching:** the proxy mechanics (lazy first-view download to
