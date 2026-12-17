@@ -482,10 +482,10 @@ pub(crate) async fn maintain_cards(db: &DatabaseConnection) {
     .await;
 }
 
-/// Make a wholesale-swap transaction's commit **synchronous** (**Postgres only**; a no-op on
-/// SQLite), so the [`vacuum_analyze`] its caller runs right after the commit can mark the new
-/// pages all-visible. Call it first thing inside the swap transaction (`SET LOCAL` lasts until
-/// that transaction ends, and never leaks onto the pooled connection).
+/// Make sure a wholesale-swap transaction's commit **flushes its WAL locally** (**Postgres
+/// only**; a no-op on SQLite), so the [`vacuum_analyze`] its caller runs right after the commit
+/// can mark the new pages all-visible. Call it first thing inside the swap transaction (the
+/// setting is transaction-local, and never leaks onto the pooled connection).
 ///
 /// Why: under `synchronous_commit = off` (a cluster default some deployments and benchmark
 /// rigs choose) `COMMIT` returns before its WAL record is flushed, and until it is, `VACUUM`
@@ -494,13 +494,21 @@ pub(crate) async fn maintain_cards(db: &DatabaseConnection) {
 /// `synchronous_commit = off` through the real sync: every swapped table's post-swap `VACUUM`
 /// ran and left `relallvisible = 0` (`card_art_tags` 0 of 11,254 pages); the same `VACUUM`
 /// issued a moment later set all 3,097 of `card_rulings`' pages. One flush per swap costs
-/// nothing next to the swap itself; the cluster's setting is left alone for everything else.
+/// nothing next to the swap itself.
+///
+/// It only ever raises `off` to `local`: `local` is exactly the flush `VACUUM` needs and never
+/// waits on a synchronous standby (`on` would, and could hang the swap behind a standby that
+/// is down), and any other setting — `local`, `remote_write`, `on`, `remote_apply` — already
+/// flushes locally, so the operator's stricter choice is left untouched.
 pub(crate) async fn commit_swap_synchronously<C: ConnectionTrait>(
     txn: &C,
 ) -> Result<(), sea_orm::DbErr> {
     if txn.get_database_backend() == DatabaseBackend::Postgres {
-        txn.execute_unprepared("SET LOCAL synchronous_commit = on")
-            .await?;
+        txn.execute_unprepared(
+            "SELECT set_config('synchronous_commit', 'local', true) \
+             WHERE current_setting('synchronous_commit') = 'off'",
+        )
+        .await?;
     }
     Ok(())
 }

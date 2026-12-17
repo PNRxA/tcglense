@@ -4036,7 +4036,7 @@ Rationale: [`tradeoffs.md` § Set stats](./tradeoffs.md#set-stats).
   `ETag`.
 - **Computed once per catalog epoch, never per request.** One keyset-paged pass over the listed
   printings (selected columns only, each page folded and dropped — rules text never
-  accumulates), a grouped rulings count, per-tag keyset reads on `card_oracle_tags`'
+  accumulates), a grouped rulings count, one grouped `walk_by_tag` walk (a row per tag) on `card_oracle_tags`'
   `(game, tag_slug, oracle_id)` index — no SQL join, no per-row subplan, no `.paginate()` —
   then pure folds in Rust; only record holders are hydrated. All four bodies come out of that
   one computation, memoised per game (`almanac/cache.rs`, `AppState::almanac`) under the
@@ -4128,7 +4128,7 @@ Rationale: [`tradeoffs.md` § Reprint statistics](./tradeoffs.md#reprint-statist
   the end of every sync tick, which is what rewrites the card rows and imports the combos —
   with the `BODY_TTL` backstop (a follower's epoch never moves; a degraded epoch keys on the
   TTL alone), single-flight per game, errors never memoised. The reads are bounded: the keyset-paged prefiltered scan (each
-  wide row cut to a compact `Printing` as its page arrives) — a **primary-key walk**: its game
+  narrow row cut to a compact `Printing` as its page arrives) — a **primary-key walk**: its game
   equality is spelled `Dialect::rowid_scan_game_eq` (`+cards.game = ?` on SQLite), because an
   indexable equality makes SQLite (no `sqlite_stat1`) pick the `(game, …)` index and re-sort the
   whole game in a temp B-tree on every page; its rows stay exactly `catalog_cards`' (both pinned
@@ -4142,7 +4142,7 @@ Rationale: [`tradeoffs.md` § Reprint statistics](./tradeoffs.md#reprint-statist
   `name` to that aggregate puts it back on the heap). Names (`MIN(name)`) are read only for
   the cards at or above the top list's cut-off count, ties included, so `top_cards`' order is
   unchanged — all pinned against the original query shapes by
-  `commander_stats::load_equivalence_tests`. No parameters; public catalog cache group
+  `commander_stats/load_equivalence_tests.rs`. No parameters; public catalog cache group
   (CDN + `ETag`), per-IP `PublicCatalog` limited. Not an MCP tool.
 
 Rationale: [`tradeoffs.md` § Commander landscape](./tradeoffs.md#commander-landscape).
@@ -4545,8 +4545,10 @@ Rationale: [`tradeoffs.md` § Server-rendered page documents and sitemaps](./tra
   `card_oracle_tags` 0 of 5,113 pages all-visible, `card_rulings` 0 of 3,097, so every
   "index-only" scan of the `otag:`/`art:` leaves, the tag browse and the stats walks paid a
   heap fetch per row). Two details keep the pass effective: the swap transaction commits
-  synchronously (`catalog::commit_swap_synchronously`, a `SET LOCAL` — under
-  `synchronous_commit = off` a `VACUUM` can't mark pages of a commit whose WAL isn't flushed),
+  with a local WAL flush (`catalog::commit_swap_synchronously` raises a transaction-local
+  `synchronous_commit` from `off` to `local`, never touching a stricter setting and never
+  waiting on a standby — under `off` a `VACUUM` can't mark pages of a commit whose WAL isn't
+  flushed),
   and `vacuum_analyze` runs every `VACUUM` before any `ANALYZE`. A new swap-rebuilt table
   joins this list; pinned on live Postgres by `tag_swap_leaves_its_tables_all_visible_on_pg`.
 - **A whole-mapping tag read is `scryfall::tags::walk_by_tag`** (written once over

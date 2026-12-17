@@ -3682,8 +3682,9 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   reads from 709 → 254 ms and 819 → 462 ms, so each swap now runs it after its commit; a fresh
   sync with the fix leaves all seven tables fully all-visible. Two Postgres details were needed
   to make that true under `synchronous_commit = off`: `VACUUM` won't mark a page all-visible
-  for a commit whose WAL isn't flushed (hence the swap's `SET LOCAL synchronous_commit = on` —
-  one flush per swap), and an async `ANALYZE` committed between two tables' `VACUUM`s blocked
+  for a commit whose WAL isn't flushed (hence the swap raising a transaction-local
+  `synchronous_commit` from `off` to `local` — one flush per swap; `local` rather than `on`
+  so it never waits on a synchronous standby, and only from `off` so a stricter setting stays), and an async `ANALYZE` committed between two tables' `VACUUM`s blocked
   the second (hence every `VACUUM` before any `ANALYZE`). Accepted: a read already in flight
   when the swap commits still holds the horizon back; the next changed import catches up.
 - **The play-stats index (the follow-up #825 left open).** Nothing covered `counter`: SQLite

@@ -9,7 +9,7 @@
 //!
 //! - **SQLite** groups in the index's own order (`session_id, counter, player_id,
 //!   source_player_id`), so it aggregates while it walks — no `TEMP B-TREE FOR GROUP BY` (pinned
-//!   by `plan_tests`).
+//!   by `chain_tests`).
 //! - **Postgres** groups by the chain (`player_id, source_player_id, counter`) and hash-aggregates
 //!   over a nested-loop index-only scan; handed the index order it switches to a merge-join
 //!   group aggregate over the whole index, which measured slower.
@@ -99,4 +99,31 @@ fn merge(rows: Vec<ChainTuple>) -> Vec<ChainTotal> {
             },
         )
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_sums_rows_that_share_a_chain() {
+        let merged = merge(vec![
+            (1, Some(2), "commander_damage".into(), Some(3)),
+            (1, None, "poison".into(), None),
+            (1, Some(2), "commander_damage".into(), Some(4)),
+            (1, Some(3), "commander_damage".into(), Some(5)),
+        ]);
+        let got: Vec<(i32, Option<i32>, &str, i64)> = merged
+            .iter()
+            .map(|c| (c.player_id, c.source_player_id, c.counter.as_str(), c.total))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, None, "poison", 0),
+                (1, Some(2), "commander_damage", 7),
+                (1, Some(3), "commander_damage", 5),
+            ]
+        );
+    }
 }

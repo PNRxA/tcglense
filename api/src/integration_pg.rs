@@ -2704,3 +2704,68 @@ async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
 
     db.teardown().await;
 }
+
+/// The whole-mapping tag read (`scryfall::tags::walk_by_tag`) on live Postgres, where its
+/// aggregate is `string_agg` rather than SQLite's `group_concat`: every tag arrives once, in
+/// slug order, with exactly its stored targets — across more than one page of tags, and
+/// through the row-by-row fallback for a target that contains the separator.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn tag_walk_hands_each_tag_its_stored_rows_on_pg() {
+    use crate::scryfall::tags::{OracleTags, replace_for_test, walk_by_tag};
+    use std::collections::BTreeMap;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+
+    // 520 tags (three pages of 250), each with a different number of targets; one target
+    // holds the unit separator the walk joins on.
+    let slugs: Vec<String> = (0..520).map(|i| format!("tag-{i:03}")).collect();
+    let targets: Vec<Vec<String>> = (0..520)
+        .map(|i| {
+            (0..=(i % 7))
+                .map(|j| format!("oracle-{i:03}-{j}"))
+                .collect()
+        })
+        .collect();
+    let mut owned: Vec<(String, Vec<String>)> = slugs.into_iter().zip(targets).collect();
+    owned[300].1.push("odd\u{1f}target".to_string());
+    let borrowed: Vec<(&str, Vec<&str>)> = owned
+        .iter()
+        .map(|(slug, targets)| (slug.as_str(), targets.iter().map(String::as_str).collect()))
+        .collect();
+    let input: Vec<(&str, &[&str])> = borrowed
+        .iter()
+        .map(|(slug, targets)| (*slug, targets.as_slice()))
+        .collect();
+    replace_for_test::<OracleTags>(conn, &input)
+        .await
+        .expect("seed the tags");
+
+    let mut order: Vec<String> = Vec::new();
+    let mut walked: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    walk_by_tag::<OracleTags>(conn, crate::scryfall::GAME, |slug, targets| {
+        order.push(slug.to_string());
+        let mut targets: Vec<String> = targets.iter().map(|t| (*t).to_string()).collect();
+        targets.sort();
+        walked.insert(slug.to_string(), targets);
+    })
+    .await
+    .expect("walk");
+
+    let expected: BTreeMap<String, Vec<String>> = owned
+        .into_iter()
+        .map(|(slug, mut targets)| {
+            targets.sort();
+            (slug, targets)
+        })
+        .collect();
+    assert_eq!(order.len(), 520, "every tag exactly once");
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "in slug order");
+    assert_eq!(walked, expected);
+
+    db.teardown().await;
+}

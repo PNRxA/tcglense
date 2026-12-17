@@ -380,6 +380,16 @@ async fn piece_groups(
             .await?;
         names.extend(rows);
     }
+    // The counts and the names are two statements. A combo swap committing between them
+    // (the ingest replaces the whole table in one transaction) can leave a candidate with no
+    // piece row to name; the list would then come out short for the whole epoch. Answer from
+    // one statement instead — the original, consistent shape — on that rare tick.
+    if candidates
+        .iter()
+        .any(|(oracle, _)| !names.contains_key(oracle))
+    {
+        return piece_groups_in_one_statement(db, game).await;
+    }
     Ok(candidates
         .into_iter()
         .filter_map(|(oracle, n)| {
@@ -387,6 +397,27 @@ async fn piece_groups(
             Some((oracle, name, n))
         })
         .collect())
+}
+
+/// Every card's `(oracle_id, MIN(name), combos)` in a single statement: one snapshot, at the
+/// price of a heap fetch per piece. Only [`piece_groups`]' fallback when a swap raced it.
+async fn piece_groups_in_one_statement(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<Vec<PieceGroup>, AppError> {
+    Ok(ComboPiece::find()
+        .select_only()
+        .column(combo_piece::Column::OracleId)
+        .column_as(combo_piece::Column::Name.min(), "name")
+        .expr_as(
+            Func::count_distinct(Expr::col(combo_piece::Column::ComboId)),
+            "n",
+        )
+        .filter(combo_piece::Column::Game.eq(game))
+        .group_by(combo_piece::Column::OracleId)
+        .into_tuple()
+        .all(db)
+        .await?)
 }
 
 /// The `(oracle_id, combos)` groups whose count reaches the [`combos::TOP_CARDS`]-th highest
