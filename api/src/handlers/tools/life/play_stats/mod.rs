@@ -13,7 +13,8 @@
 //!    both count, as they do in the deck record, and `shared_table_games` says how often.
 //!
 //! Commander damage and knockouts come from the events, aggregated **in grouped SQL** —
-//! `SUM(delta)` per `(seat, counter, source)` chain, never an event row in memory. That sum is
+//! `SUM(delta)` per `(seat, counter, source)` chain, never an event row in memory (`chains.rs`,
+//! an index-only read of `idx_life_events_session_counter_chain`). That sum is
 //! the folded value: every stored delta is the movement that actually happened (the tap
 //! records it post-clamp, a `set` records how far it moved, an undo re-folds the chain and
 //! rewrites them), and every non-life chain starts at 0. Only commander damage carries a
@@ -23,6 +24,9 @@
 //! Bounded: at most 2,000 finished sessions per game, twelve seats each, so the sessions and
 //! seats load whole; the event aggregate is at most one row per chain. Analytics rate class.
 
+#[cfg(test)]
+pub(crate) mod chain_tests;
+mod chains;
 mod combat;
 mod dto;
 mod fold;
@@ -33,11 +37,12 @@ use std::collections::HashMap;
 
 use axum::{Json, extract::State};
 use sea_orm::prelude::DateTimeUtc;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait};
+use sea_orm::sea_query::SelectStatement;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait, Select};
 
 use crate::auth::extractor::AuthUser;
-use crate::entities::prelude::{Deck, LifeEvent, LifeSession, LifeSessionPlayer};
-use crate::entities::{deck, life_event, life_session, life_session_player};
+use crate::entities::prelude::{Deck, LifeSession, LifeSessionPlayer};
+use crate::entities::{deck, life_session, life_session_player};
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::decks::deck_facets_by_deck;
@@ -46,7 +51,7 @@ use crate::state::AppState;
 
 pub use dto::LifePlayStats;
 
-use super::counters::{COUNTER_COMMANDER_DAMAGE, COUNTER_POISON, parse_counters};
+use super::counters::{COUNTER_COMMANDER_DAMAGE, parse_counters};
 use super::{RESULT_NONE, STATUS_FINISHED, commanders_by_id};
 use fold::{ChainTotal, GameRow, Inputs, OwnedDeck, SeatRow};
 
@@ -97,6 +102,22 @@ type GameTuple = (
 /// One seat as selected.
 type SeatTuple = (i32, i32, i32, String, Option<i32>, Option<i32>, i32, String);
 
+/// The caller's finished sessions for `game`.
+fn finished_sessions(user_id: i32, game: &str) -> Select<life_session::Entity> {
+    LifeSession::find()
+        .filter(life_session::Column::UserId.eq(user_id))
+        .filter(life_session::Column::Game.eq(game))
+        .filter(life_session::Column::Status.eq(STATUS_FINISHED))
+}
+
+/// [`finished_sessions`]' ids, as the subquery every other read is scoped by.
+fn finished_session_ids(user_id: i32, game: &str) -> SelectStatement {
+    finished_sessions(user_id, game)
+        .select_only()
+        .column(life_session::Column::Id)
+        .into_query()
+}
+
 /// The core behind [`play_stats`].
 pub(crate) async fn play_stats_for(
     state: &AppState,
@@ -108,18 +129,8 @@ pub(crate) async fn play_stats_for(
 
     // The caller's finished games for this game — every other read is scoped to these through a
     // subquery (one statement each, never an id list or a per-session loop).
-    let finished = || {
-        LifeSession::find()
-            .filter(life_session::Column::UserId.eq(user_id))
-            .filter(life_session::Column::Game.eq(game))
-            .filter(life_session::Column::Status.eq(STATUS_FINISHED))
-    };
-    let finished_ids = || {
-        finished()
-            .select_only()
-            .column(life_session::Column::Id)
-            .into_query()
-    };
+    let finished = || finished_sessions(user_id, game);
+    let finished_ids = || finished_session_ids(user_id, game);
 
     let games: Vec<GameTuple> = finished()
         .select_only()
@@ -181,29 +192,7 @@ pub(crate) async fn play_stats_for(
         .collect();
 
     // Commander damage and poison per chain, summed in SQL.
-    let chains: Vec<(i32, Option<i32>, String, Option<i64>)> = LifeEvent::find()
-        .select_only()
-        .column(life_event::Column::PlayerId)
-        .column(life_event::Column::SourcePlayerId)
-        .column(life_event::Column::Counter)
-        .column_as(life_event::Column::Delta.sum(), "total")
-        .filter(life_event::Column::SessionId.in_subquery(finished_ids()))
-        .filter(life_event::Column::Counter.is_in([COUNTER_COMMANDER_DAMAGE, COUNTER_POISON]))
-        .group_by(life_event::Column::PlayerId)
-        .group_by(life_event::Column::SourcePlayerId)
-        .group_by(life_event::Column::Counter)
-        .into_tuple()
-        .all(db)
-        .await?;
-    let chains: Vec<ChainTotal> = chains
-        .into_iter()
-        .map(|(player_id, source_player_id, counter, total)| ChainTotal {
-            player_id,
-            source_player_id,
-            counter,
-            total: total.unwrap_or(0),
-        })
-        .collect();
+    let chains: Vec<ChainTotal> = chains::chain_totals(db, state.dialect(), finished_ids()).await?;
 
     let seats: Vec<SeatRow> = seats
         .into_iter()

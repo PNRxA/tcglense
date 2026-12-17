@@ -41,7 +41,8 @@ use reqwest::{
 };
 use sea_orm::{
     ActiveValue::{NotSet, Set},
-    ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect, TransactionTrait,
+    ColumnTrait, DatabaseConnection, EntityName, EntityTrait, QueryFilter, QuerySelect,
+    TransactionTrait,
 };
 use sha2::{Digest, Sha256};
 
@@ -308,11 +309,18 @@ where
 /// fresh set in one transaction, so a reader sees the old table or the new one, never a
 /// half-rebuilt one. Returns how many pieces were written. Shared with the dummy seeder,
 /// so the offline catalog's combos are shaped exactly like imported ones.
+///
+/// After the commit both tables get a `VACUUM (ANALYZE)` (Postgres only, a failure only
+/// logged — [`crate::catalog::vacuum_analyze`]): like the tag and rulings swaps, the rebuild
+/// leaves the whole previous table dead and no page all-visible, and whether autovacuum gets
+/// there before the next (sparse, ETag-gated) re-import is luck of timing.
 pub async fn replace_combos(
     db: &DatabaseConnection,
     records: Vec<ComboRecord>,
 ) -> Result<usize, IngestError> {
     let txn = db.begin().await?;
+    // The post-swap VACUUM below needs the commit flushed (see the helper).
+    crate::catalog::commit_swap_synchronously(&txn).await?;
     // Children first: SQLite doesn't enforce the cascade unless foreign keys are on.
     ComboPiece::delete_many()
         .filter(combo_piece::Column::Game.eq(GAME))
@@ -400,6 +408,14 @@ pub async fn replace_combos(
         }
     }
     txn.commit().await?;
+
+    crate::catalog::vacuum_analyze(
+        db,
+        &[ComboPiece.table_name(), Combo.table_name()],
+        "refreshed combo-table stats + visibility map after the swap",
+        "post-swap VACUUM (ANALYZE) of a combo table failed",
+    )
+    .await;
     Ok(pieces_written)
 }
 

@@ -58,7 +58,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use crate::entities::prelude::{Card, DeckCard, DeckSection};
 use crate::entities::{card, deck_card, deck_section};
 use crate::error::AppError;
-use crate::handlers::shared::dto::{parse_legalities, split_csv, stored_faces};
+use crate::handlers::shared::dto::{parse_faces, parse_legalities, split_csv};
 use crate::scryfall::model::StoredPart;
 use crate::state::AppState;
 
@@ -200,19 +200,92 @@ impl CardFacts {
     }
 }
 
+/// The catalog columns [`CardFacts`] is built from, borrowed off a full `card::Model` or a
+/// narrow select alike ([`FACTS_COLUMNS`] lists them), so every reader — the deck analysis and
+/// the catalog-wide scans that judge rows by the deck rules — goes through the one
+/// [`CardFacts::from_columns`] and the rules see exactly the same inputs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FactsColumns<'a> {
+    pub external_id: &'a str,
+    pub oracle_id: Option<&'a str>,
+    pub name: &'a str,
+    pub type_line: Option<&'a str>,
+    pub oracle_text: Option<&'a str>,
+    pub power: Option<&'a str>,
+    pub toughness: Option<&'a str>,
+    pub card_faces: Option<&'a str>,
+    pub color_identity: Option<&'a str>,
+    pub cmc: Option<f64>,
+    pub legalities: Option<&'a str>,
+    pub game_changer: Option<bool>,
+    pub token_parts: Option<&'a str>,
+    pub mana_cost: Option<&'a str>,
+    pub produced_mana: Option<&'a str>,
+}
+
+/// Every `cards` column [`FactsColumns`] carries — what a narrow select must read to build a
+/// [`CardFacts`] (the commander landscape's narrow scan is pinned to build the same facts as
+/// the full row: `commander_stats::load` tests).
+pub(crate) const FACTS_COLUMNS: [card::Column; 15] = [
+    card::Column::ExternalId,
+    card::Column::OracleId,
+    card::Column::Name,
+    card::Column::TypeLine,
+    card::Column::OracleText,
+    card::Column::Power,
+    card::Column::Toughness,
+    card::Column::CardFaces,
+    card::Column::ColorIdentity,
+    card::Column::Cmc,
+    card::Column::Legalities,
+    card::Column::GameChanger,
+    card::Column::TokenParts,
+    card::Column::ManaCost,
+    card::Column::ProducedMana,
+];
+
+impl<'a> From<&'a card::Model> for FactsColumns<'a> {
+    fn from(m: &'a card::Model) -> Self {
+        Self {
+            external_id: &m.external_id,
+            oracle_id: m.oracle_id.as_deref(),
+            name: &m.name,
+            type_line: m.type_line.as_deref(),
+            oracle_text: m.oracle_text.as_deref(),
+            power: m.power.as_deref(),
+            toughness: m.toughness.as_deref(),
+            card_faces: m.card_faces.as_deref(),
+            color_identity: m.color_identity.as_deref(),
+            cmc: m.cmc,
+            legalities: m.legalities.as_deref(),
+            game_changer: m.game_changer,
+            token_parts: m.token_parts.as_deref(),
+            mana_cost: m.mana_cost.as_deref(),
+            produced_mana: m.produced_mana.as_deref(),
+        }
+    }
+}
+
 impl From<&card::Model> for CardFacts {
     fn from(m: &card::Model) -> Self {
-        let faces = stored_faces(m);
+        Self::from_columns(FactsColumns::from(m))
+    }
+}
+
+impl CardFacts {
+    /// The one constructor: everything the analysis reads, off the catalog columns.
+    pub(crate) fn from_columns(m: FactsColumns<'_>) -> Self {
+        let faces = parse_faces(m.card_faces);
         let front_type_line = m
             .type_line
-            .clone()
+            .map(str::to_owned)
             .or_else(|| faces.first().and_then(|f| f.type_line.clone()))
             .unwrap_or_default()
             .split("//")
             .next()
             .unwrap_or_default()
             .to_lowercase();
-        let oracle_text = m.oracle_text.clone().unwrap_or_else(|| {
+        let oracle_text = m.oracle_text.map(str::to_owned).unwrap_or_else(|| {
             faces
                 .iter()
                 .map(|f| f.oracle_text.clone().unwrap_or_default())
@@ -228,38 +301,37 @@ impl From<&card::Model> for CardFacts {
                 .is_some_and(|f| f.power.is_some() && f.toughness.is_some());
 
         Self {
-            id: m.external_id.clone(),
-            oracle_id: m.oracle_id.clone(),
-            name: m.name.clone(),
+            id: m.external_id.to_owned(),
+            oracle_id: m.oracle_id.map(str::to_owned),
+            name: m.name.to_owned(),
             type_line: m
                 .type_line
-                .clone()
+                .map(str::to_owned)
                 .or_else(|| faces.first().and_then(|f| f.type_line.clone())),
             front_type_line,
             oracle_text,
             has_power_toughness_box,
-            color_identity: split_csv(m.color_identity.clone()),
+            color_identity: split_csv(m.color_identity.map(str::to_owned)),
             cmc: m.cmc.or_else(|| {
                 faces
                     .first()
                     .and_then(|f| f.mana_cost.as_deref())
                     .map(|cost| mana::mana_value_of(cost) as f64)
             }),
-            legalities: parse_legalities(m.legalities.as_deref()),
+            legalities: parse_legalities(m.legalities),
             game_changer: m.game_changer,
             // A column that is present but unparseable is treated as absent — "unknown",
             // never "makes none", the same stance `parse_legalities` takes above.
             token_parts: m
                 .token_parts
-                .as_deref()
                 .and_then(|json| serde_json::from_str(json).ok()),
             mana_cost: m
                 .mana_cost
-                .clone()
+                .map(str::to_owned)
                 .or_else(|| faces.first().and_then(|f| f.mana_cost.clone())),
             // `split_csv` reads the stored `""` as an empty list, which is exactly the
             // "checked, produces nothing" answer — only a NULL column stays `None`.
-            produced_mana: m.produced_mana.clone().map(|csv| split_csv(Some(csv))),
+            produced_mana: m.produced_mana.map(|csv| split_csv(Some(csv.to_owned()))),
         }
     }
 }

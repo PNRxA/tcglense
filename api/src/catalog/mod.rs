@@ -482,28 +482,98 @@ pub(crate) async fn maintain_cards(db: &DatabaseConnection) {
     .await;
 }
 
-/// The one Postgres-only `VACUUM (ANALYZE)` loop behind every `maintain_*` pass: each table
-/// in turn, `refreshed` logged at `info` on success, `failed` at `warn` on error — never
-/// propagated, so maintenance can't fail the sync that calls it. `VACUUM` cannot run inside a
-/// transaction; `execute_unprepared` runs it autocommit. A no-op on SQLite (single writer, no
-/// MVCC visibility map; its planner stats are a deliberate non-goal). `tables` are fixed
-/// literals, so the `format!` carries no untrusted input.
-async fn vacuum_analyze(
+/// Make sure a wholesale-swap transaction's commit **flushes its WAL locally** (**Postgres
+/// only**; a no-op on SQLite), so the [`vacuum_analyze`] its caller runs right after the commit
+/// can mark the new pages all-visible. Call it first thing inside the swap transaction (the
+/// setting is transaction-local, and never leaks onto the pooled connection).
+///
+/// Why: under `synchronous_commit = off` (a cluster default some deployments and benchmark
+/// rigs choose) `COMMIT` returns before its WAL record is flushed, and until it is, `VACUUM`
+/// may not set the rows' commit hint bits — so it can't mark a single page of the just-loaded
+/// table all-visible (`lazy_scan_prune`'s async-commit rule). Reproduced on a Postgres 16 with
+/// `synchronous_commit = off` through the real sync: every swapped table's post-swap `VACUUM`
+/// ran and left `relallvisible = 0` (`card_art_tags` 0 of 11,254 pages); the same `VACUUM`
+/// issued a moment later set all 3,097 of `card_rulings`' pages. One flush per swap costs
+/// nothing next to the swap itself.
+///
+/// It only ever raises `off` to `local`: `local` is exactly the flush `VACUUM` needs and never
+/// waits on a synchronous standby (`on` would, and could hang the swap behind a standby that
+/// is down), and any other setting — `local`, `remote_write`, `on`, `remote_apply` — already
+/// flushes locally, so the operator's stricter choice is left untouched.
+pub(crate) async fn commit_swap_synchronously<C: ConnectionTrait>(
+    txn: &C,
+) -> Result<(), sea_orm::DbErr> {
+    if txn.get_database_backend() == DatabaseBackend::Postgres {
+        txn.execute_unprepared(
+            "SELECT set_config('synchronous_commit', 'local', true) \
+             WHERE current_setting('synchronous_commit') = 'off'",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The one Postgres-only `VACUUM` + `ANALYZE` loop behind every `maintain_*` pass — and behind
+/// the wholesale-swap ingests (`scryfall::tags::store`, `scryfall::rulings`,
+/// `spellbook::ingest::replace_combos`), which call it right after their swap transaction
+/// commits: each table in turn, `refreshed` logged at `info` on success, `failed` at `warn` on
+/// error — never propagated, so maintenance can't fail the sync that calls it. `VACUUM` cannot
+/// run inside a transaction; `execute_unprepared` runs it autocommit, so callers pass the
+/// plain connection, never a transaction. A no-op on SQLite (single writer, no MVCC visibility
+/// map; its planner stats are a deliberate non-goal). `tables` are fixed literals or entity
+/// table names, so the `format!` carries no untrusted input.
+pub(crate) async fn vacuum_analyze(
     db: &DatabaseConnection,
-    tables: &[&'static str],
+    tables: &[&str],
     refreshed: &str,
     failed: &str,
 ) {
     if db.get_database_backend() != DatabaseBackend::Postgres {
         return;
     }
+    // Every `VACUUM` first, then every `ANALYZE` — not `VACUUM (ANALYZE)` table by table. An
+    // `ANALYZE` commits a transaction (its `pg_statistic` rows); on a cluster running
+    // `synchronous_commit = off` that commit's WAL is not yet flushed when the next table's
+    // `VACUUM` starts, and the commit LSN Postgres checks before setting a tuple's hint bits is
+    // kept per *group* of transaction ids, so the swap's own (already flushed) rows can share a
+    // group with that later, unflushed `ANALYZE` — and that `VACUUM` then marks no page
+    // all-visible. Reproduced on Postgres 16 with a two-table swap: `VACUUM a; ANALYZE a;
+    // VACUUM b` left `b` at 0 of 1 all-visible pages, `VACUUM a; VACUUM b; ANALYZE …` at 1 of 1.
+    // A plain `VACUUM` assigns no transaction id, so the first pass can't poison the next.
+    let mut vacuumed = Vec::with_capacity(tables.len());
     for &table in tables {
-        match db
-            .execute_unprepared(&format!("VACUUM (ANALYZE) \"{table}\""))
-            .await
-        {
+        match db.execute_unprepared(&format!("VACUUM \"{table}\"")).await {
+            Ok(_) => vacuumed.push(table),
+            Err(err) => tracing::warn!(table, error = %err, "{failed}"),
+        }
+    }
+    for table in vacuumed {
+        match db.execute_unprepared(&format!("ANALYZE \"{table}\"")).await {
             Ok(_) => tracing::info!(table, "{refreshed}"),
             Err(err) => tracing::warn!(table, error = %err, "{failed}"),
+        }
+    }
+}
+
+/// Seed a dummy offline catalog for every supported game. Mirrors [`refresh_all`]
+/// but takes no HTTP client — seeding never touches the network — and dispatches per
+/// game to its provider's offline seeder. A failure for one game is logged and does
+/// not abort the others.
+pub async fn seed_all(db: &DatabaseConnection) {
+    for game in GAMES {
+        let result = match game.id {
+            crate::scryfall::GAME => match crate::scryfall::seed(db).await {
+                // The dummy combos ride the dummy cards' oracle ids, so they seed after.
+                Ok(()) => crate::spellbook::dummy::seed(db).await,
+                Err(err) => Err(err),
+            },
+            other => {
+                tracing::warn!(game = other, "no dummy seeder wired for game; skipping");
+                continue;
+            }
+        };
+        if let Err(err) = result {
+            tracing::error!(game = game.id, error = %err, "dummy catalog seed failed");
         }
     }
 }
@@ -568,28 +638,5 @@ mod tests {
         maintain_sealed_contents(&db).await;
         maintain_sealed_tables(&db).await;
         maintain_price_history(&db).await;
-    }
-}
-
-/// Seed a dummy offline catalog for every supported game. Mirrors [`refresh_all`]
-/// but takes no HTTP client — seeding never touches the network — and dispatches per
-/// game to its provider's offline seeder. A failure for one game is logged and does
-/// not abort the others.
-pub async fn seed_all(db: &DatabaseConnection) {
-    for game in GAMES {
-        let result = match game.id {
-            crate::scryfall::GAME => match crate::scryfall::seed(db).await {
-                // The dummy combos ride the dummy cards' oracle ids, so they seed after.
-                Ok(()) => crate::spellbook::dummy::seed(db).await,
-                Err(err) => Err(err),
-            },
-            other => {
-                tracing::warn!(game = other, "no dummy seeder wired for game; skipping");
-                continue;
-            }
-        };
-        if let Err(err) = result {
-            tracing::error!(game = game.id, error = %err, "dummy catalog seed failed");
-        }
     }
 }

@@ -10,28 +10,29 @@
 //! - **The sets** are one read of the game's few hundred `card_sets` rows.
 //! - **The rulings** are one `GROUP BY oracle_id` count on `card_rulings`' `(game, oracle_id)`
 //!   index.
-//! - **The tags** are a one-row existence probe, the curated slugs' metadata, then each chosen
-//!   slug's oracle ids keyset-paged along `card_oracle_tags`' `(game, tag_slug, oracle_id)`
-//!   index.
+//! - **The tags** are a one-row existence probe and the curated slugs' metadata.
 //! - **The whole vocabulary's mappings** (function-tag stats) are read through the tag
-//!   engine's own [`TagKind`] seam ([`OracleTags`]' mapping columns), keyset-paged along that
-//!   same `(game, tag_slug, oracle_id)` index and folded page by page into a [`TagFold`];
-//!   the vocabulary size is one `COUNT`, and only the listed tags' metadata is read.
+//!   engine's own one-tag-at-a-time walk ([`walk_by_tag`] over [`OracleTags`]): one row per
+//!   tag — its oracle ids joined — keyset-paged by slug along `card_oracle_tags`' `(game,
+//!   tag_slug, oracle_id)` index, each tag folded into a [`TagFold`] as it arrives; the
+//!   curated tags' oracle ids (the colour pie's) are kept off that same walk, so no tag is
+//!   read twice. The vocabulary size is one `COUNT`, and only the listed tags' metadata is
+//!   read.
 //! - **The as-of date** is the card sync's `ingest_state` row's finish time.
 
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
 use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect,
+    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect,
 };
 
 use crate::entities::prelude::{Card, CardOracleTag, CardRuling, CardSet, OracleTag};
 use crate::entities::{card, card_oracle_tag, card_ruling, card_set, oracle_tag};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
-use crate::scryfall::tags::{OracleTags, TagKind};
+use crate::scryfall::tags::{OracleTags, TagKind, walk_by_tag};
 
 use super::eligibility::{SetFacts, set_release};
 use super::fold::{CardRow, Fold};
@@ -40,8 +41,6 @@ use super::pie::{CURATED, TagRows, candidate_slugs};
 
 /// Card rows per keyset page (rules text included, so smaller than the trends' slices).
 const CARD_PAGE: u64 = 5_000;
-/// Tag mapping rows per keyset page.
-const TAG_PAGE: u64 = 20_000;
 
 /// One `card_sets` row, cut to what the almanac reads.
 pub(super) struct SetRow {
@@ -208,9 +207,9 @@ pub(super) async fn rulings(
         .collect())
 }
 
-/// The curated tags' data: `None` when no oracle tag was ever imported for `game` (the colour
-/// pie is then unavailable), else the present tags (in [`CURATED`] order) and the missing
-/// entries' first slugs.
+/// The curated tags' metadata: `None` when no oracle tag was ever imported for `game` (the
+/// colour pie is then unavailable), else the present tags (in [`CURATED`] order, their oracle
+/// ids still empty — [`fold_taggings`] fills them) and the missing entries' first slugs.
 pub(super) async fn tags(
     db: &DatabaseConnection,
     game: &str,
@@ -254,86 +253,29 @@ pub(super) async fn tags(
             slug: slug.to_string(),
             label,
             description,
-            oracle_ids: tagged_oracle_ids(db, game, slug).await?,
+            oracle_ids: Vec::new(),
         });
     }
     Ok(Some((present, missing)))
 }
 
-/// Every oracle id tagged `slug`, keyset-paged along the `(game, tag_slug, oracle_id)` index.
-async fn tagged_oracle_ids(
-    db: &DatabaseConnection,
-    game: &str,
-    slug: &str,
-) -> Result<Vec<String>, AppError> {
-    let mut out: Vec<String> = Vec::new();
-    loop {
-        let mut query = CardOracleTag::find()
-            .select_only()
-            .column(card_oracle_tag::Column::OracleId)
-            .filter(card_oracle_tag::Column::Game.eq(game))
-            .filter(card_oracle_tag::Column::TagSlug.eq(slug));
-        if let Some(last) = out.last() {
-            query = query.filter(card_oracle_tag::Column::OracleId.gt(last.clone()));
-        }
-        let page: Vec<String> = query
-            .order_by_asc(card_oracle_tag::Column::OracleId)
-            .limit(TAG_PAGE)
-            .into_tuple()
-            .all(db)
-            .await?;
-        let full = page.len() as u64 == TAG_PAGE;
-        out.extend(page);
-        if !full {
-            break;
-        }
-    }
-    Ok(out)
-}
-
-/// Every function-tag mapping row of `game`, folded into `tags` page by page — keyset-paged
-/// in `(tag_slug, oracle_id)` order along the mapping's `(game, tag_slug, oracle_id)` index.
+/// Every function-tag mapping of `game`, one tag at a time ([`walk_by_tag`]): each tag's
+/// oracle ids folded into `tags`, and a curated tag's (one of `curated`, the colour pie's)
+/// kept as its oracle ids too.
 pub(super) async fn fold_taggings(
     db: &DatabaseConnection,
     game: &str,
     tags: &mut TagFold<'_>,
+    curated: &mut [TagRows],
 ) -> Result<(), AppError> {
-    let cols = OracleTags::mapping_columns();
-    let mut after: Option<(String, String)> = None;
-    loop {
-        let mut query = <OracleTags as TagKind>::Mapping::find()
-            .select_only()
-            .column(cols.tag_slug)
-            .column(cols.target)
-            .filter(cols.game.eq(game));
-        if let Some((slug, target)) = &after {
-            // The standalone `tag_slug >= s` is the range bound the index seek starts from;
-            // the OR alone gives the planner none, and every page would re-walk the game's
-            // rows from the start.
-            query = query.filter(cols.tag_slug.gte(slug.as_str())).filter(
-                Condition::any().add(cols.tag_slug.gt(slug.as_str())).add(
-                    Condition::all()
-                        .add(cols.tag_slug.eq(slug.as_str()))
-                        .add(cols.target.gt(target.as_str())),
-                ),
-            );
+    walk_by_tag::<OracleTags>(db, game, |slug, oracles| {
+        tags.push_tag(slug, oracles);
+        if let Some(rows) = curated.iter_mut().find(|rows| rows.slug == slug) {
+            rows.oracle_ids
+                .extend(oracles.iter().map(|oracle| (*oracle).to_string()));
         }
-        let page: Vec<(String, String)> = query
-            .order_by_asc(cols.tag_slug)
-            .order_by_asc(cols.target)
-            .limit(TAG_PAGE)
-            .into_tuple()
-            .all(db)
-            .await?;
-        let full = page.len() as u64 == TAG_PAGE;
-        for (slug, oracle) in &page {
-            tags.push(slug, oracle);
-        }
-        after = page.into_iter().next_back();
-        if !full {
-            break;
-        }
-    }
+    })
+    .await?;
     Ok(())
 }
 

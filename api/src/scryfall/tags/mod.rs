@@ -31,6 +31,7 @@ mod expand;
 mod kind;
 mod parse;
 mod store;
+mod walk;
 
 use std::collections::HashSet;
 
@@ -48,6 +49,7 @@ use crate::entities::card;
 use crate::entities::prelude::Card;
 
 pub(crate) use kind::{ArtTags, OracleTags, TagKind, TagMeta};
+pub(crate) use walk::walk_by_tag;
 
 /// Refresh MTG `K` tags from Scryfall, recording status in `ingest_state`.
 ///
@@ -203,4 +205,33 @@ async fn known_targets<K: TagKind>(
         .flatten()
         .collect();
     Ok(ids)
+}
+
+/// Run the real expand + swap path ([`store::replace_tags`], post-swap `VACUUM` included) on
+/// a hand-built tag set — `(slug, directly tagged targets)`, no hierarchy, every target
+/// treated as stored — for the Postgres integration test. Returns the mapping rows written.
+#[cfg(test)]
+pub(crate) async fn replace_for_test<K: TagKind>(
+    db: &DatabaseConnection,
+    tags: &[(&str, &[&str])],
+) -> Result<usize, IngestError> {
+    let inputs: Vec<expand::TagInput> = tags
+        .iter()
+        .map(|(slug, targets)| expand::TagInput {
+            scryfall_id: format!("tag-{slug}"),
+            slug: (*slug).to_string(),
+            label: (*slug).to_string(),
+            description: None,
+            child_ids: Vec::new(),
+            taggings: targets.iter().map(|t| (*t).to_string()).collect(),
+        })
+        .collect();
+    let known: HashSet<String> = tags
+        .iter()
+        .flat_map(|(_, targets)| targets.iter().map(|t| (*t).to_string()))
+        .collect();
+    let expanded = expand::expand(inputs, &known);
+    let rows = expanded.rows;
+    store::replace_tags::<K>(db, expanded).await?;
+    Ok(rows)
 }

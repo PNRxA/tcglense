@@ -72,21 +72,29 @@ impl<'a> TagFold<'a> {
         }
     }
 
-    /// Fold one mapping row in (a row whose oracle id is no counted card is dropped).
-    pub(super) fn push(&mut self, slug: &str, oracle: &str) {
-        let Some(&card) = self.by_oracle.get(oracle) else {
-            return;
-        };
-        let tag = match self.slug_ids.get(slug) {
-            Some(id) => *id,
-            None => {
-                let id = self.slugs.len() as u32;
-                self.slugs.push(slug.to_string());
-                self.slug_ids.insert(slug.to_string(), id);
-                id
-            }
-        };
-        self.pairs.push((tag, card));
+    /// Fold one tag's mapping rows in — its oracle ids, in any order, repeats allowed. An
+    /// oracle id that is no counted card is dropped, and a tag none of whose ids is one is
+    /// never interned (so it takes no part in the ranking, exactly as if it had no rows).
+    pub(super) fn push_tag(&mut self, slug: &str, oracles: &[&str]) {
+        let mut tag = None;
+        for oracle in oracles {
+            let Some(&card) = self.by_oracle.get(oracle) else {
+                continue;
+            };
+            let tag = *tag.get_or_insert_with(|| self.intern(slug));
+            self.pairs.push((tag, card));
+        }
+    }
+
+    /// The slug's tag id, assigned on first sight.
+    fn intern(&mut self, slug: &str) -> u32 {
+        if let Some(&id) = self.slug_ids.get(slug) {
+            return id;
+        }
+        let id = self.slugs.len() as u32;
+        self.slugs.push(slug.to_string());
+        self.slug_ids.insert(slug.to_string(), id);
+        id
     }
 
     /// Each tag's distinct counted cards, ranked count desc then slug: `(tag id, cards)`.
@@ -299,6 +307,67 @@ mod tests {
         fold
     }
 
+    impl TagFold<'_> {
+        /// The row-at-a-time fold `push_tag` replaced, kept as its reference.
+        fn push(&mut self, slug: &str, oracle: &str) {
+            let Some(&card) = self.by_oracle.get(oracle) else {
+                return;
+            };
+            let tag = match self.slug_ids.get(slug) {
+                Some(id) => *id,
+                None => {
+                    let id = self.slugs.len() as u32;
+                    self.slugs.push(slug.to_string());
+                    self.slug_ids.insert(slug.to_string(), id);
+                    id
+                }
+            };
+            self.pairs.push((tag, card));
+        }
+    }
+
+    /// Everything `build` answers, comparable.
+    fn built_json(built: &Built) -> serde_json::Value {
+        serde_json::json!({
+            "tagged_cards": built.tagged_cards,
+            "top": built.top,
+            "years": built.years,
+            "rarities": built.rarities,
+            "types": built.types,
+            "trends": built.trends,
+        })
+    }
+
+    #[test]
+    fn a_tag_at_a_time_folds_exactly_like_row_at_a_time() {
+        let fold = fold();
+        // Slug order (as the walk reads them), each tag's ids unordered and repeated; a tag
+        // carried only by uncounted ids, and one only by a joke card.
+        let rows: &[(&str, &[&str])] = &[
+            ("draw", &["joke"]),
+            ("lands", &["token", "land"]),
+            ("nothing", &["token", "missing"]),
+            ("ramp", &["land", "elf", "joke", "elf"]),
+            ("removal", &["wrath", "wrath"]),
+            ("sweeper", &["wrath"]),
+        ];
+        let mut by_tag = TagFold::new(&fold);
+        let mut by_row = TagFold::new(&fold);
+        for (slug, oracles) in rows {
+            by_tag.push_tag(slug, oracles);
+            for oracle in oracles.iter() {
+                by_row.push(slug, oracle);
+            }
+        }
+        assert_eq!(by_tag.slugs, by_row.slugs, "the same tags interned");
+        assert_eq!(by_tag.top_slugs(), by_row.top_slugs());
+        let meta = HashMap::from([("ramp".to_string(), ("Ramp".to_string(), None))]);
+        assert_eq!(
+            built_json(&by_tag.build(&meta)),
+            built_json(&by_row.build(&meta))
+        );
+    }
+
     #[test]
     fn tags_count_counted_cards_lands_included() {
         let fold = fold();
@@ -313,7 +382,7 @@ mod tests {
             ("sweeper", "wrath"),
             ("draw", "joke"),
         ] {
-            tags.push(slug, oracle);
+            tags.push_tag(slug, &[oracle]);
         }
         assert_eq!(tags.top_slugs(), vec!["ramp", "removal", "sweeper"]);
         let meta = HashMap::from([("ramp".to_string(), ("Ramp".to_string(), None))]);
@@ -363,8 +432,8 @@ mod tests {
     fn ties_rank_by_slug_and_an_empty_fold_is_empty() {
         let fold = fold();
         let mut tags = TagFold::new(&fold);
-        tags.push("zeta", "elf");
-        tags.push("alpha", "land");
+        tags.push_tag("zeta", &["elf"]);
+        tags.push_tag("alpha", &["land"]);
         assert_eq!(tags.top_slugs(), vec!["alpha", "zeta"]);
 
         let empty = Fold::default();

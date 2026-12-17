@@ -2556,3 +2556,216 @@ async fn concurrent_assistant_joins_seat_one_on_pg() {
     wide.close().await.expect("close");
     db.teardown().await;
 }
+
+/// The life play stats' event aggregate (`play_stats/chains.rs`) on live Postgres: both
+/// groupings answer the brute-force fold, and with the planner steered off the plans a
+/// handful of rows invites (seq and bitmap scans — on a real-size dataset it picks the index
+/// itself) it reads the events index-only through the covering index.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn life_play_stats_chain_aggregate_on_pg() {
+    use crate::db::Dialect;
+    use crate::handlers::tools::life::play_stats_chain_tests as chains;
+    use sea_orm::{Statement, TransactionTrait};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+    let me = chains::seed(conn).await;
+    let expected = chains::brute_force(conn, me).await;
+    assert_eq!(expected.len(), 18, "{expected:?}");
+    assert_eq!(
+        chains::aggregate(conn, Dialect::Postgres, me).await,
+        expected
+    );
+    assert_eq!(chains::aggregate(conn, Dialect::Sqlite, me).await, expected);
+
+    // The visibility map (an index-only scan needs it) and statistics.
+    conn.execute_unprepared("VACUUM ANALYZE life_events")
+        .await
+        .expect("vacuum");
+    let txn = conn.begin().await.expect("begin");
+    for set in ["enable_seqscan", "enable_bitmapscan"] {
+        txn.execute_unprepared(&format!("SET LOCAL {set} = off"))
+            .await
+            .expect("set");
+    }
+    let built = chains::statement(Dialect::Postgres, conn.get_database_backend(), me);
+    let plan: Vec<String> = txn
+        .query_all(Statement::from_sql_and_values(
+            conn.get_database_backend(),
+            format!("EXPLAIN {}", built.sql),
+            built.values.map(|v| v.0).unwrap_or_default(),
+        ))
+        .await
+        .expect("explain")
+        .iter()
+        .map(|row| row.try_get::<String>("", "QUERY PLAN").expect("plan line"))
+        .collect();
+    txn.rollback().await.expect("rollback");
+    assert!(
+        plan.iter().any(|l| l.contains("Index Only Scan")
+            && l.contains("idx_life_events_session_counter_chain")),
+        "the events must be read index-only through the covering index: {plan:?}"
+    );
+
+    db.teardown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
+    // The tag ingest's wholesale swap (`scryfall::tags::store::replace_tags`) re-`VACUUM`s
+    // both of its tables after the commit, so their index-only scans (the `otag:`/`art:`
+    // leaves, the tag browse, the stats walks) start heap-free. Observable only on live
+    // Postgres, as `pg_class.relallvisible`: without the pass a freshly loaded (or swapped)
+    // table reads 0 there until autovacuum happens by. Deterministic in a quiet test database
+    // — the pass runs right after its own commit, and since Postgres 14 the visibility
+    // horizon for a user table only counts this database's backends (the harness's own
+    // pool, idle). Loaded twice so the second pass also has the first set's dead tuples to
+    // clear, which is the daily re-import's shape.
+    //
+    // Under `synchronous_commit = off` a `VACUUM` can't mark a page all-visible until the
+    // inserting commit's WAL is flushed, and this small table's whole `VACUUM` finishes inside
+    // `wal_writer_delay` — so on such a cluster this also pins the swap's own synchronous
+    // commit (`catalog::commit_swap_synchronously`); on a default cluster it is moot.
+    use crate::scryfall::tags::{OracleTags, replace_for_test};
+    use sea_orm::{DbBackend, Statement};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+
+    let targets: Vec<String> = (0..3000).map(|i| format!("oracle-{i:05}")).collect();
+    let all: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let evens: Vec<&str> = all.iter().copied().step_by(2).collect();
+    let odds: Vec<&str> = all.iter().copied().skip(1).step_by(2).collect();
+
+    async fn visibility(conn: &DatabaseConnection, table: &str) -> (i32, i32) {
+        let row = conn
+            .query_one(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT relpages, relallvisible FROM pg_class WHERE relname = $1",
+                [table.into()],
+            ))
+            .await
+            .expect("read pg_class")
+            .expect("the table exists");
+        (
+            row.try_get("", "relpages").expect("relpages"),
+            row.try_get("", "relallvisible").expect("relallvisible"),
+        )
+    }
+
+    // Every round's pass must have run (`relpages > 0` only once the table was analysed, which
+    // nothing else does within this test's lifetime). The all-visible outcome is asserted over
+    // a few rounds rather than each one: on a cluster shared with other tests (the gated suite
+    // runs them concurrently) or running `synchronous_commit = off`, a neighbour's commit can
+    // hold one round's `VACUUM` back from marking a page — the next swap's pass catches up,
+    // which is exactly the accepted production behaviour.
+    let mut all_visible_rounds = 0;
+    for round in 0..6 {
+        let written = replace_for_test::<OracleTags>(
+            conn,
+            &[("removal", &all), ("ramp", &evens), ("draw", &odds)],
+        )
+        .await
+        .expect("swap the tags");
+        assert_eq!(
+            written, 6000,
+            "round {round}: every tagging is a mapping row"
+        );
+
+        let mut round_visible = true;
+        for table in ["card_oracle_tags", "oracle_tags"] {
+            let (pages, visible) = visibility(conn, table).await;
+            assert!(
+                pages > 0,
+                "round {round}: {table} was analysed (relpages {pages})"
+            );
+            round_visible &= visible == pages;
+        }
+        if round_visible {
+            all_visible_rounds += 1;
+            // Two, so one is a re-import over the previous set's dead tuples.
+            if all_visible_rounds == 2 {
+                break;
+            }
+        }
+    }
+    assert!(
+        all_visible_rounds >= 2,
+        "a swap's own VACUUM must leave its tables all-visible ({all_visible_rounds} of 6 rounds did)"
+    );
+
+    db.teardown().await;
+}
+
+/// The whole-mapping tag read (`scryfall::tags::walk_by_tag`) on live Postgres, where its
+/// aggregate is `string_agg` rather than SQLite's `group_concat`: every tag arrives once, in
+/// slug order, with exactly its stored targets — across more than one page of tags, and
+/// through the row-by-row fallback for a target that contains the separator.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn tag_walk_hands_each_tag_its_stored_rows_on_pg() {
+    use crate::scryfall::tags::{OracleTags, replace_for_test, walk_by_tag};
+    use std::collections::BTreeMap;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+
+    // 520 tags (three pages of 250), each with a different number of targets; one target
+    // holds the unit separator the walk joins on.
+    let slugs: Vec<String> = (0..520).map(|i| format!("tag-{i:03}")).collect();
+    let targets: Vec<Vec<String>> = (0..520)
+        .map(|i| {
+            (0..=(i % 7))
+                .map(|j| format!("oracle-{i:03}-{j}"))
+                .collect()
+        })
+        .collect();
+    let mut owned: Vec<(String, Vec<String>)> = slugs.into_iter().zip(targets).collect();
+    owned[300].1.push("odd\u{1f}target".to_string());
+    let borrowed: Vec<(&str, Vec<&str>)> = owned
+        .iter()
+        .map(|(slug, targets)| (slug.as_str(), targets.iter().map(String::as_str).collect()))
+        .collect();
+    let input: Vec<(&str, &[&str])> = borrowed
+        .iter()
+        .map(|(slug, targets)| (*slug, targets.as_slice()))
+        .collect();
+    replace_for_test::<OracleTags>(conn, &input)
+        .await
+        .expect("seed the tags");
+
+    let mut order: Vec<String> = Vec::new();
+    let mut walked: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    walk_by_tag::<OracleTags>(conn, crate::scryfall::GAME, |slug, targets| {
+        order.push(slug.to_string());
+        let mut targets: Vec<String> = targets.iter().map(|t| (*t).to_string()).collect();
+        targets.sort();
+        walked.insert(slug.to_string(), targets);
+    })
+    .await
+    .expect("walk");
+
+    let expected: BTreeMap<String, Vec<String>> = owned
+        .into_iter()
+        .map(|(slug, mut targets)| {
+            targets.sort();
+            (slug, targets)
+        })
+        .collect();
+    assert_eq!(order.len(), 520, "every tag exactly once");
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "in slug order");
+    assert_eq!(walked, expected);
+
+    db.teardown().await;
+}

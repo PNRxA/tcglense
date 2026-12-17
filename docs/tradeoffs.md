@@ -3632,6 +3632,99 @@ interesting decisions are the ones *not* taken:
   of the shared epoch memo (`handlers/shared/epoch_memo.rs`), extracted once five features
   had hand-copied the trends' original.
 
+## Stats on a full catalog (the measured follow-up to #825–#831)
+
+The seven stats PRs were verified on the seeded dummy catalog only. This pass measured them on
+a real mirror sync (111,138 printings, 4,515 oracle tags / 433,134 mappings, 11,673 art tags /
+1,019,825 mappings, 80,918 rulings, 132,320 combos / 471,894 pieces, 2,351 precons) on SQLite
+and Postgres 16, plus one account at the play-stats caps (2,000 finished games × 5,000 events
+= 10M `life_events`). Cold = the first request after an epoch change, the one that blocks on
+the single-flight memo; medians of three runs on a 4-core box.
+
+| surface | SQLite before → after | Postgres before → after |
+|---|---|---|
+| almanac (four endpoints, one computation) | 3.4 s → 1.9 s | 1.27 s → 0.93 s |
+| artists | 3.6 s → 1.4 s | 1.33 s → 0.92 s |
+| commander landscape | 1.87 s → 0.80 s | 0.99 s → 0.63 s |
+| precon stats | 1.23 s → 1.25 s | 0.70 s → 0.59 s |
+| reprints | 1.3–1.4 s (unchanged) | 0.45–0.5 s (unchanged) |
+| play stats at the caps (every request) | 2.5 s → 0.74 s | 1.3 s → 0.54 s |
+| play stats, 60k events in that table | 32 ms → 20 ms | 370 ms → 19 ms |
+| per-set stats (five largest sets) | 20–90 ms, fine | 11–55 ms, fine |
+| tag browse mode | 5–16 ms, fine | 6–15 ms, fine |
+
+(The Postgres "before" column was taken after a manual `VACUUM` of the tag tables; on the
+freshly synced database the almanac and artists were 1.9–2.4 s — see the vacuum bullet.)
+
+- **Every statement already planned well; the cost was rows through the driver.** `EXPLAIN` on
+  both backends showed primary-key and covering-index range scans throughout. Raw `sqlite3`
+  runs a 5,000-row card page in ~12 ms where the API spends ~46 ms: sqlx-sqlite costs roughly
+  per row and per value, not per index step (a probe over the 110k listed printings: `id` only
+  ≈ 0.3 s, ten light columns ≈ 0.9 s, the almanac's twenty ≈ 1.65 s; page size made no
+  difference). So **fewer rows pays, fewer columns pays modestly, and a second by-id read of a
+  subset does not** — a two-read almanac card pass (light columns for all, design columns for
+  the ~33k representatives) was measured slower on SQLite and reverted; selecting `card_faces`
+  conditionally saved nothing (it is NULL on 95% of rows). That is why reprints is left as it
+  is: eleven of its twelve columns are read on every row.
+- **Hence the tag walk aggregates in SQL** (`scryfall::tags::walk_by_tag`): one row per tag
+  (`group_concat` / `string_agg` of its targets + `COUNT`) instead of one per mapping turns
+  433k / 1.02M rows into 4.5k / 11.7k, still a streaming aggregate over the same covering
+  index. The `COUNT` is the exactness guard — a group whose joined value doesn't split into
+  exactly that many targets is re-read row by row — so no assumption about what a target may
+  contain. Memory stays bounded by the 250-tag page (the largest real page ≈ 3.5 MB).
+- **Swap-rebuilt tables are vacuumed by their writer, not left to autovacuum.** The tag,
+  rulings and combo ingests delete and re-insert their whole table in one transaction. On the
+  fresh Postgres sync autovacuum's one pass landed mid-load: `card_oracle_tags` 0 / 5,113 pages
+  all-visible, `card_art_tags` 4,385 / 11,254, `card_rulings` 0 / 3,097 — and an unchanged
+  daily re-import never reaches the 20% trigger again. Every "index-only" scan then paid a heap
+  fetch per row (`Heap Fetches: 21252` for a 20,000-row page): the stats walks, but also the
+  `otag:` / `art:` search leaves and the tag browse. A manual `VACUUM (ANALYZE)` cut the tag
+  reads from 709 → 254 ms and 819 → 462 ms, so each swap now runs it after its commit; a fresh
+  sync with the fix leaves all seven tables fully all-visible. Two Postgres details were needed
+  to make that true under `synchronous_commit = off`: `VACUUM` won't mark a page all-visible
+  for a commit whose WAL isn't flushed (hence the swap raising a transaction-local
+  `synchronous_commit` from `off` to `local` — one flush per swap; `local` rather than `on`
+  so it never waits on a synchronous standby, and only from `off` so a stricter setting stays), and an async `ANALYZE` committed between two tables' `VACUUM`s blocked
+  the second (hence every `VACUUM` before any `ANALYZE`). Accepted: a read already in flight
+  when the swap commits still holds the horizon back; the next changed import catches up.
+- **The play-stats index (the follow-up #825 left open).** Nothing covered `counter`: SQLite
+  found the sessions through `(session_id, id)`, read every event from the heap and sorted for
+  the `GROUP BY`; Postgres seq-scanned the table — 370 ms even for a 60k-event account when the
+  table also holds a heavy one. `(session_id, counter, player_id, source_player_id, delta)`
+  seeks to the two counted counters per game and makes the read index-only. It costs ≈ 72 MB
+  on Postgres (heap 836 MB) and ≈ 264 MB on SQLite at 10M rows, one more index entry per tap,
+  and an undo's `delta` rewrite touches it. The best grouping differs per backend, measured at
+  the caps: SQLite aggregates as it walks only when the `GROUP BY` follows the index order
+  (1.6 s → 0.5 s); Postgres handed that order switches to a merge-join group aggregate over
+  the whole index (1.44 s) against 0.86 s for the chain grouping's hash aggregate. So the
+  grouping goes through `Dialect`, and the rows are merged per chain in Rust so the answer
+  cannot depend on which ran. A partial index on the two counters was not used: the predicate
+  arrives as bind parameters, which SQLite cannot match to a partial index and Postgres only
+  can under a custom plan.
+- **Commander landscape: read less, scan once.** The prefiltered scan read the whole ~2 KB
+  `cards` row to build `CardFacts`; it now selects the fifteen columns the facts need
+  (`FACTS_COLUMNS`) through the same constructor the deck analysis uses. `MIN(name)` in the
+  per-card combo count forced a heap fetch per piece (Postgres: 166k buffers, 332 ms; SQLite:
+  a temp B-tree, 525 ms) although `(game, oracle_id, combo_id)` covers the count — count-only
+  it is 55–85 ms, and names are read for the ~25 cards that can reach the top list. Four scans
+  of `combos` became one grouped scan. `COUNT(DISTINCT combo_id)` is kept: `(combo_id,
+  oracle_id)` is unique in today's data but no constraint says so. The Game Changers read is
+  still a scan of `cards` (≈ 90 ms once per epoch); an index for 489 rows wasn't worth a
+  write-path cost.
+- **Precon stats: one card read instead of a join per chunk.** Postgres planned each 200-deck
+  chunk as a hash join that seq-scanned and hashed all 111k `cards` rows (23.8k buffers × 12).
+  Reading the referenced cards once and the mapping rows alone removes that; SQLite, where the
+  cost was row volume either way, is unchanged. The old statement had no `ORDER BY`, and row
+  order decides which name an identity displays (it breaks staple ties) — so Postgres' answer
+  followed its join order. The explicit `(deck, board, card_id, foil)` order is SQLite's old
+  one, now on both.
+- **Left alone, with numbers:** per-set stats (one narrow indexed read, ≤ 90 ms for a
+  5,742-card set), the tag browse (a bounded sort of ≤ 11.7k rows, ≤ 16 ms), reprints (above).
+  No pure CPU stretch between awaits exceeds ~100 ms after the tag walk, so nothing moved to
+  `spawn_blocking`. Not investigated here: sqlx-sqlite's `row_channel_size` (a pool-wide
+  option), and the boot-time background passes that hold SQLite's single connection for
+  several seconds after start.
+
 ## Artist links (the exact-artist leaf)
 
 - **`a=` is ours, not Scryfall's.** Scryfall's `a:` is a substring, and the stats pages' artist
