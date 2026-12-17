@@ -157,7 +157,10 @@ pub(super) fn rank(fold: &Fold, rulings: &HashMap<String, u32>) -> (Vec<Ranked>,
             unavailable.push(spec.key.to_string());
             continue;
         }
-        candidates.sort_by(|(va, a), (vb, b)| {
+        // A total order (finite values, then name, then the representative printing's id —
+        // one card's own), so selecting the best few and sorting only those lists exactly
+        // what sorting every candidate would.
+        let order = |(va, a): &(f64, &CardFacts), (vb, b): &(f64, &CardFacts)| {
             let by_value = va.partial_cmp(vb).unwrap_or(Ordering::Equal);
             match spec.best {
                 Best::Highest => by_value.reverse(),
@@ -165,8 +168,12 @@ pub(super) fn rank(fold: &Fold, rulings: &HashMap<String, u32>) -> (Vec<Ranked>,
             }
             .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.rep_id.cmp(&b.rep_id))
-        });
-        candidates.truncate(RECORD_SIZE);
+        };
+        if candidates.len() > RECORD_SIZE {
+            candidates.select_nth_unstable_by(RECORD_SIZE - 1, order);
+            candidates.truncate(RECORD_SIZE);
+        }
+        candidates.sort_by(order);
         let entries = candidates
             .into_iter()
             .map(|(value, card)| {
@@ -199,6 +206,81 @@ mod tests {
 
     fn ids(record: &Ranked) -> Vec<i32> {
         record.entries.iter().map(|e| e.0).collect()
+    }
+
+    /// The full sort `rank` replaced with a selection, kept as its reference.
+    fn rank_by_full_sort(fold: &Fold, rulings: &HashMap<String, u32>) -> Vec<Ranked> {
+        let mut records = Vec::new();
+        for spec in SPECS {
+            let mut candidates: Vec<(f64, &CardFacts)> = fold
+                .cards
+                .iter()
+                .filter_map(|(key, card)| Some(((spec.measure)(key, card, rulings)?, card)))
+                .filter(|(value, _)| value.is_finite())
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            candidates.sort_by(|(va, a), (vb, b)| {
+                let by_value = va.partial_cmp(vb).unwrap_or(Ordering::Equal);
+                match spec.best {
+                    Best::Highest => by_value.reverse(),
+                    Best::Lowest => by_value,
+                }
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.rep_id.cmp(&b.rep_id))
+            });
+            candidates.truncate(RECORD_SIZE);
+            let entries = candidates
+                .into_iter()
+                .map(|(value, card)| {
+                    let value = if spec.unit == "year" {
+                        f64::from(card.first.year())
+                    } else {
+                        value
+                    };
+                    (card.rep_id, value, (spec.detail)(card))
+                })
+                .collect();
+            records.push(Ranked {
+                key: spec.key,
+                unit: spec.unit,
+                entries,
+            });
+        }
+        records
+    }
+
+    #[test]
+    fn selecting_the_top_lists_exactly_what_a_full_sort_does() {
+        let mut fold = Fold::default();
+        let mut rulings = HashMap::new();
+        // Many ties on every measure: a few values, a few names, ids breaking the rest.
+        for id in 1..=300 {
+            let oracle = format!("o{id}");
+            rulings.insert(oracle.clone(), (id % 4) as u32);
+            fold.push(
+                &CardRow {
+                    name: ["Aa", "Bbbb", "Cc", "Dddddd"][(id % 4) as usize].into(),
+                    cmc: Some(f64::from(id % 7)),
+                    mana_cost: Some(["{G}", "{G}{G}", "{2}"][(id % 3) as usize].into()),
+                    power: Some((id % 5).to_string()),
+                    toughness: Some((id % 6).to_string()),
+                    oracle_text: Some("x".repeat((id % 9) as usize)),
+                    keywords: Some(["", "Flying", "Flying, Trample"][(id % 3) as usize].into()),
+                    ..row(
+                        id,
+                        Some(&oracle),
+                        ["2001-01-01", "1999-05-05"][(id % 2) as usize],
+                    )
+                },
+                Some(set("core")),
+                None,
+            );
+        }
+        let (ranked, _) = rank(&fold, &rulings);
+        assert_eq!(ranked, rank_by_full_sort(&fold, &rulings));
+        assert!(ranked.iter().all(|r| r.entries.len() == RECORD_SIZE));
     }
 
     #[test]

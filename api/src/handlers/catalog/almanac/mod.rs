@@ -168,19 +168,22 @@ pub async fn almanac_function_tags(
     Ok(json_body_response(bodies.function_tags.clone()))
 }
 
-/// The function-tag statistics: `available` is the colour pie's probe (any mapping row).
+/// The function-tag statistics. `curated` is the colour pie's present tags — `None` when its
+/// probe found no mapping row (then nothing is available) — whose oracle ids the one walk over
+/// the mapping fills as it folds.
 async fn function_tags(
     state: &AppState,
     game: &str,
     fold: &Fold,
     method: AlmanacMethod,
     partial_year: Option<i32>,
-    available: bool,
+    curated: Option<&mut [pie::TagRows]>,
 ) -> Result<AlmanacFunctionTags, AppError> {
     let db = &state.db;
+    let available = curated.is_some();
     let mut tags = function_tags::TagFold::new(fold);
-    let total_tags = if available {
-        load::fold_taggings(db, game, &mut tags).await?;
+    let total_tags = if let Some(curated) = curated {
+        load::fold_taggings(db, game, &mut tags, curated).await?;
         load::function_tag_total(db, game).await?
     } else {
         0
@@ -230,7 +233,7 @@ async fn compute(state: &AppState, game: &str) -> Result<AlmanacBodies, AppError
     let mut fold = load::fold_cards(db, game, &sets, as_of).await?;
     fold.excluded.folded_variants = load::folded_variants(db, game).await?;
     let rulings = load::rulings(db, game).await?;
-    let tags = load::tags(db, game).await?;
+    let mut tags = load::tags(db, game).await?;
     let method = method(&fold, as_of);
 
     let (years, keyword_trends) = timeline::build(&fold, &load::released_sets(&sets, as_of));
@@ -280,7 +283,7 @@ async fn compute(state: &AppState, game: &str) -> Result<AlmanacBodies, AppError
         &fold,
         method.clone(),
         timeline.partial_year,
-        tags.is_some(),
+        tags.as_mut().map(|(present, _)| present.as_mut_slice()),
     )
     .await?;
     let color_pie = match tags {
