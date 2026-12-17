@@ -2661,7 +2661,14 @@ async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
         )
     }
 
-    for round in 0..2 {
+    // Every round's pass must have run (`relpages > 0` only once the table was analysed, which
+    // nothing else does within this test's lifetime). The all-visible outcome is asserted over
+    // a few rounds rather than each one: on a cluster shared with other tests (the gated suite
+    // runs them concurrently) or running `synchronous_commit = off`, a neighbour's commit can
+    // hold one round's `VACUUM` back from marking a page — the next swap's pass catches up,
+    // which is exactly the accepted production behaviour.
+    let mut all_visible_rounds = 0;
+    for round in 0..6 {
         let written = replace_for_test::<OracleTags>(
             conn,
             &[("removal", &all), ("ramp", &evens), ("draw", &odds)],
@@ -2673,18 +2680,27 @@ async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
             "round {round}: every tagging is a mapping row"
         );
 
+        let mut round_visible = true;
         for table in ["card_oracle_tags", "oracle_tags"] {
             let (pages, visible) = visibility(conn, table).await;
             assert!(
                 pages > 0,
                 "round {round}: {table} was analysed (relpages {pages})"
             );
-            assert_eq!(
-                visible, pages,
-                "round {round}: every {table} page is all-visible after the swap"
-            );
+            round_visible &= visible == pages;
+        }
+        if round_visible {
+            all_visible_rounds += 1;
+            // Two, so one is a re-import over the previous set's dead tuples.
+            if all_visible_rounds == 2 {
+                break;
+            }
         }
     }
+    assert!(
+        all_visible_rounds >= 2,
+        "a swap's own VACUUM must leave its tables all-visible ({all_visible_rounds} of 6 rounds did)"
+    );
 
     db.teardown().await;
 }

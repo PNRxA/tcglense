@@ -466,7 +466,7 @@ mod tests {
                     r#"[{"name":"unused"}]"#.into()
                 }),
                 price_usd: (id != 16).then(|| format!("{}.{:02}", n % 7, n)),
-                price_usd_foil: (n % 3 == 0 || id == 15).then(|| format!("{}.00", n * 4)),
+                price_usd_foil: (n.is_multiple_of(3) || id == 15).then(|| format!("{}.00", n * 4)),
                 ..crate::test_support::card_model(id)
             };
             model

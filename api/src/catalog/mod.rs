@@ -547,6 +547,29 @@ pub(crate) async fn vacuum_analyze(
     }
 }
 
+/// Seed a dummy offline catalog for every supported game. Mirrors [`refresh_all`]
+/// but takes no HTTP client — seeding never touches the network — and dispatches per
+/// game to its provider's offline seeder. A failure for one game is logged and does
+/// not abort the others.
+pub async fn seed_all(db: &DatabaseConnection) {
+    for game in GAMES {
+        let result = match game.id {
+            crate::scryfall::GAME => match crate::scryfall::seed(db).await {
+                // The dummy combos ride the dummy cards' oracle ids, so they seed after.
+                Ok(()) => crate::spellbook::dummy::seed(db).await,
+                Err(err) => Err(err),
+            },
+            other => {
+                tracing::warn!(game = other, "no dummy seeder wired for game; skipping");
+                continue;
+            }
+        };
+        if let Err(err) = result {
+            tracing::error!(game = game.id, error = %err, "dummy catalog seed failed");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,28 +630,5 @@ mod tests {
         maintain_sealed_contents(&db).await;
         maintain_sealed_tables(&db).await;
         maintain_price_history(&db).await;
-    }
-}
-
-/// Seed a dummy offline catalog for every supported game. Mirrors [`refresh_all`]
-/// but takes no HTTP client — seeding never touches the network — and dispatches per
-/// game to its provider's offline seeder. A failure for one game is logged and does
-/// not abort the others.
-pub async fn seed_all(db: &DatabaseConnection) {
-    for game in GAMES {
-        let result = match game.id {
-            crate::scryfall::GAME => match crate::scryfall::seed(db).await {
-                // The dummy combos ride the dummy cards' oracle ids, so they seed after.
-                Ok(()) => crate::spellbook::dummy::seed(db).await,
-                Err(err) => Err(err),
-            },
-            other => {
-                tracing::warn!(game = other, "no dummy seeder wired for game; skipping");
-                continue;
-            }
-        };
-        if let Err(err) = result {
-            tracing::error!(game = game.id, error = %err, "dummy catalog seed failed");
-        }
     }
 }
