@@ -29,8 +29,9 @@
 //! `modal_dfc`, `reversible_card`, `double_faced_token`, `art_series`) Scryfall carries no
 //! top-level `illustration_id` — only one per face — and its top-level `artist` is the faces'
 //! artists joined with ` & ` in face order, deduplicated (`"Nana Qi & GodMachine"`, one id per
-//! face artist). `scryfall::map::map_card` stores that top-level credit and the **first**
-//! face's `illustration_id` (the stored `card_faces` JSON keeps neither per-face field). So
+//! face artist). `scryfall::map::map_card` stores that top-level credit and the
+//! `illustration_id` of the first face that **has** one (`face_stat`; the stored `card_faces`
+//! JSON keeps neither per-face field). So
 //! the stored artwork is credited to the credit's first artist only; a back-face artist is
 //! still credited with the printing (and its date) — their painting is on it — but with no
 //! artwork from it. Every other layout's one artwork covers the whole card face (a split
@@ -40,8 +41,9 @@
 //! artwork (its `illustration_id` isn't stored), so a back-face artist's `illustrations`, top
 //! artwork and signature tags miss it — even when both faces share one artist; and the
 //! front-face rule assumes Scryfall's face-order join with one artist per face (a face itself
-//! co-credited, or an uncredited front face, would shift the attribution — none exists
-//! upstream as of 2026-12).
+//! co-credited, an uncredited front face, or a front face with no `illustration_id` — whose
+//! printing would store the back face's artwork and hand it to the front artist — would
+//! shift the attribution; none exists upstream as of 2026-12).
 
 use std::collections::HashMap;
 
@@ -83,7 +85,7 @@ pub(super) fn split_credit(credit: &str, artist_ids: usize) -> Vec<&str> {
 
 /// The double-sided layouts: each face is its own painting, and Scryfall gives the printing
 /// no top-level `illustration_id` (only `card_faces[].illustration_id`), so
-/// `scryfall::map::map_card` stores the **first face's**. Every multi-artist printing of these
+/// `scryfall::map::map_card` stores the first face's that has one (the front face's). Every multi-artist printing of these
 /// layouts upstream has no top-level artwork; every other layout (`split`, `adventure`,
 /// `flip`, `meld`, single-faced) has one top-level artwork covering the whole card face.
 const FRONT_FACE_ARTWORK_LAYOUTS: &[&str] = &[

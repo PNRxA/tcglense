@@ -296,6 +296,22 @@ describe('free-text filters (oracle text, set, artist)', () => {
     expect(setArtist(query, 'Kev')).toBe('c:g a="Kev"')
   })
 
+  it('round-trips an exact artist whose value ends in an escaped quote', () => {
+    const name = 'Studio (X) "Y"'
+    const query = setExactArtist('t:elf', name)
+    expect(query).toBe('t:elf a="Studio (X) \\"Y\\""')
+    expect(getArtist(query)).toBe(name)
+    expect(setExactArtist(query, '')).toBe('t:elf')
+  })
+
+  it('leaves a quoted value glued to a structural paren untouched', () => {
+    // `o:"draw"(o:"discard"` is not one quoted value: its `(` opens a real group.
+    const query = 'o:"draw"(o:"discard" or t:elf)'
+    expect(getOracleText(query)).toBe('')
+    expect(setOracleText(query, 'haste')).toBe(`${query} o:haste`)
+    expect(setOracleText(query, '')).toBe(query)
+  })
+
   it('keeps an exact artist exact when the panel edits it', () => {
     // A stats link lands on `a="…"`; editing the field must not widen it to a substring.
     expect(setArtist('a="Ann Lee"', 'Ann Le')).toBe('a="Ann Le"')

@@ -4133,11 +4133,13 @@ Rationale: [`tradeoffs.md` § Commander landscape](./tradeoffs.md#commander-land
   printing without one counts as a printing only. On a **double-sided** layout
   (`aggregate::front_face_artwork`: `transform`, `modal_dfc`, `reversible_card`,
   `double_faced_token`, `art_series` — no top-level `illustration_id` upstream, so
-  `map_card` stores the first face's) the stored artwork is credited to the credit's
+  `map_card` stores that of the first face that has one, `face_stat`) the stored artwork is credited to the credit's
   **first** artist only (Scryfall joins the faces' artists in face order); a back-face artist
   keeps the printing, not that artwork. Every other layout's one artwork goes to every
   co-artist. A back face's own painting isn't stored, so it is no one's artwork (pinned by
-  `a_double_sided_printings_front_artwork_is_the_front_artists_alone`). The leaderboard's
+  `a_double_sided_printings_front_artwork_is_the_front_artists_alone`). Known gap: a front
+  face with no `illustration_id` would store the back face's artwork and hand it to the
+  front artist (none exists upstream). The leaderboard's
   artist link (like the set stats' and the card page's) is the card search's **exact-artist
   leaf**, `a="<name>"` (`scryfall::search::compile::artist`; written by `setExactArtist` in
   `web/src/lib/searchBuilder.ts`): the printings whose credit, cut at ` & ` / ` // `,

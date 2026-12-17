@@ -73,9 +73,24 @@ export function parseToken(token: string): ParsedToken | null {
   // structural paren, so treat a paren-bearing value as opaque, leaving the group intact
   // rather than editing off its closing `)` and unbalancing the query — unless the value is
   // wholly quoted (`a="Studio (X)"`), whose parens are text.
-  const quoted = value.length >= 2 && value.startsWith('"') && value.endsWith('"')
-  if (!quoted && (value.includes('(') || value.includes(')'))) return null
+  if (!isWhollyQuoted(value) && (value.includes('(') || value.includes(')'))) return null
   return { neg: neg === '-', key: key.toLowerCase(), op, value }
+}
+
+/**
+ * Whether `value` is one quoted string: it opens with `"` and that quote's closing `"`
+ * (skipping `\"` / `\\` escapes, as `tokenizeQuery` does) is its last character — so
+ * `"draw"(o:"discard"` is not, and its `(` stays structural.
+ */
+function isWhollyQuoted(value: string): boolean {
+  const chars = [...value]
+  if (chars.length < 2 || chars[0] !== '"') return false
+  for (let i = 1; i < chars.length; i++) {
+    const ch = chars[i]
+    if (ch === '\\' && (chars[i + 1] === '"' || chars[i + 1] === '\\')) i++
+    else if (ch === '"') return i === chars.length - 1
+  }
+  return false
 }
 
 /** Rejoin tokens with single spaces, trimmed — the canonical form the builder writes. */

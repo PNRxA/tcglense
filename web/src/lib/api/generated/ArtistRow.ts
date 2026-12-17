@@ -15,7 +15,9 @@ name: string,
  */
 printings: number, 
 /**
- * Distinct artworks among them — a reprint of the same painting counts once.
+ * Distinct artworks credited to them — a reprint of the same painting counts once. On a
+ * double-sided layout the stored artwork is the front face's, credited to the front-face
+ * artist alone.
  */
 illustrations: number, 
 /**
@@ -24,8 +26,9 @@ illustrations: number,
  */
 first_year: number | null, last_year: number | null, 
 /**
- * The artwork of theirs printed the most times; `null` when none of their printings
- * carries an artwork id.
+ * The artwork of theirs printed the most times; `null` when no artwork is credited to
+ * them — e.g. a back-face artist whose double-sided printings carry only the front
+ * face's.
  */
 top_artwork: ArtistArtwork | null, 
 /**

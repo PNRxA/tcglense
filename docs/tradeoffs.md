@@ -1299,7 +1299,10 @@ page of its own). Two choices to keep:
   same as any bad pattern — via the SQLSTATE `2201B` mapping in `error.rs`); and (3)
   case-insensitive matching folds the column with the backend's `LOWER()` while the
   pattern is only ASCII-lowercased, so Postgres's locale-aware fold matches non-ASCII case
-  (é↔É) that SQLite's ASCII-only fold does not. (2) and (3) are narrow result-set
+  (é↔É) that SQLite's ASCII-only fold does not — except the exact-artist `a=` leaf
+  (`compile/artist.rs` `credit_needle`), which folds its needle the way each backend's
+  `LOWER()` folds the credit (ASCII on SQLite, full Unicode on Postgres), so on Postgres it
+  matches non-ASCII case too. (2) and (3) are narrow result-set
   differences confined to exotic-regex and non-ASCII inputs; ordinary ASCII searches are
   identical across backends.
 - **A search leaf that scans `cards` gets a Postgres-only expression index built from the
