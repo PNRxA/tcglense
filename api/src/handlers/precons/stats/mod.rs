@@ -165,7 +165,7 @@ fn stats_response(served: Served) -> axum::response::Response {
 async fn compute_body(state: &AppState, game: &str) -> Result<Vec<u8>, AppError> {
     let decks = population(state, game).await?;
     let products = linked_products(state, game, &decks).await?;
-    let cards = fold_cards(state, &decks).await?;
+    let cards = fold_cards(state, game, &decks).await?;
     let stats = build_stats(state, game, &decks, &products, &cards).await?;
     serde_json::to_vec(&stats)
         .map_err(|err| AppError::Internal(format!("serialize precon stats: {err}")))
