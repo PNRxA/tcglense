@@ -2462,6 +2462,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   no-store` (no `ETag`) and never kept (`stats::compute_consistent`, `cache::Snapshot`). No auth extractor, no parameter, public catalog cache group (CDN +
   `ETag`), per-IP `PublicCatalog`. The reads stay bounded (header rows, products by id, the
   deck-proper rows a chunk of decks at a time); never a per-row subplan. Not an MCP tool.
+- **The card fold reads each referenced card once** (`stats/load.rs`): one semi-join for the
+  narrow columns of every card the game's deck-proper rows name, then the mapping rows alone a
+  chunk of decks at a time — never `precon_deck_cards JOIN cards` per chunk (Postgres hashed
+  the whole `cards` table for each). Deck rows reach the fold in `(deck, board, card_id,
+  foil)` order, spelled out, because an identity's display name is the first one met and
+  breaks staple ties — unordered, the answer followed the backend's join.
 - **A page on the stats hub.** `/stats/{game}/precons` is the `precons` entry of
   `web/src/lib/statsPages.ts`' `STATS_PAGES` (its path `statsPagePath`, its heading the
   registry's title and description through `StatsSubpageHeader`, its trail Statistics → game)
@@ -2652,6 +2658,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   since every stored delta is the real movement), never loaded per row; a knockout's source comes
   from commander damage only (21 from one source, `counters::COMMANDER_DAMAGE_LETHAL`), and an
   orphaned source is "unknown", never an error. Analytics rate class.
+  **The event aggregate is an index-only read** (`play_stats/chains.rs`) of
+  `idx_life_events_session_counter_chain` (`m…100`: `session_id, counter, player_id,
+  source_player_id, delta`) on both backends — a new column it selects joins the index or the
+  read goes back to the heap. Its `GROUP BY` is per dialect: SQLite groups in the index's order
+  (`session_id, counter, player_id, source_player_id`, so it aggregates as it walks, no
+  `TEMP B-TREE` — pinned by `chain_tests`), Postgres by chain (`player_id, source_player_id,
+  counter`, a hash aggregate over a nested-loop index-only scan). The two are the same
+  partition only because **an event's `session_id` is always its seat's session**
+  (`adjust_life_for` inserts only for a seat `load_seat_on` found in that session, the undo
+  rewrites `delta`/`life_after` only, a seat never changes session) — a new `life_events`
+  writer must keep that; `chains::merge` folds same-chain rows in Rust regardless, and both
+  groupings are pinned to a brute-force fold on SQLite and on Postgres
+  (`life_play_stats_chain_aggregate_on_pg`).
 
 ## Tools: leagues
 
@@ -4028,9 +4047,11 @@ Rationale: [`tradeoffs.md` § Set stats](./tradeoffs.md#set-stats).
   mid-seed) and the no-sync boot's derived passes (after the foil fold). A new catalog writer
   that skips the bump serves a stale almanac for up to the TTL.
 - **Function tags: the whole vocabulary, read through the tag engine's seam.**
-  `stats/function-tags` keyset-walks every `card_oracle_tags` row through `OracleTags`'
-  `TagKind` mapping columns (never a second listing core), keeping only rows whose oracle id
-  is a counted card as interned `(tag, card)` ids — no strings retained — and counts there:
+  `stats/function-tags` reads every `card_oracle_tags` mapping through
+  `scryfall::tags::walk_by_tag::<OracleTags>` (the engine's one whole-mapping read, never a
+  second listing core), keeping only targets whose oracle id is a counted card as interned
+  `(tag, card)` ids — no strings retained — and counts there; the colour pie's curated tags
+  are filled off that same walk (no per-slug reads):
   lands **included** (unlike the colour pie), rarity = the card's first counted printing's,
   card type = the front face's.
 - **Unknown is not zero.** No oracle tags imported → the colour pie and the function-tag
@@ -4112,8 +4133,16 @@ Rationale: [`tradeoffs.md` § Reprint statistics](./tradeoffs.md#reprint-statist
   indexable equality makes SQLite (no `sqlite_stat1`) pick the `(game, …)` index and re-sort the
   whole game in a temp B-tree on every page; its rows stay exactly `catalog_cards`' (both pinned
   by `commander_stats::load::scan_plan_tests`), two `IS NOT NULL LIMIT 1` probes,
-  the flagged Game Changers, and `GROUP BY`s over `combos (game)` and `combo_pieces` (the
-  per-card group on `idx_combo_pieces_game_oracle_id`). No parameters; public catalog cache group
+  the flagged Game Changers — both selecting only `decks::FACTS_COLUMNS` plus what the fold
+  reads, never the wide row, and judged through the one `CardFacts::from_columns` seam the
+  deck analysis uses (a second constructor would let the landscape and the deck rules
+  disagree) — **one** `GROUP BY` over `combos (game)` (identity × bracket tag × commander
+  legality, folded in Rust into the totals and both breakdowns), and a **count-only** per-card
+  group over `combo_pieces` (an index-only walk of `idx_combo_pieces_game_oracle_id`; adding
+  `name` to that aggregate puts it back on the heap). Names (`MIN(name)`) are read only for
+  the cards at or above the top list's cut-off count, ties included, so `top_cards`' order is
+  unchanged — all pinned against the original query shapes by
+  `commander_stats::load_equivalence_tests`. No parameters; public catalog cache group
   (CDN + `ETag`), per-IP `PublicCatalog` limited. Not an MCP tool.
 
 Rationale: [`tradeoffs.md` § Commander landscape](./tradeoffs.md#commander-landscape).
@@ -4154,8 +4183,9 @@ Rationale: [`tradeoffs.md` § Commander landscape](./tradeoffs.md#commander-land
   A change to `split_credit` must keep every name it yields a whole run of the credit, or
   the link stops finding that row's printings (`scryfall::search::artist_exact_tests`).
 - **Bounded reads, folded in Rust, once per catalog epoch.** One `catalog_cards` keyset walk
-  by id and one `card_art_tags` keyset walk on the unique `(game, tag_slug, illustration_id)`
-  index (rows mapped straight to artwork indexes), no `GROUP BY`/per-row subplan; the folds
+  by id and one walk of `card_art_tags` through `scryfall::tags::walk_by_tag` (one row per
+  tag along the unique `(game, tag_slug, illustration_id)` index — see the ingest section's
+  tag-engine rule; targets mapped straight to artwork indexes), no per-row subplan; the folds
   (`aggregate.rs`, `tags.rs`) are pure and unit-tested. Memoised per game (`cache.rs`,
   `AppState::artist_stats`), single-flight, keyed on the game's `default_cards` + `art_tags`
   `ingest_state` rows (status, version, finish time — read per request, a two-row point read)
@@ -4505,6 +4535,28 @@ Rationale: [`tradeoffs.md` § Server-rendered page documents and sitemaps](./tra
   queries, and its `ingest_state` row is observability only (no completion gate, no resume
   cursor — a filled day stops being a gap). It still holds its own `PRICE_BACKFILL` lock for
   the walk's whole duration, or concurrent boots would double-walk the same gap days.
+- **A wholesale swap of an index-only-scanned table is vacuumed by its writer.** The tag
+  ingest (`scryfall::tags::store`, once for both kinds: mapping + tag table), the rulings
+  ingest and `spellbook::ingest::replace_combos` delete and re-insert their whole table in one
+  transaction; right after the commit — only on a pass that swapped, Postgres only, never
+  inside the transaction, a failure a `warn` — they call `catalog::vacuum_analyze`. Autovacuum
+  can't be relied on: its one pass tends to land mid-load, and an unchanged daily re-import
+  never reaches its 20% trigger again (measured on a fresh real-catalog sync:
+  `card_oracle_tags` 0 of 5,113 pages all-visible, `card_rulings` 0 of 3,097, so every
+  "index-only" scan of the `otag:`/`art:` leaves, the tag browse and the stats walks paid a
+  heap fetch per row). Two details keep the pass effective: the swap transaction commits
+  synchronously (`catalog::commit_swap_synchronously`, a `SET LOCAL` — under
+  `synchronous_commit = off` a `VACUUM` can't mark pages of a commit whose WAL isn't flushed),
+  and `vacuum_analyze` runs every `VACUUM` before any `ANALYZE`. A new swap-rebuilt table
+  joins this list; pinned on live Postgres by `tag_swap_leaves_its_tables_all_visible_on_pg`.
+- **A whole-mapping tag read is `scryfall::tags::walk_by_tag`** (written once over
+  `TagKind`): one row per tag — the targets joined by `Dialect::string_agg_function`
+  (`group_concat` / `string_agg`) plus their `COUNT` — keyset-paged by slug along the
+  `(game, tag_slug, target)` index, a streaming aggregate on both backends (no sort, no
+  join); a group that doesn't split into exactly its count (a target containing the
+  separator) is re-read row by row. Consumers (almanac function tags + colour pie, artist art
+  tags) fold each tag's targets order-free. Reading the mapping a row at a time costs the
+  driver per row — 433k / 1.02M rows against 4.5k / 11.7k tags.
 - **A pass that `UPDATE`s a table whose reads rely on index-only scans, after that table's
   post-rebuild/post-sync `VACUUM`, must re-`VACUUM` it** (Postgres only, through
   `catalog/mod.rs`'s `maintain_*` passes: logged, a failure a `warn`, never failing the tick).
