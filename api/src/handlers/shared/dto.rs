@@ -394,9 +394,13 @@ pub(crate) fn is_secret_lair_bonus(promo_types: Option<&str>) -> bool {
 }
 
 pub(crate) fn stored_faces(card: &card::Model) -> Vec<StoredFace> {
-    card.card_faces
-        .as_deref()
-        .and_then(|json| serde_json::from_str(json).ok())
+    parse_faces(card.card_faces.as_deref())
+}
+
+/// Parse a stored `cards.card_faces` JSON column — [`stored_faces`] for a reader holding the
+/// column alone (a narrow select). Tolerant: missing or unparseable is no faces.
+pub(crate) fn parse_faces(raw: Option<&str>) -> Vec<StoredFace> {
+    raw.and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default()
 }
 

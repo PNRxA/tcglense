@@ -179,10 +179,11 @@ pub(crate) use analysis::formats::{DeckFormat, deck_formats_for};
 // computation its owner sees.
 pub(crate) use analysis::{
     AnalysisEntry, CardFacts, DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos,
-    DeckGroupOdds, DeckLegality, DeckManaBase, DeckPricing, DeckRoles, DeckTokens, GoldfishHand,
-    GoldfishParams, OddsParams, OddsRequest, StatsParams, analyse_bracket, analyse_combos,
-    analyse_goldfish, analyse_legality, analyse_mana, analyse_odds, analyse_pricing, analyse_roles,
-    analyse_stats, analyse_tokens, load_analysis, load_analysis_with_cards,
+    DeckGroupOdds, DeckLegality, DeckManaBase, DeckPricing, DeckRoles, DeckTokens, FACTS_COLUMNS,
+    FactsColumns, GoldfishHand, GoldfishParams, OddsParams, OddsRequest, StatsParams,
+    analyse_bracket, analyse_combos, analyse_goldfish, analyse_legality, analyse_mana,
+    analyse_odds, analyse_pricing, analyse_roles, analyse_stats, analyse_tokens, load_analysis,
+    load_analysis_with_cards,
 };
 // The section-name -> zone rule. Re-exported because the precon analysis mirror synthesises
 // its own section names and must be able to prove they land in the zones they claim: the
