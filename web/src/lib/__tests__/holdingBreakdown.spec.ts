@@ -4,8 +4,11 @@ import {
   BREAKDOWN_FACETS,
   breakdownBars,
   bucketColor,
+  bucketEdge,
   bucketLabel,
+  deckStatSwatch,
   hasBreakdown,
+  swatchStyle,
 } from '../holdingBreakdown'
 
 function bucket(key: string, value_usd: string | null, copies = 1): BreakdownBucket {
@@ -43,9 +46,51 @@ describe('bucketColor', () => {
     expect(bucketColor('card_type', 'creature')).toBe('var(--primary)')
   })
 
-  it('draws colour identity in the mana swatches', () => {
-    expect(bucketColor('color', 'blue')).toBe('#3b82f6')
+  it('draws colour identity in the mana tokens, never a literal hex', () => {
+    expect(bucketColor('color', 'blue')).toBe('var(--mana-blue)')
+    expect(bucketColor('color', 'multicolor')).toBe('var(--mana-multicolor)')
     expect(bucketColor('color', 'nope')).toBe('var(--primary)')
+  })
+})
+
+describe('bucketEdge', () => {
+  it('outlines only the two mana poles', () => {
+    expect(bucketEdge('color', 'white')).toBe('var(--mana-white-edge)')
+    expect(bucketEdge('color', 'black')).toBe('var(--mana-black-edge)')
+    expect(bucketEdge('color', 'blue')).toBeNull()
+    expect(bucketEdge('rarity', 'common')).toBeNull()
+  })
+})
+
+describe('swatchStyle', () => {
+  it('adds an inset hairline only when there is an edge', () => {
+    expect(swatchStyle('var(--mana-red)', null)).toEqual({ backgroundColor: 'var(--mana-red)' })
+    expect(swatchStyle('var(--mana-white)', 'var(--mana-white-edge)')).toEqual({
+      backgroundColor: 'var(--mana-white)',
+      boxShadow: 'inset 0 0 0 1px var(--mana-white-edge)',
+    })
+  })
+})
+
+describe('deckStatSwatch', () => {
+  it("paints the deck composition's colour keys with the mana tokens", () => {
+    expect(deckStatSwatch({ key: 'U', color: '#3b82f6' })).toEqual({
+      backgroundColor: 'var(--mana-blue)',
+    })
+    expect(deckStatSwatch({ key: 'B', color: '#374151' })).toEqual({
+      backgroundColor: 'var(--mana-black)',
+      boxShadow: 'inset 0 0 0 1px var(--mana-black-edge)',
+    })
+  })
+
+  it('keeps any other bucket on its own colour, or the accent', () => {
+    expect(deckStatSwatch({ key: 'ramp', color: '#123456' })).toEqual({
+      backgroundColor: '#123456',
+    })
+    // A curve bucket keyed like a colour but carrying no colour is not a colour bucket.
+    expect(deckStatSwatch({ key: 'C', color: null })).toEqual({
+      backgroundColor: 'var(--primary)',
+    })
   })
 })
 

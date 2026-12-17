@@ -217,13 +217,27 @@ fn artist_art_tags() -> Vec<DummyTag> {
     let (mut woodland, mut storm, mut lantern, mut landscape, mut light) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (n, card) in catalog::dummy_cards().into_iter().enumerate() {
-        let (Some(art), Some(credit)) = (card.illustration_id, card.artist) else {
+        // A double-faced card's artwork is its front face's (what `map_card` stores), painted
+        // by the first artist its per-face credit names.
+        let front_face = card
+            .card_faces
+            .iter()
+            .flatten()
+            .next()
+            .and_then(|face| face.illustration_id.clone());
+        let per_face = card.illustration_id.is_none() && front_face.is_some();
+        let (Some(art), Some(credit)) = (card.illustration_id.or(front_face), card.artist) else {
             continue;
         };
         if reserved.contains(&art.as_str()) {
             continue;
         }
-        let by = |name: &str| credit.split(" & ").any(|part| part == name);
+        let painters: Vec<&str> = if per_face {
+            credit.split(" & ").take(1).collect()
+        } else {
+            credit.split(" & ").collect()
+        };
+        let by = |name: &str| painters.contains(&name);
         let is_woodland = by(catalog::ARTISTS[0].0) || n % 5 == 0;
         let is_storm = by(catalog::ARTISTS[1].0);
         if is_woodland {

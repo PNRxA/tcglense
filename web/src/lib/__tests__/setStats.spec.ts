@@ -26,8 +26,9 @@ describe('setStats', () => {
     const colors = statBars('color', fullStats.colors, fullStats.cards)
     expect(colors.map((b) => b.share)).toEqual([3 / 8, 2 / 8, 1 / 8, 2 / 8])
     // Mana colours reuse the breakdown's swatch; land takes a token class instead.
-    expect(colors[0]!.fillColor).toMatch(/^#/)
+    expect(colors[0]!.fillColor).toMatch(/^var\(--mana-/)
     expect(colors[3]!.fillColor).toBeNull()
+    expect(colors[3]!.fillEdge).toBeNull()
     expect(colors[3]!.fillClass).toBe('bg-muted-foreground')
     const rarities = statBars('rarity', fullStats.rarities, fullStats.printings)
     expect(rarities.map((b) => b.fillClass)).toEqual([
@@ -97,7 +98,7 @@ describe('setStats', () => {
 
   it('builds the set-grid searches for a keyword and an artist', () => {
     expect(keywordQuery('First strike')).toBe('kw:"First strike"')
-    expect(artistQuery('Rebecca Guay')).toBe('a:"Rebecca Guay"')
+    expect(artistQuery('Rebecca Guay')).toBe('a="Rebecca Guay"')
     expect(pricedShare(fullStats.cost!)).toBe(0.9)
   })
 })

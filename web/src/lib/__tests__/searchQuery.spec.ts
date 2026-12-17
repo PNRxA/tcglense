@@ -38,6 +38,14 @@ describe('tokenizeQuery', () => {
     expect(tokenizeQuery('')).toEqual([])
     expect(tokenizeQuery('   ')).toEqual([])
   })
+
+  it('reads \\" and \\\\ inside quotes as escapes, as the backend lexer does', () => {
+    expect(tokenizeQuery('a="Dan \\"Danger\\" Frazier" t:elf')).toEqual([
+      'a="Dan \\"Danger\\" Frazier"',
+      't:elf',
+    ])
+    expect(tokenizeQuery('a="x \\\\" bolt')).toEqual(['a="x \\\\"', 'bolt'])
+  })
 })
 
 describe('parseToken', () => {
@@ -76,6 +84,16 @@ describe('parseToken', () => {
     // The trailing `)` of `(t:creature or t:artifact)` glues onto the last token.
     expect(parseToken('t:artifact)')).toBeNull()
     expect(parseToken('t:creature(')).toBeNull()
+  })
+
+  it('keeps a wholly quoted value with parens as a filter (the parens are text)', () => {
+    expect(parseToken('a="Studio (X)"')).toEqual({
+      neg: false,
+      key: 'a',
+      op: '=',
+      value: '"Studio (X)"',
+    })
+    expect(parseToken('a:"x")')).toBeNull()
   })
 })
 

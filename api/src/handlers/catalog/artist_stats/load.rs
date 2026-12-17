@@ -2,7 +2,8 @@
 //! or a handful of rows, never a per-row subplan, never a whole table in one statement:
 //!
 //! - **The catalog side** is the listed printings' `(id, name, artist, artist_ids,
-//!   illustration_id, released_at, set_code)` through [`crate::handlers::catalog::catalog_cards`] — the one
+//!   illustration_id, released_at, set_code, layout)` through
+//!   [`crate::handlers::catalog::catalog_cards`] — the one
 //!   base query every grid starts from, so a folded foil-★ variant is absent by construction —
 //!   keyset-paged by id, each page folded into the [`Catalog`] as it arrives (no row
 //!   accumulates). A missing release date falls back to its set's (one read of the game's set
@@ -139,6 +140,7 @@ pub(super) async fn load_catalog(db: &DatabaseConnection, game: &str) -> Result<
         Option<String>,
         Option<String>,
         String,
+        Option<String>,
     );
     let set_dates = set_release_dates(db, game).await?;
     let mut catalog = Catalog::default();
@@ -153,6 +155,7 @@ pub(super) async fn load_catalog(db: &DatabaseConnection, game: &str) -> Result<
             .column(card::Column::IllustrationId)
             .column(card::Column::ReleasedAt)
             .column(card::Column::SetCode)
+            .column(card::Column::Layout)
             .filter(card::Column::Id.gt(after))
             .order_by_asc(card::Column::Id)
             .limit(PAGE)
@@ -163,7 +166,7 @@ pub(super) async fn load_catalog(db: &DatabaseConnection, game: &str) -> Result<
         if let Some(last) = page.last() {
             after = last.0;
         }
-        for (id, name, artist, artist_ids, illustration, released, set_code) in &page {
+        for (id, name, artist, artist_ids, illustration, released, set_code, layout) in &page {
             catalog.push(Printing {
                 id: *id,
                 name,
@@ -172,6 +175,7 @@ pub(super) async fn load_catalog(db: &DatabaseConnection, game: &str) -> Result<
                 illustration: illustration.as_deref().filter(|i| !i.is_empty()),
                 released: parse_date(released.as_deref())
                     .or_else(|| set_dates.get(set_code).copied()),
+                layout: layout.as_deref(),
             });
         }
         if !full {

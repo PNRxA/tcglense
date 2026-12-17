@@ -47,7 +47,9 @@ const width = (share: number) => `${top.value ? Math.max(1, (share / top.value) 
           </span>
           <span class="text-right text-xs tabular-nums">
             <span class="block text-sm font-semibold">{{ formatShare(tag.share) }}</span>
-            <span class="text-muted-foreground block">{{ formatCount(tag.cards) }} cards</span>
+            <span class="text-muted-foreground block">
+              {{ formatCount(tag.cards) }} {{ tag.cards === 1 ? 'card' : 'cards' }}
+            </span>
           </span>
         </RouterLink>
       </li>

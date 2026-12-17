@@ -130,13 +130,17 @@ async fn artist_stats_are_public_shared_cacheable_and_well_formed_over_the_seed(
 
     let artists = &body["artists"];
     let rows = artists["rows"].as_array().unwrap();
-    // The co-credit is split: its two names are rows, the joined credit isn't.
-    assert_eq!(artists["total_artists"], 3, "{artists}");
-    assert_eq!(rows.len(), 3);
-    assert!(
-        rows.iter()
-            .all(|r| !r["name"].as_str().unwrap().contains('&'))
-    );
+    // The seed's three base-set artists and its 21 guests (`scryfall::dummy::GUEST_ARTISTS`):
+    // the co-credits are split — their names are rows, the joined credits aren't — save the
+    // one guest whose single id makes `"Dummy Rook & Wren"` one artist.
+    assert_eq!(artists["total_artists"], 24, "{artists}");
+    assert_eq!(rows.len(), 24);
+    let ampersands: Vec<&str> = rows
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .filter(|name| name.contains('&'))
+        .collect();
+    assert_eq!(ampersands, ["Dummy Rook & Wren"]);
     assert!(artists["multi_artist_printings"].as_u64().unwrap() > 0);
     let summed: u64 = rows.iter().map(|r| r["printings"].as_u64().unwrap()).sum();
     assert_eq!(
@@ -217,6 +221,88 @@ async fn artist_stats_are_public_shared_cacheable_and_well_formed_over_the_seed(
         .map(|r| r["illustrations"].as_u64().unwrap())
         .collect();
     assert!(illustrations.windows(2).all(|w| w[0] >= w[1]));
+}
+
+/// The seeded leaderboard runs past the SPA's first page (`LEADERBOARD_PREVIEW`, 20 rows in
+/// `web/src/composables/useArtistStats.ts`), so its "Show more" is real offline — and the rows
+/// past it are the seed's one-printing guests, in name order after the counts.
+#[tokio::test]
+async fn the_seeded_leaderboard_runs_past_the_first_page() {
+    const SPA_FIRST_PAGE: usize = 20;
+    let app = test_app_with_catalog().await;
+    let (status, _, body) = send(&app, get("/api/games/mtg/stats/artists")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<&str> = body["artists"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert!(names.len() > SPA_FIRST_PAGE, "{names:?}");
+    assert_eq!(
+        &names[SPA_FIRST_PAGE..],
+        ["Dummy Marlow", "Dummy Nettle", "Dummy Oriel", "Dummy Pike"]
+    );
+    // The guests the other stats work leans on: a name inside another, on different cards; a
+    // co-credit whose artists also paint solo; a one-id `&` name, kept whole.
+    for (name, printings) in [
+        ("Dummy Lee", 1),
+        ("Dummy Leeward", 2),
+        ("Dummy Moss", 2),
+        ("Dummy Fenwick", 2),
+        ("Dummy Rook & Wren", 2),
+    ] {
+        assert_eq!(row(&body, name)["printings"], printings, "{name}");
+        assert_eq!(row(&body, name)["illustrations"], printings, "{name}");
+    }
+}
+
+/// A double-sided printing whose faces have different painters, stored as `map_card` stores
+/// one (the faces' joined credit, two ids, the front face's artwork): the front painting is
+/// the front artist's alone, the back artist keeps the printing — read through the real load.
+#[tokio::test]
+async fn a_double_sided_printings_artwork_is_the_front_artists() {
+    let app = test_app().await;
+    for (id, layout) in [(1, "transform"), (2, "split")] {
+        let model = card::Model {
+            name: format!("Card {id}"),
+            layout: Some(layout.to_string()),
+            artist: Some(format!("Front {id} & Back {id}")),
+            artist_ids: Some(format!("front-{id},back-{id}")),
+            illustration_id: Some(format!("art-{id}")),
+            released_at: Some("2016-04-08".to_string()),
+            ..crate::test_support::card_model(id)
+        };
+        card::Entity::insert(model.into_active_model())
+            .exec(&app.state.db)
+            .await
+            .expect("insert printing");
+    }
+
+    let (status, _, body) = send(&app, get("/api/games/mtg/stats/artists")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["artists"]["multi_artist_printings"], 2);
+    assert_eq!(body["artists"]["illustrations"], 2);
+    let front = row(&body, "Front 1");
+    assert_eq!(
+        (&front["printings"], &front["illustrations"]),
+        (&1.into(), &1.into())
+    );
+    assert_eq!(front["top_artwork"]["illustration_id"], "art-1");
+    let back = row(&body, "Back 1");
+    assert_eq!(back["printings"], 1, "the back face is on the printing");
+    assert_eq!(
+        back["illustrations"], 0,
+        "but the stored artwork is the front's"
+    );
+    assert!(back["top_artwork"].is_null(), "{back}");
+    assert_eq!(back["first_year"], 2016);
+    // A split card's one artwork is both halves' painters'.
+    assert_eq!(row(&body, "Back 2")["illustrations"], 1);
+    assert_eq!(
+        row(&body, "Back 2")["top_artwork"]["illustration_id"],
+        "art-2"
+    );
 }
 
 #[tokio::test]
@@ -513,30 +599,65 @@ async fn a_fold_change_moves_the_epoch_without_an_ingest_row() {
     assert_eq!(ann["top_artwork"]["printings"], 1);
 }
 
-/// The artist link is the card search's `a:` **substring** filter, not an exact-artist match:
-/// for an artist whose name is part of another credit it finds that credit's printings too,
-/// so it can list more cards than the row counts. Pinned so a change is a deliberate one.
-#[tokio::test]
-async fn the_artist_link_is_a_substring_search() {
-    let app = test_app().await;
-    credited(&app, 1, "Kev", None).await;
-    credited(&app, 2, "Kev Walker", None).await;
-
-    let (_, _, stats) = send(&app, get("/api/games/mtg/stats/artists")).await;
-    assert_eq!(row(&stats, "Kev")["printings"], 1);
-
-    let (status, _, body) = send(&app, get("/api/games/mtg/cards?q=a%3A%22Kev%22&sort=name")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let mut names: Vec<&str> = body["data"]
+/// The card-search names (`Card N`) that `q` lists, sorted.
+async fn listed(app: &TestApp, q: &str) -> Vec<String> {
+    let encoded: String = q
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let uri = format!("/api/games/mtg/cards?q={encoded}&sort=name&page_size=100");
+    let (status, _, body) = send(app, get(&uri)).await;
+    assert_eq!(status, StatusCode::OK, "{q}: {body}");
+    let mut names: Vec<String> = body["data"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| c["name"].as_str().unwrap())
+        .map(|c| c["name"].as_str().unwrap().to_string())
         .collect();
     names.sort_unstable();
+    names
+}
+
+/// The artist link is the card search's exact-artist leaf, `a="<name>"` (one whole credited
+/// artist — `scryfall::search::compile::artist`): every leaderboard row's link lists exactly
+/// the printings the row counts — a name inside another credit (`Kev` in `Kev Walker`, `Ann
+/// Lee` in `Joann Lee`) no longer pulls that credit in, and a co-credit (` & `, ` // `) is found
+/// by each of its artists. The `a:` substring leaf is unchanged beside it. The one gap (a half
+/// of a one-id ` & ` duo) is pinned in `scryfall::search::artist_exact_tests`.
+#[tokio::test]
+async fn the_artist_link_lists_exactly_the_rows_printings() {
+    let app = test_app().await;
+    credited(&app, 1, "Kev", None).await;
+    credited(&app, 2, "Kev Walker", None).await;
+    credited(&app, 3, "Kev & Ann Lee", Some("id-kev,id-ann")).await;
+    credited(&app, 4, "Joann Lee", None).await;
+    credited(&app, 5, "Ann Lee // Kev Walker", Some("id-ann,id-kw")).await;
+    credited(&app, 6, "Greg & Tim Hildebrandt", Some("id-duo")).await;
+
+    let (_, _, stats) = send(&app, get("/api/games/mtg/stats/artists")).await;
+    let rows = stats["artists"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{stats}");
+    for artist in rows {
+        let name = artist["name"].as_str().unwrap();
+        let link = listed(&app, &format!("a=\"{name}\"")).await;
+        assert_eq!(
+            link.len() as u64,
+            artist["printings"].as_u64().unwrap(),
+            "{name}: {link:?}"
+        );
+    }
+    assert_eq!(listed(&app, "a=\"Kev\"").await, ["Card 1", "Card 3"]);
+    assert_eq!(listed(&app, "a=\"Ann Lee\"").await, ["Card 3", "Card 5"]);
     assert_eq!(
-        names,
-        ["Card 1", "Card 2"],
-        "`a:` matches the longer credit too"
+        listed(&app, "a=\"Greg & Tim Hildebrandt\"").await,
+        ["Card 6"]
+    );
+    // `a:` is still the substring search.
+    assert_eq!(
+        listed(&app, "a:Kev").await,
+        ["Card 1", "Card 2", "Card 3", "Card 5"]
     );
 }

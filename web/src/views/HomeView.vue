@@ -166,7 +166,7 @@ const otherFeatures: FeatureLink[] = [
     title: 'Catalog statistics',
     description:
       'The whole catalog by the numbers — how the game has grown over time, its record ' +
-      'holders, and the colour pie in practice.',
+      'holders, the colour pie, reprints, artists, precons and the Commander landscape.',
     to: '/stats',
   },
   {

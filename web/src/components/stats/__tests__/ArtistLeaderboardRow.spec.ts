@@ -57,17 +57,17 @@ const q = (href: string) => new URLSearchParams(href.slice(href.indexOf('?'))).g
 describe('ArtistLeaderboardRow', () => {
   it('links the artist, their most-printed artwork and their signature tags', () => {
     const wrapper = mountRow(makeRow())
-    expect(q(hrefOf(wrapper, 'Rebecca Guay'))).toBe('a:"Rebecca Guay"')
+    expect(q(hrefOf(wrapper, 'Rebecca Guay'))).toBe('a="Rebecca Guay"')
     expect(hrefOf(wrapper, 'Rancor')).toBe('/cards/mtg/cards/card-1')
     expect(q(hrefOf(wrapper, 'Fairy'))).toBe('art:fairy')
     expect(wrapper.text()).toContain('1995–2024')
     expect(wrapper.text()).toContain('11×')
   })
 
-  it('titles the artist link as a search, not a count', () => {
+  it('titles the artist link as a search of that artist\u2019s credits', () => {
     const wrapper = mountRow(makeRow())
     const link = wrapper.findAll('a').find((a) => a.text().startsWith('Rebecca Guay'))
-    expect(link?.attributes('title')).toBe('Search cards crediting Rebecca Guay')
+    expect(link?.attributes('title')).toBe('Search the cards Rebecca Guay is credited on')
   })
 
   it('shows "Most printed" only for an artwork printed more than once, in the singular', () => {

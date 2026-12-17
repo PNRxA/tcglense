@@ -42,17 +42,18 @@ describe('artist stats paths and URL state', () => {
 })
 
 describe('artist stats search links', () => {
-  it('searches an artist by the a: filter, quoting a name with spaces', () => {
-    expect(artistCardsQuery('Rebecca Guay')).toBe('a:"Rebecca Guay"')
-    expect(artistCardsQuery('Kev')).toBe('a:Kev')
+  it('searches an artist by the exact a= filter, always quoted', () => {
+    expect(artistCardsQuery('Rebecca Guay')).toBe('a="Rebecca Guay"')
+    expect(artistCardsQuery('Kev')).toBe('a="Kev"')
     // An apostrophe or ampersand needs no special handling inside the quotes.
-    expect(artistCardsQuery("Jo O'Neil")).toBe('a:"Jo O\'Neil"')
+    expect(artistCardsQuery("Jo O'Neil")).toBe('a="Jo O\'Neil"')
+    expect(artistCardsQuery('Greg & Tim Hildebrandt')).toBe('a="Greg & Tim Hildebrandt"')
   })
 
-  it('searches the longest quote-free run of a name holding a quote', () => {
-    // The search's quoting can't carry a `"`; a substring of the credit still matches it.
-    expect(artistCardsQuery('Dan "Danger" Frazier')).toBe('a:Frazier')
-    expect(artistCardsQuery('"The Brothers" Hildebrandt')).toBe('a:"The Brothers"')
+  it('escapes a quote or backslash in a name rather than dropping it', () => {
+    // An exact match must carry every character; the lexer reads `\"` and `\\`.
+    expect(artistCardsQuery('Dan "Danger" Frazier')).toBe('a="Dan \\"Danger\\" Frazier"')
+    expect(artistCardsQuery('A\\B')).toBe('a="A\\\\B"')
   })
 
   it('searches an art tag by its slug and links into the card browse', () => {

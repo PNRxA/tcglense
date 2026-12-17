@@ -35,7 +35,8 @@ pub struct ArtistLeaderboard {
     /// How many of them credit at least one artist.
     pub credited_printings: u32,
     /// How many credit two or more artists (`"A & B"`) — each co-artist is credited with the
-    /// whole printing, so the per-artist counts sum to more than `credited_printings`.
+    /// printing, so the per-artist counts sum to more than `credited_printings` (its artwork
+    /// too, except on a double-sided layout: there only the front-face artist's).
     pub multi_artist_printings: u32,
     /// Distinct artworks (`illustration_id`) among the listed printings.
     pub illustrations: u32,
@@ -53,14 +54,17 @@ pub struct ArtistRow {
     pub name: String,
     /// Listed printings crediting this artist.
     pub printings: u32,
-    /// Distinct artworks among them — a reprint of the same painting counts once.
+    /// Distinct artworks credited to them — a reprint of the same painting counts once. On a
+    /// double-sided layout the stored artwork is the front face's, credited to the front-face
+    /// artist alone.
     pub illustrations: u32,
     /// The release year of the artist's first and latest printing (the printing's own date,
     /// else its set's); `null` when none is dated.
     pub first_year: Option<i32>,
     pub last_year: Option<i32>,
-    /// The artwork of theirs printed the most times; `null` when none of their printings
-    /// carries an artwork id.
+    /// The artwork of theirs printed the most times; `null` when no artwork is credited to
+    /// them — e.g. a back-face artist whose double-sided printings carry only the front
+    /// face's.
     pub top_artwork: Option<ArtistArtwork>,
     /// How many of the artist's artworks carry at least one art tag. `null` when the art-tag
     /// data isn't loaded.

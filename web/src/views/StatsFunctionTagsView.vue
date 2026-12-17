@@ -4,6 +4,7 @@ import { ArrowRight, Tags } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import FunctionTagBars from '@/components/stats/FunctionTagBars.vue'
 import HeatGrid from '@/components/stats/HeatGrid.vue'
+import StatsEmptyState from '@/components/stats/StatsEmptyState.vue'
 import StatsMethodNote from '@/components/stats/StatsMethodNote.vue'
 import StatsSkeleton from '@/components/stats/StatsSkeleton.vue'
 import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
@@ -56,18 +57,15 @@ const colorPiePath = computed(() => statsPagePath(game.value, 'color-pie'))
       Couldn't load the function tags. Please retry.
     </p>
     <div v-else class="space-y-6">
-      <div
+      <StatsEmptyState
         v-if="!tags.available"
-        class="bg-card flex flex-col items-center rounded-xl border px-6 py-16 text-center"
+        :icon="Tags"
+        title="Function tags haven't been imported on this server yet."
         data-test="tags-unavailable"
       >
-        <Tags class="text-muted-foreground size-8" aria-hidden="true" />
-        <p class="mt-3 font-medium">Function tags haven't been imported on this server yet.</p>
-        <p class="text-muted-foreground mt-1 max-w-md text-sm">
-          These figures are built from Scryfall's function tags. Until they're imported there's
-          nothing to count — which isn't the same as no card doing anything.
-        </p>
-      </div>
+        These figures are built from Scryfall's function tags. Until they're imported there's
+        nothing to count — which isn't the same as no card doing anything.
+      </StatsEmptyState>
       <template v-else>
         <div class="text-muted-foreground space-y-1 text-sm">
           <p class="text-foreground text-lg font-semibold" data-test="tags-headline">

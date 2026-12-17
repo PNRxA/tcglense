@@ -52,7 +52,8 @@ async fn stats_are_public_shared_cacheable_and_the_same_with_or_without_auth() {
     assert_eq!(body["mana_curve"].as_array().unwrap().len(), 8);
     assert!(body["average_mana_value"].is_number());
     assert!(!body["card_types"].as_array().unwrap().is_empty());
-    // The seed stamps keywords, reprint flags and three artists (plus a co-credit of two of them).
+    // The seed stamps keywords, reprint flags and three artists in the base set (plus
+    // co-credits of two of them; its guest artists paint the other sets).
     assert!(!body["keywords"].as_array().unwrap().is_empty(), "{body}");
     assert!(body["keywords"].as_array().unwrap().len() <= 10);
     let reprints = &body["reprints"];

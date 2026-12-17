@@ -9,6 +9,7 @@ import PreconStatsSummary from '@/components/precons/stats/PreconStatsSummary.vu
 import PreconValuableCards from '@/components/precons/stats/PreconValuableCards.vue'
 import PreconValueVsMsrp from '@/components/precons/stats/PreconValueVsMsrp.vue'
 import PreconYearChart from '@/components/precons/stats/PreconYearChart.vue'
+import StatsEmptyState from '@/components/stats/StatsEmptyState.vue'
 import StatsSubpageHeader from '@/components/stats/StatsSubpageHeader.vue'
 import StatsUnknownGame from '@/components/stats/StatsUnknownGame.vue'
 import { useGameName, useUnknownGame } from '@/composables/useCatalog'
@@ -60,16 +61,14 @@ usePageMeta(pageMetaOptions(() => preconStatsPageMeta(game.value, gameName.value
     <p v-else-if="query.isError.value || !stats" class="text-destructive py-12">
       Couldn't load preconstructed deck stats. Please retry.
     </p>
-    <div
+    <StatsEmptyState
       v-else-if="stats.deck_count === 0"
-      class="bg-card flex flex-col items-center rounded-xl border px-6 py-16 text-center"
+      :icon="page.icon"
+      :title="`No preconstructed decks for ${gameName} yet.`"
+      data-test="precons-empty"
     >
-      <component :is="page.icon" class="text-muted-foreground size-8" aria-hidden="true" />
-      <p class="mt-3 font-medium">No preconstructed decks for {{ gameName }} yet.</p>
-      <p class="text-muted-foreground mt-1 max-w-md text-sm">
-        Decklists arrive with the sealed-product sync; the stats fill in once there are some.
-      </p>
-    </div>
+      Decklists arrive with the sealed-product sync; the stats fill in once there are some.
+    </StatsEmptyState>
     <div v-else class="space-y-6">
       <PreconStatsSummary :stats="stats" />
       <PreconStaples

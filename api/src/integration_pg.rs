@@ -1312,6 +1312,23 @@ async fn card_page_seam_matches_paginator_on_pg() {
     db.teardown().await;
 }
 
+/// The `a=` leaf (one whole credited artist) finds the same rows on Postgres as on SQLite —
+/// Postgres' `LOWER()` is Unicode and its `LIKE` case-sensitive, so the case-folding and the
+/// escaping are pinned on the backend where they differ.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn artist_exact_leaf_matches_on_pg() {
+    use crate::scryfall::search::artist_exact_tests::{assert_artist_cases, seed};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    seed(db.conn()).await;
+    assert_artist_cases(db.conn(), crate::db::Dialect::Postgres).await;
+    db.teardown().await;
+}
+
 /// The uncorrelated search-leaf and fold rewrites select exactly what the shapes they
 /// replaced did, on live Postgres — where the regex subject, the `unique:` fold and the card
 /// leg's pushed-down ranking actually differ from SQLite's: `prints`/`sets`/`papersets`, the

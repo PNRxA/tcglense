@@ -77,7 +77,7 @@ pub(super) fn text_pattern(
 }
 
 /// Recognise a `/pattern/` regex literal, returning the inner pattern.
-fn as_regex(value: &str) -> Option<&str> {
+pub(super) fn as_regex(value: &str) -> Option<&str> {
     let bytes = value.as_bytes();
     if bytes.len() >= 2 && bytes[0] == b'/' && bytes[bytes.len() - 1] == b'/' {
         Some(&value[1..value.len() - 1])

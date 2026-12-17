@@ -27,6 +27,7 @@ import {
   getUsd,
   RARITY_OPTIONS,
   setArtist,
+  setExactArtist,
   setCardFlag,
   setCollectorNumber,
   setColors,
@@ -282,6 +283,43 @@ describe('free-text filters (oracle text, set, artist)', () => {
   it('round-trips the artist without touching the artists count key', () => {
     expect(setArtist('artists>1', 'rebecca guay')).toBe('artists>1 a:"rebecca guay"')
     expect(getArtist('a:"rebecca guay" artists>1')).toBe('rebecca guay')
+  })
+
+  it('writes the exact artist (a=) quoted and escaped, and reads it back verbatim', () => {
+    expect(setExactArtist('t:elf', 'Rebecca Guay')).toBe('t:elf a="Rebecca Guay"')
+    const tricky = 'Dan "Danger" Frazier (Studio) \\ 100%'
+    const query = setExactArtist('c:g', tricky)
+    expect(query).toBe('c:g a="Dan \\"Danger\\" Frazier (Studio) \\\\ 100%"')
+    expect(getArtist(query)).toBe(tricky)
+    // The escaped quotes and the parens never sever the token or hide it from the builder.
+    expect(setExactArtist(query, '')).toBe('c:g')
+    expect(setArtist(query, 'Kev')).toBe('c:g a="Kev"')
+  })
+
+  it('round-trips an exact artist whose value ends in an escaped quote', () => {
+    const name = 'Studio (X) "Y"'
+    const query = setExactArtist('t:elf', name)
+    expect(query).toBe('t:elf a="Studio (X) \\"Y\\""')
+    expect(getArtist(query)).toBe(name)
+    expect(setExactArtist(query, '')).toBe('t:elf')
+  })
+
+  it('leaves a quoted value glued to a structural paren untouched', () => {
+    // `o:"draw"(o:"discard"` is not one quoted value: its `(` opens a real group.
+    const query = 'o:"draw"(o:"discard" or t:elf)'
+    expect(getOracleText(query)).toBe('')
+    expect(setOracleText(query, 'haste')).toBe(`${query} o:haste`)
+    expect(setOracleText(query, '')).toBe(query)
+  })
+
+  it('keeps an exact artist exact when the panel edits it', () => {
+    // A stats link lands on `a="…"`; editing the field must not widen it to a substring.
+    expect(setArtist('a="Ann Lee"', 'Ann Le')).toBe('a="Ann Le"')
+    expect(setArtist('a="Ann Lee"', 'Ann Lee ')).toBe('a="Ann Lee "')
+    expect(getArtist('a="Ann Lee "')).toBe('Ann Lee ')
+    expect(setArtist('a="Ann Lee"', '')).toBe('')
+    // The substring form stays the substring form.
+    expect(setArtist('a:"Ann Lee"', 'Bo')).toBe('a:Bo')
   })
 })
 

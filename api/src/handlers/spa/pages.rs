@@ -464,9 +464,10 @@ pub(crate) fn precon_stats(game: &str, game_name: &str) -> PageMeta {
 
 // ---------- Commander landscape ----------
 
+/// The stats hub's `commander` page — titled like its shell-only siblings (`useStatsSubpage`).
 pub(crate) fn commander_stats(game: &str, game_name: &str) -> PageMeta {
     PageMeta {
-        title: Some(format!("{game_name} commander landscape")),
+        title: Some(format!("Commander landscape · {game_name} statistics")),
         description: Some(format!(
             "How many {game_name} cards can lead a Commander deck in each of the 32 colour \
              identities and how that has grown by year — with the most popular commanders, \

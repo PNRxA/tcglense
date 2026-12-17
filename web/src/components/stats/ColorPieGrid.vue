@@ -18,7 +18,7 @@ const columns: HeatColumn[] = COLOR_KEYS.map((key) => {
     label: bucket.label,
     short: bucket.short,
     swatch: bucket.color,
-    outlined: key === 'white',
+    outlined: key === 'white' || key === 'black',
   }
 })
 

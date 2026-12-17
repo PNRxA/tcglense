@@ -91,6 +91,66 @@ pub(super) const ARTISTS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Guest illustrators, one credit per printing of the [`GUEST_ARTIST_SETS`] (in seed order,
+/// the reprinted relic aside — [`credit_guest_artists`]), so the artist leaderboard has more
+/// artists than its first page (the SPA shows 20, then "Show more") without seeding more
+/// cards. The base set keeps the three [`ARTISTS`], so the set statistics' artist count and
+/// the art-tag seed's per-artist subjects stand. On purpose, among them:
+/// - **a co-credit** (`"Dummy Moss & Dummy Fenwick"`, two ids) whose artists also paint solo;
+/// - **one artist whose name holds ` & `** (`"Dummy Rook & Wren"`, one id — kept whole, like
+///   `"Greg & Tim Hildebrandt"`);
+/// - **a name inside another** (`"Dummy Lee"` in `"Dummy Leeward"`), on different cards, so
+///   an artist link has to be exact to tell them apart.
+///
+/// Four artists paint two printings and the rest one, so the leaderboard's order is decided
+/// by the counts first and the name after.
+pub(super) const GUEST_ARTISTS: &[(&str, &[&str])] = &[
+    ("Dummy Leeward", &["dummy-artist-0101"]),
+    ("Dummy Lee", &["dummy-artist-0102"]),
+    (
+        "Dummy Moss & Dummy Fenwick",
+        &["dummy-artist-0103", "dummy-artist-0104"],
+    ),
+    ("Dummy Moss", &["dummy-artist-0103"]),
+    ("Dummy Fenwick", &["dummy-artist-0104"]),
+    ("Dummy Rook & Wren", &["dummy-artist-0105"]),
+    ("Dummy Leeward", &["dummy-artist-0101"]),
+    ("Dummy Rook & Wren", &["dummy-artist-0105"]),
+    ("Dummy Alder", &["dummy-artist-0106"]),
+    ("Dummy Birchwood", &["dummy-artist-0107"]),
+    ("Dummy Cinder", &["dummy-artist-0108"]),
+    ("Dummy Dunmore", &["dummy-artist-0109"]),
+    ("Dummy Ember", &["dummy-artist-0110"]),
+    ("Dummy Fallow", &["dummy-artist-0111"]),
+    ("Dummy Gale", &["dummy-artist-0112"]),
+    ("Dummy Harrow", &["dummy-artist-0113"]),
+    ("Dummy Inkwell", &["dummy-artist-0114"]),
+    ("Dummy Juniper", &["dummy-artist-0115"]),
+    ("Dummy Kestrel", &["dummy-artist-0116"]),
+    ("Dummy Larkspur", &["dummy-artist-0117"]),
+    ("Dummy Marlow", &["dummy-artist-0118"]),
+    ("Dummy Nettle", &["dummy-artist-0119"]),
+    ("Dummy Oriel", &["dummy-artist-0120"]),
+    ("Dummy Pike", &["dummy-artist-0121"]),
+];
+
+/// The sets whose printings carry the [`GUEST_ARTISTS`]: the Universe set's numbered cards,
+/// the Secret Lair stand-in and the Zeta Set — 24 printings, one credit each.
+const GUEST_ARTIST_SETS: [&str; 3] = ["dmu", "sld", "slz"];
+
+/// Credit the [`GUEST_ARTIST_SETS`]' printings to the [`GUEST_ARTISTS`], in seed order. The
+/// reprinted relic keeps its one painter (Corvid's most-printed artwork).
+fn credit_guest_artists(cards: &mut [ScryfallCard]) {
+    let guests = cards.iter_mut().filter(|c| {
+        GUEST_ARTIST_SETS.contains(&c.set.as_str())
+            && c.oracle_id.as_deref() != Some(REPRINT_ORACLE_ID)
+    });
+    for (card, (artist, ids)) in guests.zip(GUEST_ARTISTS) {
+        card.artist = Some(artist.to_string());
+        card.artist_ids = Some(ids.iter().map(|id| id.to_string()).collect());
+    }
+}
+
 /// Static definition of a seeded set; `card_count` is derived from [`dummy_cards`].
 struct SetDef {
     code: &'static str,
@@ -1168,7 +1228,27 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
     // The one story-spotlight card (the planeswalker-symbol frame stamp).
     cards[3].story_spotlight = Some(true);
 
-    cards.push(transform_card(&BASE_SET, BASE_NUMBERED + 1));
+    // The double-faced card is credited per face, exactly as Scryfall ships one whose faces
+    // have different painters: the faces' artists joined in face order with two ids, and an
+    // artwork on each face but none at the top level (`map_card` stores the front's), so the
+    // artist statistics credit the front painting to Brightwater alone and give Corvid, the
+    // back face's painter, the printing only.
+    let mut daybound = transform_card(&BASE_SET, BASE_NUMBERED + 1);
+    daybound.artist = Some(format!("{} & {}", ARTISTS[2].0, ARTISTS[1].0));
+    daybound.artist_ids = Some(
+        ARTISTS[2]
+            .1
+            .iter()
+            .chain(ARTISTS[1].1)
+            .map(|id| id.to_string())
+            .collect(),
+    );
+    if let Some(faces) = daybound.card_faces.as_mut() {
+        for (face, side) in faces.iter_mut().zip(["front", "back"]) {
+            face.illustration_id = Some(format!("dummy-illustration-{}-{side}", daybound.id));
+        }
+    }
+    cards.push(daybound);
     // The ★ promo is also the seed's textless, nonfoil-only printing.
     let mut starlit = special_card(&BASE_SET, BASE_NUMBERED + 2, "★", "Dummy Starlit Promo");
     starlit.textless = Some(true);
@@ -1264,11 +1344,19 @@ pub(super) fn dummy_cards() -> Vec<ScryfallCard> {
         card.game_changer = Some(true);
     }
 
+    // The guest illustrators, so the artist leaderboard runs past its first page.
+    credit_guest_artists(&mut cards);
+
     // Every other printing gets an artwork identity of its own (the reprint pair and base #1
-    // keep theirs), so the artist statistics count artworks offline and the art-tag seed has
-    // paintings to tag by artist (`seed_art_tags`).
+    // keep theirs, the double-faced card has one per face), so the artist statistics count
+    // artworks offline and the art-tag seed has paintings to tag by artist (`seed_art_tags`).
     for card in &mut cards {
-        if card.illustration_id.is_none() {
+        let per_face = card
+            .card_faces
+            .iter()
+            .flatten()
+            .any(|face| face.illustration_id.is_some());
+        if card.illustration_id.is_none() && !per_face {
             card.illustration_id = Some(format!("dummy-illustration-{}", card.id));
         }
     }
@@ -1538,6 +1626,60 @@ mod tests {
                 ("Photocopy Negatives", 2)
             ]
         );
+    }
+
+    /// Every guest credit lands on exactly one printing, and the guests leave the base set to
+    /// the three [`ARTISTS`] (whose counts other suites pin).
+    #[test]
+    fn every_guest_credit_lands_on_one_printing_outside_the_base_set() {
+        let cards = dummy_cards();
+        let guests: Vec<&ScryfallCard> = cards
+            .iter()
+            .filter(|c| {
+                c.artist_ids
+                    .iter()
+                    .flatten()
+                    .any(|id| id.starts_with("dummy-artist-01"))
+            })
+            .collect();
+        assert_eq!(guests.len(), GUEST_ARTISTS.len());
+        for (card, (artist, ids)) in guests.iter().zip(GUEST_ARTISTS) {
+            assert!(
+                GUEST_ARTIST_SETS.contains(&card.set.as_str()),
+                "{}",
+                card.id
+            );
+            assert_eq!(card.artist.as_deref(), Some(*artist));
+            assert_eq!(card.artist_ids.as_deref().unwrap_or_default(), *ids);
+        }
+        let base: HashSet<&str> = cards
+            .iter()
+            .filter(|c| c.set == BASE_SET.code)
+            .filter_map(|c| c.artist.as_deref())
+            .flat_map(|credit| credit.split(" & "))
+            .collect();
+        assert_eq!(
+            base,
+            HashSet::from(["Dummy Ashgrove", "Dummy Corvid", "Dummy Brightwater"])
+        );
+    }
+
+    /// The double-faced card carries a per-face credit and per-face artworks, with no
+    /// top-level artwork — Scryfall's shape for a card whose faces have different painters.
+    #[test]
+    fn the_double_faced_card_is_credited_per_face() {
+        let card = dummy_cards()
+            .into_iter()
+            .find(|c| c.layout.as_deref() == Some("transform"))
+            .expect("a transform card");
+        assert_eq!(
+            card.artist.as_deref(),
+            Some("Dummy Brightwater & Dummy Corvid")
+        );
+        assert_eq!(card.artist_ids.as_ref().map(Vec::len), Some(2));
+        assert!(card.illustration_id.is_none());
+        let faces = card.card_faces.as_ref().unwrap();
+        assert!(faces.iter().all(|f| f.illustration_id.is_some()));
     }
 
     #[test]

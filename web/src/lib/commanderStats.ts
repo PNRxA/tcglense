@@ -5,10 +5,11 @@
 
 import type { CommanderIdentity } from '@/lib/api'
 import { colorLettersToText } from '@/lib/mana'
+import { statsPagePath } from '@/lib/statsPages'
 
 /** The page's path for a game — the canonical URL (the page has no view state). */
 export function commanderStatsPath(game: string): string {
-  return `/stats/${encodeURIComponent(game)}/commander`
+  return statsPagePath(game, 'commander')
 }
 
 /** A stable key for an identity: its WUBRG letters joined, `C` for colourless. */

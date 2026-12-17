@@ -85,7 +85,7 @@ const tagTitle = (tag: SignatureTag) =>
         <RouterLink
           :to="artistLink"
           class="min-w-0 truncate font-medium hover:underline"
-          :title="`Search cards crediting ${artist.name}`"
+          :title="`Search the cards ${artist.name} is credited on`"
         >
           {{ artist.name }}
         </RouterLink>

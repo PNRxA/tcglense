@@ -19,7 +19,8 @@ printings: number,
 credited_printings: number, 
 /**
  * How many credit two or more artists (`"A & B"`) — each co-artist is credited with the
- * whole printing, so the per-artist counts sum to more than `credited_printings`.
+ * printing, so the per-artist counts sum to more than `credited_printings` (its artwork
+ * too, except on a double-sided layout: there only the front-face artist's).
  */
 multi_artist_printings: number, 
 /**

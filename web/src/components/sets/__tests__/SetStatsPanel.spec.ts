@@ -50,7 +50,7 @@ describe('SetStatsPanel', () => {
     // The keyword and artist links filter the set's own grid.
     const hrefs = wrapper.findAll('a').map((a) => a.attributes('href'))
     expect(hrefs).toContain('/cards/mtg/sets/tst?q=kw:%22Flying%22')
-    expect(hrefs).toContain('/cards/mtg/sets/tst?q=a:%22Rebecca+Guay%22')
+    expect(hrefs).toContain('/cards/mtg/sets/tst?q=a=%22Rebecca+Guay%22')
     expect(hrefs).toContain('/cards/mtg/cards/card-1')
   })
 

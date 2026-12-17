@@ -372,10 +372,11 @@ export function preconStatsPageMeta(game: string, gameName: string, notFound = f
 
 // ---------- Commander landscape ----------
 
-/** A game's commander landscape. `notFound` = the game isn't in the loaded games registry (the
- * API answers that URL a real 404): `noindex`, with no canonical. */
+/** A game's commander landscape — the stats hub's `commander` page, titled like its siblings
+ * (`useStatsSubpage`: `<page> · <game> statistics`). `notFound` = the game isn't in the loaded
+ * games registry (the API answers that URL a real 404): `noindex`, with no canonical. */
 export function commanderStatsPageMeta(game: string, gameName: string, notFound = false): PageMeta {
-  const title = `${gameName} commander landscape`
+  const title = `Commander landscape · ${gameName} statistics`
   if (notFound) return { title, noindex: true }
   return {
     title,

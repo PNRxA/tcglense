@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { DeckStatItem } from '@/lib/api'
+import { deckStatSwatch } from '@/lib/holdingBreakdown'
 
 // One distribution from the deck's composition, drawn either way round.
 //
@@ -11,8 +12,8 @@ import type { DeckStatItem } from '@/lib/api'
 //
 // Both live here rather than in a second component because the collapsed strip is the summary
 // *of* the rows the expanded body draws, and the two must never disagree: the scale
-// (`maximum`), the `item.color ?? var(--primary)` fallback and the per-bucket accessible label
-// are exactly the things a fork drifts on.
+// (`maximum`), the swatch (`deckStatSwatch`: a mana token, else `item.color ?? var(--primary)`)
+// and the per-bucket accessible label are exactly the things a fork drifts on.
 //
 // `selectable` (issue #671, the card-roles panel) makes each `rows` bucket a toggle bound to
 // `v-model:selected` — the bar and the control it doubles as are the same object, so a role's
@@ -79,7 +80,7 @@ function barLabel(item: DeckStatItem): string {
           <div
             class="rounded-sm motion-safe:transition-[height]"
             :class="item.count > 0 ? 'min-h-0.5' : ''"
-            :style="{ height: share(item.count), backgroundColor: item.color ?? 'var(--primary)' }"
+            :style="{ height: share(item.count), ...deckStatSwatch(item) }"
           />
         </div>
         <p
@@ -124,7 +125,7 @@ function barLabel(item: DeckStatItem): string {
             from the accessibility tree so the same words aren't announced twice. -->
           <div
             class="h-full min-w-px rounded-full transition-[width]"
-            :style="{ width: share(item.count), backgroundColor: item.color ?? 'var(--primary)' }"
+            :style="{ width: share(item.count), ...deckStatSwatch(item) }"
             role="img"
             :aria-label="barLabel(item)"
             :aria-hidden="selectable || undefined"

@@ -23,6 +23,27 @@
 //! An **artwork** is an `illustration_id`: a reprint of the same painting adds a printing but
 //! not an artwork. A printing without one still counts as a printing (and its date in the
 //! artist's active years), but towards no artwork.
+//!
+//! **A double-sided printing's artwork is its front face's, and the front artist's alone**
+//! ([`front_face_artwork`]). On the layouts where each face is its own painting (`transform`,
+//! `modal_dfc`, `reversible_card`, `double_faced_token`, `art_series`) Scryfall carries no
+//! top-level `illustration_id` — only one per face — and its top-level `artist` is the faces'
+//! artists joined with ` & ` in face order, deduplicated (`"Nana Qi & GodMachine"`, one id per
+//! face artist). `scryfall::map::map_card` stores that top-level credit and the
+//! `illustration_id` of the first face that **has** one (`face_stat`; the stored `card_faces`
+//! JSON keeps neither per-face field). So
+//! the stored artwork is credited to the credit's first artist only; a back-face artist is
+//! still credited with the printing (and its date) — their painting is on it — but with no
+//! artwork from it. Every other layout's one artwork covers the whole card face (a split
+//! card's halves share one upstream `illustration_id`), so all its co-artists are credited.
+//!
+//! What the stored columns can't say, left as is: a **back face's** painting is never an
+//! artwork (its `illustration_id` isn't stored), so a back-face artist's `illustrations`, top
+//! artwork and signature tags miss it — even when both faces share one artist; and the
+//! front-face rule assumes Scryfall's face-order join with one artist per face (a face itself
+//! co-credited, an uncredited front face, or a front face with no `illustration_id` — whose
+//! printing would store the back face's artwork and hand it to the front artist — would
+//! shift the attribution; none exists upstream as of 2026-12).
 
 use std::collections::HashMap;
 
@@ -62,6 +83,26 @@ pub(super) fn split_credit(credit: &str, artist_ids: usize) -> Vec<&str> {
     names
 }
 
+/// The double-sided layouts: each face is its own painting, and Scryfall gives the printing
+/// no top-level `illustration_id` (only `card_faces[].illustration_id`), so
+/// `scryfall::map::map_card` stores the first face's that has one (the front face's). Every multi-artist printing of these
+/// layouts upstream has no top-level artwork; every other layout (`split`, `adventure`,
+/// `flip`, `meld`, single-faced) has one top-level artwork covering the whole card face.
+const FRONT_FACE_ARTWORK_LAYOUTS: &[&str] = &[
+    "transform",
+    "modal_dfc",
+    "reversible_card",
+    "double_faced_token",
+    "art_series",
+];
+
+/// Whether a printing of this `layout` stores the front face's artwork only
+/// ([`FRONT_FACE_ARTWORK_LAYOUTS`]) — so of its credited artists only the first (the front
+/// face's: Scryfall joins the faces' artists in face order) painted the stored artwork.
+pub(super) fn front_face_artwork(layout: Option<&str>) -> bool {
+    layout.is_some_and(|layout| FRONT_FACE_ARTWORK_LAYOUTS.contains(&layout))
+}
+
 /// How many artist ids a stored `cards.artist_ids` value lists (comma-joined; blanks skipped).
 pub(super) fn artist_id_count(artist_ids: Option<&str>) -> usize {
     artist_ids.map_or(0, |ids| {
@@ -88,6 +129,9 @@ pub(super) struct Printing<'a> {
     pub illustration: Option<&'a str>,
     /// The printing's release date, else its set's.
     pub released: Option<NaiveDate>,
+    /// Scryfall's `layout` (`cards.layout`): whether `illustration` is the front face's
+    /// alone ([`front_face_artwork`]).
+    pub layout: Option<&'a str>,
 }
 
 /// The printing an artwork is shown through: the earliest dated (undated last), then the
@@ -186,7 +230,10 @@ impl Catalog {
         if names.len() > 1 {
             self.multi_artist_printings += 1;
         }
-        for name in names {
+        // On a double-sided printing the stored artwork is the front face's: it is the first
+        // credited artist's alone, and the rest (the back face's) keep the printing only.
+        let front_face_only = front_face_artwork(printing.layout);
+        for (position, name) in names.into_iter().enumerate() {
             let index = self.artist(name);
             let artist = &mut self.artists[index as usize];
             artist.printings += 1;
@@ -194,7 +241,7 @@ impl Catalog {
                 artist.first = Some(artist.first.map_or(date, |d| d.min(date)));
                 artist.last = Some(artist.last.map_or(date, |d| d.max(date)));
             }
-            if let Some(artwork) = artwork {
+            if let Some(artwork) = artwork.filter(|_| position == 0 || !front_face_only) {
                 *artist.artworks.entry(artwork).or_default() += 1;
                 let credited = &mut self.artworks[artwork as usize].artists;
                 if !credited.contains(&index) {
@@ -325,6 +372,7 @@ pub(super) mod tests {
             artist_ids: 0,
             illustration,
             released: date(released),
+            layout: None,
         }
     }
 
@@ -521,5 +569,119 @@ pub(super) mod tests {
             ["Bo", "cy", "Ann"]
         );
         assert_eq!(names(catalog.ranked(ArtistSort::Illustrations, 1)), ["Bo"]);
+    }
+
+    /// A double-sided printing whose faces have different painters, exactly as Scryfall ships
+    /// one (Archangel Avacyn // Avacyn, the Purifier, `transform`): the top-level credit is
+    /// the faces' artists joined in face order (`"Nana Qi & GodMachine"`, two ids), there is
+    /// no top-level `illustration_id`, and `map_card` stores the front face's. The front
+    /// painting is the front artist's alone; the back artist keeps the printing.
+    #[test]
+    fn a_double_sided_printings_front_artwork_is_the_front_artists_alone() {
+        let mut catalog = Catalog::default();
+        catalog.push(Printing {
+            artist_ids: 2,
+            layout: Some("transform"),
+            ..printing(
+                1,
+                "Archangel Avacyn // Avacyn, the Purifier",
+                Some("Nana Qi & GodMachine"),
+                Some("front-art"),
+                "2016-04-08",
+            )
+        });
+        // GodMachine's own (single-faced) painting.
+        catalog.push(printing(
+            2,
+            "Solo",
+            Some("GodMachine"),
+            Some("god-art"),
+            "2017-01-01",
+        ));
+
+        assert_eq!(catalog.multi_artist_printings, 1, "two credited artists");
+        let front = catalog.artwork_index["front-art"] as usize;
+        let credited: Vec<&str> = catalog.artworks[front]
+            .artists
+            .iter()
+            .map(|&i| catalog.artists[i as usize].name.as_str())
+            .collect();
+        assert_eq!(credited, ["Nana Qi"], "the back artist didn't paint it");
+
+        let nana = artist(&catalog, "Nana Qi");
+        assert_eq!((nana.printings, nana.illustrations()), (1, 1));
+        let god = artist(&catalog, "GodMachine");
+        assert_eq!(god.printings, 2, "the back face is on the printing");
+        assert_eq!(god.illustrations(), 1, "only their own painting");
+        assert_eq!(year(god.first), Some(2016));
+        let (top, count) = god.top_artwork(&catalog.artworks).unwrap();
+        assert_eq!(
+            (
+                catalog.artworks[top as usize].illustration_id.as_str(),
+                count
+            ),
+            ("god-art", 1)
+        );
+        // Every double-sided layout Scryfall gives no top-level artwork reads the same way.
+        for layout in [
+            "modal_dfc",
+            "reversible_card",
+            "double_faced_token",
+            "art_series",
+        ] {
+            let mut catalog = Catalog::default();
+            catalog.push(Printing {
+                artist_ids: 2,
+                layout: Some(layout),
+                ..printing(1, "x", Some("Ann & Bo"), Some("a"), "2020-01-01")
+            });
+            assert_eq!(artist(&catalog, "Bo").illustrations(), 0, "{layout}");
+            assert_eq!(artist(&catalog, "Bo").printings, 1, "{layout}");
+        }
+    }
+
+    /// One image, one `illustration_id` for the whole card (a split card's two halves, an
+    /// adventure, a flip card, any single-faced co-painting): every credited artist painted
+    /// it, so every one is credited with the artwork.
+    #[test]
+    fn a_single_image_co_credit_credits_the_artwork_to_every_artist() {
+        for layout in [None, Some("normal"), Some("split"), Some("adventure")] {
+            let mut catalog = Catalog::default();
+            // Fire // Ice: "David Martin & Franz Vohwinkel", two ids, one top-level artwork.
+            catalog.push(Printing {
+                artist_ids: 2,
+                layout,
+                ..printing(
+                    1,
+                    "Fire // Ice",
+                    Some("David Martin & Franz Vohwinkel"),
+                    Some("fire-ice"),
+                    "2001-06-04",
+                )
+            });
+            assert_eq!(catalog.artworks[0].artists.len(), 2, "{layout:?}");
+            assert_eq!(
+                artist(&catalog, "Franz Vohwinkel").illustrations(),
+                1,
+                "{layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_layouts_without_a_top_level_artwork_take_the_front_faces() {
+        for layout in [
+            "transform",
+            "modal_dfc",
+            "reversible_card",
+            "double_faced_token",
+            "art_series",
+        ] {
+            assert!(front_face_artwork(Some(layout)), "{layout}");
+        }
+        for layout in ["normal", "split", "flip", "adventure", "meld", "saga", ""] {
+            assert!(!front_face_artwork(Some(layout)), "{layout}");
+        }
+        assert!(!front_face_artwork(None));
     }
 }

@@ -38,6 +38,7 @@ as Tailwind colors):
 | `destructive` | bad / banned / down / dead (stock token, now the only red) | — |
 | `foil` | the gold shimmer marking a *foil printing* (scan surfaces) | warnings — same hue family, different meaning |
 | `rarity-uncommon/rare/mythic` | rarity chips (silver / gold / ember); common stays `bg-muted` | — |
+| `mana-white/blue/black/red/green/multicolor/colorless` (+ `mana-white-edge`, `mana-black-edge`) | colour-identity swatches: the holdings breakdown, the set stats panel, the deck composition bars, the almanac's colour series | state of any kind; the accent |
 | `shadow-card` / `shadow-lift` | resting / hover elevation, theme-swapped (light casts warm ink; dark needs true black at high opacity to read) | ad-hoc `dark:shadow-[…]` literals |
 
 **The chip idiom** (how every status/domain tint is built): `bg-<token>/15` fill,
@@ -47,7 +48,7 @@ color per theme, so no `dark:` companion is ever needed. Solid badges use
 
 **Never hard-code a palette class (`emerald`/`amber`/`red`/…) for state.** The 2026-08
 migration folded ~150 of those onto the tokens above. Deliberately still literal:
-server-supplied MTG mana hexes (`DeckStatBars`), camera-overlay chrome
+camera-overlay chrome
 (`ScanCameraSurface` — composited over live video, theme-independent), the footer's rose
 heart, and `KeywordKindChip`'s taxonomy hues (a candidate for `info`-family tokens later).
 
@@ -59,6 +60,47 @@ it (white or near-black, whichever has the higher WCAG contrast — every preset
 pinned by `binderColor.spec.ts`) and tints by `color-mix(… currentColor …)`, never a token or
 palette class, so it reads on any cover in either theme. Everything around the cover (slots,
 chips off the cover, the "Not in collection" `warning` badge, the `foil` sheen) stays tokens.
+
+## Mana swatches
+
+The seven colour-identity buckets paint from the `--mana-*` tokens, one light/dark pair
+each, through one seam: `lib/holdingBreakdown.ts` (`bucketColor` for the fill, `bucketEdge`
+for the hairline, `swatchStyle` to paint both, `deckStatSwatch` for the deck composition).
+`lib/setStats.ts` and `lib/almanac.ts` take their swatches from it, so a value change in
+`main.css` moves every surface at once. The deck composition's API still ships a literal
+hex per colour (`handlers/decks/analysis/stats.rs` `COLORS` — a theme-less hint for API
+and terminal clients); the SPA ignores it for the six colour keys (`W U B R G C`, mapped in
+`MANA_CODES` — keep it in step with that `COLORS` table) and paints the token instead.
+
+**Rule: ≥ 3:1 against the surface the mark sits on, in both themes** — for a bar that is
+its `bg-muted` track (the stricter of track and `card`). Where a fill can meet it while still
+reading as its colour, shift the fill. The two **poles** can't: a light-mode white that
+clears 3:1 on `muted` is a mid-grey (L ≈ 0.6, indistinguishable from colourless), and so is
+a dark-mode black. So white-in-light and black-in-dark keep an identity fill and draw a
+1px **inset** hairline (`--mana-white-edge` / `--mana-black-edge`, `box-shadow: inset 0 0 0
+1px …` — inset so the bar's length and rounding are the fill's) that clears 3:1 instead;
+each edge token is `transparent` in the theme whose fill already passes. Never fix a pole by
+greying its fill.
+
+Receipts (2026-12, WCAG contrast vs `card` / `muted`):
+
+| Token | Light | Dark |
+|---|---|---|
+| `mana-white` | oklch(0.94 0.035 95) — 1.17 / 1.05, **edge** oklch(0.58 0.03 80) 4.22 / 3.78 | oklch(0.93 0.035 95) — 14.7 / 12.7 |
+| `mana-blue` | oklch(0.623 0.188 259.8) — 3.62 / 3.24 | same — 4.89 / 4.23 |
+| `mana-black` | oklch(0.373 0.034 259.7) — 10.1 / 9.07 | oklch(0.4 0.03 265) — 1.95 / 1.69, **edge** oklch(0.64 0.02 270) 5.34 / 4.62 |
+| `mana-red` | oklch(0.637 0.208 25.3) — 3.70 / 3.31 | same — 4.78 / 4.14 |
+| `mana-green` | oklch(0.6 0.16 148) — 3.63 / 3.24 | oklch(0.723 0.192 149.6) — 7.90 / 6.84 |
+| `mana-multicolor` | oklch(0.635 0.13 85) — 3.41 / 3.05 | oklch(0.795 0.162 86) — 9.37 / 8.11 |
+| `mana-colorless` | oklch(0.6 0.012 286) — 3.89 / 3.48 | oklch(0.712 0.014 286) — 7.02 / 6.08 |
+
+(Before the tokens these were one theme-less hex set — `#e5e7eb` white was 1.09:1 on the
+light track and `#374151` black 1.51:1 on the dark one; light green, gold and colourless
+also missed 3:1.) The mana set is domain-fixed hues, not a categorical chart palette, so it
+is not run through the CVD validator — every bar carries its colour's name as a text label.
+The almanac's own swatches (`HeatGrid`, `AlmanacChartCard`, `YearChart`) still outline the
+white and black series with their `outlined` flag (`ring-muted-foreground/60`, both
+themes) on top of the token fills.
 
 ## Accent presets
 
@@ -124,6 +166,11 @@ when changing values:
   `--primary`/`--background`; the inline FOUC script mirrors `stores/theme.ts`
   (`tcglense_theme` key + `.dark` class).
 - `web/src/components/ui/chart/index.ts` `THEMES` keys off the `.dark` class selector.
+- The mana swatch seam (`lib/holdingBreakdown.ts`): its spec pins the `var(--mana-*)`
+  names and which keys carry an edge; `MANA_CODES` mirrors the deck composition's
+  one-letter keys in `api/src/handlers/decks/analysis/stats.rs` `COLORS` (the hexes there
+  are the API's theme-less hint and need not track the tokens). A new mana token needs its
+  `@theme inline` `--color-mana-*` line, both theme values and a receipts row above.
 - Specs pin status classes (`CardLegalities`, `DeckLegalityBanner`, `ScanMatchPanel`):
   class renames move the specs in lockstep; pure token *value* changes break nothing
   (vitest never computes CSS).

@@ -11,7 +11,8 @@ usePageMeta({
   title: 'Statistics',
   description:
     'The trading-card catalog by the numbers — how each game has grown over time, its record ' +
-    'holders, how the colour pie plays out in the cards, and every function and art tag.',
+    'holders, the colour pie in practice, every function and art tag, reprints, artists, ' +
+    'preconstructed decks and the Commander landscape.',
   canonicalPath: STATS_HUB_PATH,
 })
 </script>
@@ -22,6 +23,6 @@ usePageMeta({
     intro="Pick a game to explore its whole catalog by the numbers."
     :icon="ChartColumn"
     :path-for="statsPath"
-    :blurb="() => 'The game over time, records, the colour pie and the function-tag vocabulary'"
+    :blurb="() => 'Over time, records, colour pie, tags, reprints, artists, precons, commanders'"
   />
 </template>
