@@ -31,6 +31,7 @@ mod expand;
 mod kind;
 mod parse;
 mod store;
+mod walk;
 
 use std::collections::HashSet;
 
@@ -48,6 +49,7 @@ use crate::entities::card;
 use crate::entities::prelude::Card;
 
 pub(crate) use kind::{ArtTags, OracleTags, TagKind, TagMeta};
+pub(crate) use walk::walk_by_tag;
 
 /// Refresh MTG `K` tags from Scryfall, recording status in `ingest_state`.
 ///

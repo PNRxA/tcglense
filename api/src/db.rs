@@ -207,6 +207,15 @@ impl Dialect {
         }
     }
 
+    /// The aggregate joining a group's text values with a separator — called the same way on
+    /// both backends, `f(value, separator)`; the order within a group is unspecified on both.
+    pub fn string_agg_function(self) -> &'static str {
+        match self {
+            Dialect::Sqlite => "group_concat",
+            Dialect::Postgres => "string_agg",
+        }
+    }
+
     /// `game = ?` spelled so SQLite's planner **cannot** use an index on it (`+game`, the
     /// documented unary-plus opt-out), for a scan that keyset-pages a whole game by primary
     /// key (`… AND id > ? ORDER BY id LIMIT n`): with the equality indexable and no

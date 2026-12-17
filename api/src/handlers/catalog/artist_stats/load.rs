@@ -8,11 +8,11 @@
 //!   accumulates). A missing release date falls back to its set's (one read of the game's set
 //!   rows).
 //! - **The tag side** is the game's `art_tags` metadata (one row per tag) and the
-//!   hierarchy-expanded `card_art_tags` mapping, keyset-paged in `(tag_slug,
-//!   illustration_id)` order — the unique `(game, tag_slug, illustration_id)` index's own order,
-//!   so each page is one index range and a tag's rows arrive together. Each row is mapped
-//!   straight to an artwork index (an artwork no listed printing carries is dropped), so the
-//!   strings never accumulate: about 4 bytes per kept mapping row.
+//!   hierarchy-expanded `card_art_tags` mapping, read through the tag engine's one-tag-at-a-time
+//!   walk ([`walk_by_tag`] over [`ArtTags`]): one row per tag, its illustration ids joined,
+//!   keyset-paged by slug along the unique `(game, tag_slug, illustration_id)` index. Each id
+//!   is mapped straight to an artwork index (an artwork no listed printing carries is
+//!   dropped), so the strings never accumulate: about 4 bytes per kept mapping row.
 //! - **The epoch** is a point read of the game's card-data and art-tag `ingest_state` rows,
 //!   plus a fingerprint of the game's foil-★ folds (`COUNT`/`SUM`s over the folded rows) read
 //!   through `m..076`'s partial `folded_onto_id IS NOT NULL` index — a few hundred rows,
@@ -22,14 +22,15 @@
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
-use sea_orm::sea_query::{BinOper, Expr};
+use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
-use crate::entities::prelude::{ArtTag, Card, CardArtTag, CardSet, IngestState};
-use crate::entities::{art_tag, card, card_art_tag, card_set, ingest_state};
+use crate::entities::prelude::{ArtTag, Card, CardSet, IngestState};
+use crate::entities::{art_tag, card, card_set, ingest_state};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
 use crate::handlers::shared::CardResponse;
+use crate::scryfall::tags::{ArtTags, walk_by_tag};
 
 use super::aggregate::{Catalog, Printing, artist_id_count};
 use super::tags::TagMembers;
@@ -212,60 +213,30 @@ pub(super) async fn load_tags(
         });
     }
 
-    let mut after: Option<(String, String)> = None;
-    loop {
-        let mut query = CardArtTag::find()
-            .select_only()
-            .column(card_art_tag::Column::TagSlug)
-            .column(card_art_tag::Column::IllustrationId)
-            .filter(card_art_tag::Column::Game.eq(game));
-        if let Some((slug, illustration)) = &after {
-            // `(tag_slug, illustration_id) > (?, ?)` — a row-value comparison both backends
-            // answer as one range of the unique `(game, tag_slug, illustration_id)` index.
-            query = query.filter(
-                Expr::tuple([
-                    Expr::col(card_art_tag::Column::TagSlug).into(),
-                    Expr::col(card_art_tag::Column::IllustrationId).into(),
-                ])
-                .binary(
-                    BinOper::GreaterThan,
-                    Expr::tuple([Expr::value(slug.clone()), Expr::value(illustration.clone())]),
-                ),
-            );
-        }
-        let page: Vec<(String, String)> = query
-            .order_by_asc(card_art_tag::Column::TagSlug)
-            .order_by_asc(card_art_tag::Column::IllustrationId)
-            .limit(PAGE)
-            .into_tuple()
-            .all(db)
-            .await?;
-        let full = page.len() as u64 == PAGE;
-        for (slug, illustration) in &page {
-            let Some(&artwork) = catalog.artwork_index.get(illustration) else {
+    walk_by_tag::<ArtTags>(db, game, |slug, illustrations| {
+        let mut tag = None;
+        for illustration in illustrations {
+            let Some(&artwork) = catalog.artwork_index.get(*illustration) else {
                 continue;
             };
-            let tag = match by_slug.get(slug) {
+            let tag = *tag.get_or_insert_with(|| match by_slug.get(slug) {
                 Some(&tag) => tag,
                 // A mapping row whose metadata row is missing: list it under its slug.
                 None => {
-                    by_slug.insert(slug.clone(), tags.len());
+                    by_slug.insert(slug.to_string(), tags.len());
                     tags.push(TagMembers {
-                        slug: slug.clone(),
-                        label: slug.clone(),
+                        slug: slug.to_string(),
+                        label: slug.to_string(),
                         ingest_count: 0,
                         artworks: Vec::new(),
                     });
                     tags.len() - 1
                 }
-            };
+            });
             tags[tag].artworks.push(artwork);
         }
-        after = page.into_iter().last();
-        if !full {
-            break;
-        }
-    }
+    })
+    .await?;
     for tag in &mut tags {
         tag.artworks.sort_unstable();
         tag.artworks.dedup();
