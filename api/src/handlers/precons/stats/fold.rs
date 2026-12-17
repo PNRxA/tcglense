@@ -329,7 +329,7 @@ pub(super) fn msrp_cents(msrp: Option<&str>) -> Option<i64> {
 // ---------- Per card ----------
 
 /// One deck-proper precon row joined to its catalog card, as [`CardFold::add_deck`] reads it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CardRow {
     pub card_id: i32,
     pub quantity: i32,

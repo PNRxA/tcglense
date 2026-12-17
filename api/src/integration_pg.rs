@@ -2613,3 +2613,78 @@ async fn life_play_stats_chain_aggregate_on_pg() {
 
     db.teardown().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn tag_swap_leaves_its_tables_all_visible_on_pg() {
+    // The tag ingest's wholesale swap (`scryfall::tags::store::replace_tags`) re-`VACUUM`s
+    // both of its tables after the commit, so their index-only scans (the `otag:`/`art:`
+    // leaves, the tag browse, the stats walks) start heap-free. Observable only on live
+    // Postgres, as `pg_class.relallvisible`: without the pass a freshly loaded (or swapped)
+    // table reads 0 there until autovacuum happens by. Deterministic in a quiet test database
+    // — the pass runs right after its own commit, and since Postgres 14 the visibility
+    // horizon for a user table only counts this database's backends (the harness's own
+    // pool, idle). Loaded twice so the second pass also has the first set's dead tuples to
+    // clear, which is the daily re-import's shape.
+    //
+    // Under `synchronous_commit = off` a `VACUUM` can't mark a page all-visible until the
+    // inserting commit's WAL is flushed, and this small table's whole `VACUUM` finishes inside
+    // `wal_writer_delay` — so on such a cluster this also pins the swap's own synchronous
+    // commit (`catalog::commit_swap_synchronously`); on a default cluster it is moot.
+    use crate::scryfall::tags::{OracleTags, replace_for_test};
+    use sea_orm::{DbBackend, Statement};
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+
+    let targets: Vec<String> = (0..3000).map(|i| format!("oracle-{i:05}")).collect();
+    let all: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let evens: Vec<&str> = all.iter().copied().step_by(2).collect();
+    let odds: Vec<&str> = all.iter().copied().skip(1).step_by(2).collect();
+
+    async fn visibility(conn: &DatabaseConnection, table: &str) -> (i32, i32) {
+        let row = conn
+            .query_one(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT relpages, relallvisible FROM pg_class WHERE relname = $1",
+                [table.into()],
+            ))
+            .await
+            .expect("read pg_class")
+            .expect("the table exists");
+        (
+            row.try_get("", "relpages").expect("relpages"),
+            row.try_get("", "relallvisible").expect("relallvisible"),
+        )
+    }
+
+    for round in 0..2 {
+        let written = replace_for_test::<OracleTags>(
+            conn,
+            &[("removal", &all), ("ramp", &evens), ("draw", &odds)],
+        )
+        .await
+        .expect("swap the tags");
+        assert_eq!(
+            written, 6000,
+            "round {round}: every tagging is a mapping row"
+        );
+
+        for table in ["card_oracle_tags", "oracle_tags"] {
+            let (pages, visible) = visibility(conn, table).await;
+            assert!(
+                pages > 0,
+                "round {round}: {table} was analysed (relpages {pages})"
+            );
+            assert_eq!(
+                visible, pages,
+                "round {round}: every {table} page is all-visible after the swap"
+            );
+        }
+    }
+
+    db.teardown().await;
+}
