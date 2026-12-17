@@ -76,7 +76,9 @@ pub(crate) struct GateGuard {
 /// one value).
 pub(crate) struct EpochMemo<E, T, S = ()> {
     ttl: Duration,
-    entries: Mutex<HashMap<(String, S), Entry<E, T>>>,
+    /// Per game, its sub-keys' entries — nested so a hit borrows the game name (no key
+    /// allocation on the hit path).
+    entries: Mutex<HashMap<String, HashMap<S, Entry<E, T>>>>,
     /// One async compute gate per game, shared by all its sub-keys.
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -111,7 +113,8 @@ where
     ) -> Option<(Arc<T>, Instant)> {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries
-            .get(&(game.to_string(), sub.clone()))
+            .get(game)
+            .and_then(|subs| subs.get(sub))
             .filter(|entry| entry.answers(epoch, now, self.ttl))
             .map(|entry| (entry.value.clone(), entry.read_at))
     }
@@ -134,8 +137,10 @@ where
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .entry(game.to_string())
+            .or_default()
             .insert(
-                (game.to_string(), sub),
+                sub,
                 Entry {
                     epoch,
                     read_at,
@@ -180,7 +185,9 @@ where
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .len()
+            .values()
+            .map(HashMap::len)
+            .sum()
     }
 
     /// The TTL the memo was built with.
@@ -466,6 +473,16 @@ mod tests {
         )
         .await;
         assert!(blocked.is_err(), "sub-key 3 queued on the game's gate");
+        // A hit never touches the gate: a stored sub-key answers while it is held.
+        let (hit, note) = tokio::time::timeout(
+            Duration::from_millis(50),
+            memo.get_or_compute_kept("mtg", 1, Some(1), || keep(99)),
+        )
+        .await
+        .expect("a hit does not queue on the gate")
+        .unwrap();
+        assert_eq!(*hit, [1]);
+        assert!(note.is_none(), "answered from the memo");
         let other = tokio::time::timeout(
             Duration::from_millis(50),
             memo.get_or_compute_kept("pkm", 3, Some(1), || keep(3)),

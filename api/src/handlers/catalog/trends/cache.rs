@@ -181,6 +181,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
+    #[test]
+    fn both_trends_memos_age_out_at_the_body_ttl() {
+        let cache = MarketTrendsCache::default();
+        assert_eq!(cache.bodies.ttl(), BODY_TTL);
+        assert_eq!(cache.references.ttl(), BODY_TTL);
+    }
+
     #[tokio::test]
     async fn the_windows_of_a_game_share_one_reference_per_epoch() {
         let cache = MarketTrendsCache::default();
@@ -236,6 +243,14 @@ mod tests {
         assert_eq!(loads.load(Ordering::SeqCst), 2);
         assert_eq!(date.as_deref(), Some("2026-01-03"));
         assert_eq!(cache.references.len(), 1, "one per game");
+        // A body is stamped with its reference's read time, so it ages out with it.
+        let reference_read_at = cache.references.hit("mtg", &(), &Some(2)).unwrap().1;
+        let body_read_at = cache
+            .bodies
+            .hit("mtg", &MoverWindowSel::Day, &Some(2))
+            .unwrap()
+            .1;
+        assert_eq!(body_read_at, reference_read_at);
     }
 
     #[tokio::test]

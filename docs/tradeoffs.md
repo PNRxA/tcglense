@@ -3626,7 +3626,7 @@ interesting decisions are the ones *not* taken:
 - **A full pass per epoch, folded in Rust**, mirroring the trends' card metadata read: a
   `GROUP BY oracle_id` would need a second pass for the per-printing extremes and hydration,
   and the pass runs at most once per price update (CDN-shielded). The memo is a configuration
-  of the shared epoch memo (`handlers/shared/epoch_memo.rs`), extracted once six features
+  of the shared epoch memo (`handlers/shared/epoch_memo.rs`), extracted once five features
   had hand-copied the trends' original.
 
 ## Images & assets
