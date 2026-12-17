@@ -24,27 +24,22 @@
 //! trustworthy is one reference read plus a baseline slice per window opened (see
 //! `docs/tradeoffs.md` §Market trends for the measured figures).
 //!
-//! **Single-flight per game.** A miss takes the game's compute gate (an async lock held across
-//! the computation) and re-checks the memo under it, so concurrent misses compute once, and at
-//! most one window's computation runs per game at a time — the gate bounds the database work a
-//! cold burst can cause to one computation, and it is what lets the reference be filled and
-//! read without a lock of its own. A hit never touches the gate. A cancelled leader drops the
-//! gate; the next waiter computes instead. A computation error (the reference's load
-//! included) is returned to its caller and never memoised.
+//! **Single-flight per game**, composed from the shared [`EpochMemo`]'s primitives (see that
+//! module for the mechanics and why the TTL backstop and single-flight are there): a miss
+//! takes the game's compute gate on the bodies memo and re-checks under it, so at most one
+//! window's computation runs per game at a time — which is also what lets the reference be
+//! filled and read without a gate of its own. A body is stored with its *reference's* read
+//! time. A computation error (the reference's load included) is returned and never memoised.
 //!
 //! Bounded: one body entry per `(game, window)` — six fixed windows per game — and one
 //! reference per game, replaced (never accumulated) when the epoch moves or it ages out.
-//! Games are validated against the registry before they reach the memo.
-//!
-//! Held per-[`crate::state::AppState`] (like the product card index) because the test suites
-//! build many independent states over independent databases in one process.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::analytics_cache::BODY_TTL;
 use crate::error::AppError;
+use crate::handlers::shared::epoch_memo::EpochMemo;
 use crate::handlers::shared::price_window::MoverWindowSel;
 
 use super::reference::Reference;
@@ -65,55 +60,24 @@ impl TrendBodies {
     }
 }
 
-/// A memoised value, valid for one epoch and at most [`BODY_TTL`] past `read_at`.
-struct Memo<T> {
-    epoch: Option<i64>,
-    /// When the data behind it was read — for a body, its reference's read time, so a body is
-    /// never served longer than the TTL past the latest slice it compared against.
-    read_at: Instant,
-    value: Arc<T>,
-}
-
-impl<T> Memo<T> {
-    /// Whether this memo answers a read at `epoch` made at `now`.
-    fn answers(&self, epoch: Option<i64>, now: Instant) -> bool {
-        self.epoch == epoch && now.saturating_duration_since(self.read_at) < BODY_TTL
-    }
-}
-
-type Key = (String, MoverWindowSel);
-
 /// The memo handle held in [`crate::state::AppState`].
-#[derive(Default)]
 pub struct MarketTrendsCache {
-    entries: Mutex<HashMap<Key, Memo<TrendBodies>>>,
-    /// One shared reference per game.
-    references: Mutex<HashMap<String, Memo<Reference>>>,
-    /// One async compute gate per game.
-    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One computation's bodies per `(game, window)`; its game gate is the trends' gate.
+    bodies: EpochMemo<Option<i64>, TrendBodies, MoverWindowSel>,
+    /// One shared reference per game, filled under the bodies memo's gate.
+    references: EpochMemo<Option<i64>, Reference>,
+}
+
+impl Default for MarketTrendsCache {
+    fn default() -> Self {
+        Self {
+            bodies: EpochMemo::new(BODY_TTL),
+            references: EpochMemo::new(BODY_TTL),
+        }
+    }
 }
 
 impl MarketTrendsCache {
-    fn hit(&self, key: &Key, epoch: Option<i64>) -> Option<Arc<TrendBodies>> {
-        let entries = self.entries.lock().expect("market trends memo mutex");
-        entries
-            .get(key)
-            .filter(|memo| memo.answers(epoch, Instant::now()))
-            .map(|memo| memo.value.clone())
-    }
-
-    /// The game's memoised reference at `epoch`, with when it was read.
-    fn reference_hit(&self, game: &str, epoch: Option<i64>) -> Option<(Arc<Reference>, Instant)> {
-        let references = self
-            .references
-            .lock()
-            .expect("market trends reference mutex");
-        references
-            .get(game)
-            .filter(|memo| memo.answers(epoch, Instant::now()))
-            .map(|memo| (memo.value.clone(), memo.read_at))
-    }
-
     /// The bodies for `(game, window)` at `epoch`, from the memo or computed now (at most once
     /// across concurrent callers of the same game). A computation runs `compute` over the
     /// game's [`Reference`] at `epoch`, built by `load_reference` only when none is memoised.
@@ -131,51 +95,30 @@ impl MarketTrendsCache {
         F: FnOnce(Arc<Reference>) -> Fut,
         Fut: Future<Output = Result<TrendBodies, AppError>>,
     {
-        let key: Key = (game.to_string(), window);
-        if let Some(bodies) = self.hit(&key, epoch) {
+        if let Some((bodies, _)) = self.bodies.hit(game, &window, &epoch) {
             return Ok(bodies);
         }
-        let gate = {
-            let mut gates = self.gates.lock().expect("market trends gates mutex");
-            gates.entry(game.to_string()).or_default().clone()
-        };
-        let _held = gate.lock().await;
+        let _gate = self.bodies.gate(game).await;
         // A leader may have published while this request queued on the gate.
-        if let Some(bodies) = self.hit(&key, epoch) {
+        if let Some((bodies, _)) = self.bodies.hit(game, &window, &epoch) {
             return Ok(bodies);
         }
-        let (reference, read_at) = match self.reference_hit(game, epoch) {
+        let (reference, read_at) = match self.references.hit(game, &(), &epoch) {
             Some(found) => found,
             None => {
                 let read_at = Instant::now();
                 let reference = Arc::new(load_reference().await?);
                 // Replaces the game's previous reference (an older epoch's, or aged out).
                 self.references
-                    .lock()
-                    .expect("market trends reference mutex")
-                    .insert(
-                        game.to_string(),
-                        Memo {
-                            epoch,
-                            read_at,
-                            value: reference.clone(),
-                        },
-                    );
+                    .store(game, (), epoch, read_at, reference.clone());
                 (reference, read_at)
             }
         };
         let bodies = Arc::new(compute(reference).await?);
-        self.entries
-            .lock()
-            .expect("market trends memo mutex")
-            .insert(
-                key,
-                Memo {
-                    epoch,
-                    read_at,
-                    value: bodies.clone(),
-                },
-            );
+        // Stamped with the reference's read time: a body is never served longer than the TTL
+        // past the latest slice it compared against.
+        self.bodies
+            .store(game, window, epoch, read_at, bodies.clone());
         Ok(bodies)
     }
 }
@@ -238,6 +181,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
+    #[test]
+    fn both_trends_memos_age_out_at_the_body_ttl() {
+        let cache = MarketTrendsCache::default();
+        assert_eq!(cache.bodies.ttl(), BODY_TTL);
+        assert_eq!(cache.references.ttl(), BODY_TTL);
+    }
+
     #[tokio::test]
     async fn the_windows_of_a_game_share_one_reference_per_epoch() {
         let cache = MarketTrendsCache::default();
@@ -292,7 +242,15 @@ mod tests {
             .unwrap();
         assert_eq!(loads.load(Ordering::SeqCst), 2);
         assert_eq!(date.as_deref(), Some("2026-01-03"));
-        assert_eq!(cache.references.lock().unwrap().len(), 1, "one per game");
+        assert_eq!(cache.references.len(), 1, "one per game");
+        // A body is stamped with its reference's read time, so it ages out with it.
+        let reference_read_at = cache.references.hit("mtg", &(), &Some(2)).unwrap().1;
+        let body_read_at = cache
+            .bodies
+            .hit("mtg", &MoverWindowSel::Day, &Some(2))
+            .unwrap()
+            .1;
+        assert_eq!(body_read_at, reference_read_at);
     }
 
     #[tokio::test]
@@ -309,7 +267,7 @@ mod tests {
             )
             .await;
         assert!(failed_reference.is_err());
-        assert!(cache.references.lock().unwrap().is_empty());
+        assert_eq!(cache.references.len(), 0);
         let failed = cache
             .get_or_compute(
                 "mtg",

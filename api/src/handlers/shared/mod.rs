@@ -16,6 +16,7 @@ pub(crate) mod cheapest;
 pub(crate) mod combos;
 pub(crate) mod download;
 pub(crate) mod dto;
+pub(crate) mod epoch_memo;
 pub(crate) mod grouping;
 pub(crate) mod holdings;
 pub(crate) mod holdings_adjust;

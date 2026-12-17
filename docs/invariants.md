@@ -4102,11 +4102,11 @@ Rationale: [`tradeoffs.md` § Reprint statistics](./tradeoffs.md#reprint-statist
   — the combo readers' NULL ≠ `[]` stance. The popularity wording is the deck suggestions':
   EDHREC's **global** rank, not strength or synergy.
 - **Computed once per epoch, never per request; the same for every visitor.** One body per game
-  in `AppState::commander_stats` (`commander_stats/cache.rs`, the trends memo pattern cut to one
-  body), keyed on the game's analytics **price epoch** — bumped at the end of every sync tick,
-  which is what rewrites the card rows and imports the combos — with the `BODY_TTL` backstop
-  (a follower's epoch never moves; a degraded epoch keys on the TTL alone), single-flight per
-  game, errors never memoised. The reads are bounded: the keyset-paged prefiltered scan (each
+  in `AppState::commander_stats` (`commander_stats/cache.rs`, a configuration of the shared
+  `handlers/shared/epoch_memo.rs`), keyed on the game's analytics **price epoch** — bumped at
+  the end of every sync tick, which is what rewrites the card rows and imports the combos —
+  with the `BODY_TTL` backstop (a follower's epoch never moves; a degraded epoch keys on the
+  TTL alone), single-flight per game, errors never memoised. The reads are bounded: the keyset-paged prefiltered scan (each
   wide row cut to a compact `Printing` as its page arrives) — a **primary-key walk**: its game
   equality is spelled `Dialect::rowid_scan_game_eq` (`+cards.game = ?` on SQLite), because an
   indexable equality makes SQLite (no `sqlite_stat1`) pick the `(game, …)` index and re-sort the
