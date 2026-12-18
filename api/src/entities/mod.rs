@@ -45,6 +45,7 @@ pub mod precon_deck;
 pub mod precon_deck_card;
 pub mod prelude;
 pub mod price_alert;
+pub mod price_move_notification;
 pub mod print_job;
 pub mod printer;
 pub mod printer_pairing;

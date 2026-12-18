@@ -13,6 +13,7 @@ use crate::entities::{alert_channel, price_alert};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path, Query};
 use crate::handlers::shared::{load_card, load_product, require_game};
+use crate::move_alerts::settings::MoveColumns;
 use crate::notifications::{self, AlertNotification};
 use crate::state::AppState;
 
@@ -188,7 +189,8 @@ fn clean(value: Option<String>) -> Option<String> {
 ///
 /// `PUT /api/alerts/channels` -> replace the caller's notification settings and return them.
 /// The Discord webhook URL is host-allow-listed (`422` if it isn't a discord.com webhook);
-/// Telegram needs both the bot token and the chat id, or neither (`422`).
+/// Telegram needs both the bot token and the chat id, or neither (`422`). The big-move fields
+/// are a patch (omitted = unchanged), each validated to a `422` before anything is written.
 pub async fn set_alert_channels(
     State(state): State<AppState>,
     SessionUser(user): SessionUser,
@@ -222,6 +224,19 @@ pub async fn set_alert_channels(
         .one(&state.db)
         .await?;
 
+    // Big-move settings: each present field validated (a `422` before anything is written)
+    // and applied over what is saved; an omitted one keeps it (the defaults for a new row).
+    let moves = existing
+        .as_ref()
+        .map_or_else(MoveColumns::defaults, MoveColumns::of)
+        .apply(
+            payload.collection_move_enabled,
+            payload.collection_move_percent,
+            payload.collection_move_window_days,
+            payload.collection_move_min_price.as_deref(),
+            payload.collection_move_direction.as_deref(),
+        )?;
+
     match existing {
         Some(row) => {
             let mut active: alert_channel::ActiveModel = row.into();
@@ -233,6 +248,11 @@ pub async fn set_alert_channels(
             active.email_enabled = Set(payload.email_enabled);
             active.sld_release_enabled = Set(payload.sld_release_enabled);
             active.set_release_enabled = Set(payload.set_release_enabled);
+            active.collection_move_enabled = Set(moves.enabled);
+            active.collection_move_percent = Set(moves.percent);
+            active.collection_move_window_days = Set(moves.window_days);
+            active.collection_move_min_price = Set(moves.min_price.clone());
+            active.collection_move_direction = Set(moves.direction.clone());
             active.updated_at = Set(now);
             active.update(&state.db).await?;
         }
@@ -247,6 +267,11 @@ pub async fn set_alert_channels(
                 email_enabled: Set(payload.email_enabled),
                 sld_release_enabled: Set(payload.sld_release_enabled),
                 set_release_enabled: Set(payload.set_release_enabled),
+                collection_move_enabled: Set(moves.enabled),
+                collection_move_percent: Set(moves.percent),
+                collection_move_window_days: Set(moves.window_days),
+                collection_move_min_price: Set(moves.min_price.clone()),
+                collection_move_direction: Set(moves.direction.clone()),
                 created_at: Set(now),
                 updated_at: Set(now),
                 ..Default::default()
@@ -266,6 +291,11 @@ pub async fn set_alert_channels(
         email_available: email_available(&state),
         sld_release_enabled: payload.sld_release_enabled,
         set_release_enabled: payload.set_release_enabled,
+        collection_move_enabled: moves.enabled,
+        collection_move_percent: moves.percent,
+        collection_move_window_days: moves.window_days,
+        collection_move_min_price: moves.min_price,
+        collection_move_direction: moves.direction,
     }))
 }
 

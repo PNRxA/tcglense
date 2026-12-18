@@ -2495,8 +2495,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `build_alert_responses`, `create_alert_for`, `update_alert_for` / `delete_alert_for` after
   `load_alert`), so the validators, the 500-alert cap, ownership (foreign = not found) and the
   re-arm on a changed condition hold unchanged. The channels (`/api/alerts/channels*`: the
-  Discord webhook URL, the Telegram bot token and chat id, the email opt-in, and the release
-  heads-up opt-ins on the same row) are **never** readable or writable through MCP in any form:
+  Discord webhook URL, the Telegram bot token and chat id, the email opt-in, the release
+  heads-up opt-ins and the big-move subscription on the same row) are **never** readable or writable through MCP in any form:
   a tool reports only `delivery_status_for`'s booleans (enabled **and** configured — the
   `notifications::deliver_to_user` gates, also restated by `test_alert_channels`; keep the three
   in step) and the app's alerts URL; no credential, chat id or email address may appear in a
@@ -2592,6 +2592,47 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `/alerts#release-headsups` (`RELEASE_HEADS_UP_ANCHOR` in `lib/releases.ts`, the id the
   alert settings' release section carries; the router scrolls a hash on a new page to its
   element).
+- **Big-move alerts** (`crate::move_alerts`, `MOVE_ALERTS_ENABLED`, reusing
+  `ALERTS_INTERVAL_MINUTES`; leader-gated on its own `db_lock::MOVE_ALERTS`) are a third
+  opt-in on the **same `alert_channels` row** — five `collection_move_*` columns (enabled,
+  default **off**; percent 5–1000, default 25; window exactly 1/7/30 days, default 7; min price
+  a normalised USD string 0–`MAX_THRESHOLD_CENTS`, default `1.00`; direction
+  `up`/`down`/`both`, default `up`) whose vocabulary is written **once**
+  (`move_alerts/settings.rs`, read by both the PUT and the evaluator). They ride `AlertChannels`
+  / `SetAlertChannelsRequest`, so they are session-only and in `INTENTIONALLY_UNDOCUMENTED` like
+  the rest of the row; **no MCP tool reads or writes them** (`security_tests::mcp_alerts` pins
+  that no tool result names them) and the consent wording is untouched (no new power). On PUT
+  they are a **patch** — omitted = keep the saved value — unlike the release flags (which
+  reset to `false` when omitted): a client that predates them must not silently unsubscribe a
+  user. What fires: singles in the **collection only** (never the wish list or sealed), the
+  finishes held (`quantity > 0` regular, `foil_quantity > 0` foil; etched never), **per copy**;
+  `|latest − baseline| ≥ percent × baseline` exactly in integer cents (inclusive), in the
+  user's direction, with `max(baseline, latest) ≥ min price`. `latest` is the trends' own
+  `reference_date` (the completed-capture stamp, else raw `MAX`), the baseline the trends'
+  `snapshot_date` seek at or before `latest − window` — and pairs are formed **only** through
+  the trends' seam (`handlers::catalog::trends::slices::for_each_compared_finish`, the one
+  `guarded_pairs` both surfaces share), so the release-after-baseline and implausible-pair
+  guards can't drift apart; release dates there are **every** printing's
+  (`load_card_releases`, folded foil-★ included — a held ★ is its own card id with its own
+  history), not `catalog_cards`'. It **reads history, never the live column**, and writes no
+  price and no `updated_at` (§ the evaluator narrowing above is untouched). Scale: one shared
+  map per `(game, window)` — the pairs that moved ≥ `MIN_PERCENT` — computed lazily for windows
+  in use and cached in the task loop's `PassState` until the game's latest capture moves;
+  subscribers keyset-paged by `alert_channels.id` (2,000 a page), per subscriber the narrow
+  holdings columns intersected in Rust; nothing is transactional, so no connection is held
+  across a send. **Incremental:** a game gets a full pass when its latest capture differs from
+  the last *completed* pass's; otherwise only rows with `updated_at ≥` the last completed
+  pass's start; a pass completes only with every read ok and no `Delivery::Failed`
+  (`notifications::deliver_to_user_outcome` — `NoChannel` is not a failure), else it re-runs
+  next tick (the cooldown keeps that idempotent); a restart or a lost lease starts empty = full.
+  **Delivery:** one digest per subscriber per game per pass (`fold::digest`, ≤ 10 named lines,
+  body ≤ 1,700 chars for Discord's 2,000), latched in `price_move_notifications` (one row per
+  `(user, game, card_id, finish)`, `card_id` FK-less, user cascade) **only after a channel
+  accepted it** — every mover it covers, the "…and N more" included. **Cooldown:** a row whose
+  `as_of_date > latest − window` suppresses that card + finish either way; rows older than 60
+  days are pruned each pass. Couplings: a new `alert_channels` writer of these columns goes
+  through `MoveColumns::apply`; a change to what the trends compare changes the alerts too
+  (intended); a new holdings surface is not a big-move candidate unless added here.
 
 ## Thermal printers
 

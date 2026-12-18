@@ -284,6 +284,14 @@ async fn an_api_token_is_refused_by_every_session_only_route() {
         get_with_bearer("/api/auth/oauth-grants", &token),
         delete_with_bearer(&format!("/api/auth/oauth-grants/{grant_id}"), &token),
         get_with_bearer("/api/alerts", &token),
+        // The channel settings, big-move subscription included, stay session-only too.
+        get_with_bearer("/api/alerts/channels", &token),
+        json_with_bearer(
+            "PUT",
+            "/api/alerts/channels",
+            &token,
+            json!({ "collection_move_enabled": true, "collection_move_percent": 10 }),
+        ),
     ];
     for request in requests {
         let label = format!("{} {}", request.method(), request.uri());

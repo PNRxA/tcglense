@@ -101,6 +101,8 @@ mod m20240101_000098_create_binder_tables;
 mod m20240101_000099_create_binder_reservations;
 mod m20240101_000100_add_life_events_session_counter_index;
 mod m20240101_000101_create_printer_tables;
+mod m20240101_000102_add_collection_move_alert_settings;
+mod m20240101_000103_create_price_move_notifications;
 
 #[cfg(test)]
 pub(crate) use m20240101_000023_consolidate_foil_star_holdings::consolidate_foil_star_holdings;
@@ -212,6 +214,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000099_create_binder_reservations::Migration),
             Box::new(m20240101_000100_add_life_events_session_counter_index::Migration),
             Box::new(m20240101_000101_create_printer_tables::Migration),
+            Box::new(m20240101_000102_add_collection_move_alert_settings::Migration),
+            Box::new(m20240101_000103_create_price_move_notifications::Migration),
         ]
     }
 }

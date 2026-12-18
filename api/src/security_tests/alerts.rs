@@ -61,6 +61,18 @@ async fn alerts_are_session_only_and_reject_api_keys() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = send(&app, get_with_bearer("/api/alerts/channels", &key)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    // Nor can it subscribe the user to big-move alerts (a channel-row setting).
+    let (status, _, _) = send(
+        &app,
+        json_with_bearer(
+            "PUT",
+            "/api/alerts/channels",
+            &key,
+            json!({ "collection_move_enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -381,4 +393,124 @@ async fn release_opt_ins_default_off_and_round_trip() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(channels["sld_release_enabled"], true);
     assert_eq!(channels["set_release_enabled"], false);
+}
+
+#[tokio::test]
+async fn big_move_settings_default_off_round_trip_and_survive_an_omitting_client() {
+    let app = test_app_with_catalog().await;
+    let (access, _) = register(&app, "alerts-moves@example.com", PW).await;
+
+    // No row yet: the subscription is off with the documented defaults.
+    let (status, _, channels) = send(&app, get_with_bearer("/api/alerts/channels", &access)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(channels["collection_move_enabled"], false);
+    assert_eq!(channels["collection_move_percent"], 25);
+    assert_eq!(channels["collection_move_window_days"], 7);
+    assert_eq!(channels["collection_move_min_price"], "1.00");
+    assert_eq!(channels["collection_move_direction"], "up");
+
+    // Saved, normalised, and read back.
+    let (status, _, saved) = send(
+        &app,
+        json_with_bearer(
+            "PUT",
+            "/api/alerts/channels",
+            &access,
+            json!({
+                "collection_move_enabled": true,
+                "collection_move_percent": 40,
+                "collection_move_window_days": 30,
+                "collection_move_min_price": "2.5",
+                "collection_move_direction": "both",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved:?}");
+    assert_eq!(saved["collection_move_min_price"], "2.50");
+    let (_, _, channels) = send(&app, get_with_bearer("/api/alerts/channels", &access)).await;
+    assert_eq!(channels["collection_move_enabled"], true);
+    assert_eq!(channels["collection_move_percent"], 40);
+    assert_eq!(channels["collection_move_window_days"], 30);
+    assert_eq!(channels["collection_move_min_price"], "2.50");
+    assert_eq!(channels["collection_move_direction"], "both");
+
+    // An older client that only knows the channel fields never resets the subscription.
+    let (status, _, _) = send(
+        &app,
+        json_with_bearer(
+            "PUT",
+            "/api/alerts/channels",
+            &access,
+            json!({ "email_enabled": false }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, channels) = send(&app, get_with_bearer("/api/alerts/channels", &access)).await;
+    assert_eq!(channels["collection_move_enabled"], true);
+    assert_eq!(channels["collection_move_percent"], 40);
+    assert_eq!(channels["collection_move_direction"], "both");
+
+    // Turning it off keeps the tuning.
+    let (status, _, saved) = send(
+        &app,
+        json_with_bearer(
+            "PUT",
+            "/api/alerts/channels",
+            &access,
+            json!({ "collection_move_enabled": false }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["collection_move_enabled"], false);
+    assert_eq!(saved["collection_move_window_days"], 30);
+}
+
+#[tokio::test]
+async fn big_move_settings_reject_each_invalid_value_before_writing() {
+    let app = test_app_with_catalog().await;
+    let (access, _) = register(&app, "alerts-moves-bad@example.com", PW).await;
+    for bad in [
+        json!({ "collection_move_percent": 4 }),
+        json!({ "collection_move_percent": 1001 }),
+        json!({ "collection_move_window_days": 14 }),
+        json!({ "collection_move_window_days": 0 }),
+        json!({ "collection_move_min_price": "-1" }),
+        json!({ "collection_move_min_price": "lots" }),
+        json!({ "collection_move_min_price": "1000000.01" }),
+        json!({ "collection_move_direction": "sideways" }),
+    ] {
+        let mut body = bad.clone();
+        // Paired with a valid opt-in so a refusal provably writes nothing.
+        body["collection_move_enabled"] = json!(true);
+        let (status, _, response) = send(
+            &app,
+            json_with_bearer("PUT", "/api/alerts/channels", &access, body),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{bad}: {response:?}"
+        );
+    }
+    let (_, _, channels) = send(&app, get_with_bearer("/api/alerts/channels", &access)).await;
+    assert_eq!(
+        channels["collection_move_enabled"], false,
+        "nothing was written"
+    );
+    // A wrong JSON type is a client error too, never a silent default.
+    let (status, _, _) = send(
+        &app,
+        json_with_bearer(
+            "PUT",
+            "/api/alerts/channels",
+            &access,
+            json!({ "collection_move_percent": "25" }),
+        ),
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}");
 }

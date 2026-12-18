@@ -37,7 +37,7 @@ use std::collections::HashMap;
 
 /// Integer USD cents. `i64` holds any plausible card or product price with room to sum a whole
 /// catalog many times over.
-pub(super) type Cents = i64;
+pub(crate) type Cents = i64;
 
 /// How many movers each list keeps (the page shows the first few and expands to the rest).
 pub(super) const TOP_N: usize = 25;
@@ -79,14 +79,14 @@ pub(super) const IMPLAUSIBLE_RATIO: Cents = 500;
 
 /// A calendar date as days since 0001-01-01 (`chrono`'s `num_days_from_ce`): a 4-byte release
 /// date the shared reference can hold per printing.
-pub(super) type Day = i32;
+pub(crate) type Day = i32;
 
 /// Stands for an unknown release date in [`CardMeta`]: before every baseline, so compared.
 const UNKNOWN_DAY: Day = Day::MIN;
 
 /// An ISO `YYYY-MM-DD` date (or a datetime's leading date) as a [`Day`]; `None` when absent or
 /// unparseable — an unknown release date, which is compared.
-pub(super) fn parse_day(date: Option<&str>) -> Option<Day> {
+pub(crate) fn parse_day(date: Option<&str>) -> Option<Day> {
     let date = date?.trim();
     let date = date.get(..10).unwrap_or(date);
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
@@ -108,14 +108,14 @@ const RARITY_ORDER: [&str; 6] = ["common", "uncommon", "rare", "mythic", "specia
 /// A stored slice price in cents. `i32` (up to ~$21M) rather than [`Cents`] so a slice row is
 /// 20 bytes, not 40: the latest slice is held for a whole price epoch (`trends/reference.rs`),
 /// ~100k rows for Magic. The loader drops a price that doesn't fit, like any absurd one.
-pub(super) type SliceCents = i32;
+pub(crate) type SliceCents = i32;
 
 /// One entity's priced finishes on one snapshot date (`None` = unpriced that day).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct SliceRow {
-    pub(super) id: i32,
-    pub(super) usd: Option<SliceCents>,
-    pub(super) foil: Option<SliceCents>,
+pub(crate) struct SliceRow {
+    pub(crate) id: i32,
+    pub(crate) usd: Option<SliceCents>,
+    pub(crate) foil: Option<SliceCents>,
 }
 
 /// The catalog side a singles comparison is grouped by: each **listed** printing's set and
@@ -207,16 +207,16 @@ impl CardMetaBuilder {
 /// The sealed side's release dates: `(product id, release day)` for every product whose date
 /// is known, sorted by id. A product absent from it has no known date and is compared.
 #[derive(Debug, Default)]
-pub(super) struct ReleaseDays {
+pub(crate) struct ReleaseDays {
     rows: Vec<(i32, Day)>,
 }
 
 impl ReleaseDays {
     /// No known release dates (nothing is excluded by date).
-    pub(super) const EMPTY: Self = Self { rows: Vec::new() };
+    pub(crate) const EMPTY: Self = Self { rows: Vec::new() };
 
     /// Build from `(id, release day)` rows in any order (a repeated id keeps its first).
-    pub(super) fn from_rows(rows: impl IntoIterator<Item = (i32, Day)>) -> Self {
+    pub(crate) fn from_rows(rows: impl IntoIterator<Item = (i32, Day)>) -> Self {
         let mut rows: Vec<_> = rows.into_iter().collect();
         rows.sort_by_key(|row| row.0);
         rows.dedup_by_key(|row| row.0);
@@ -351,6 +351,56 @@ fn for_each_pair(prev: &[SliceRow], now: &[SliceRow], mut f: impl FnMut(&SliceRo
             }
         }
     }
+}
+
+/// Merge-join two id-sorted slices under the **entity** guards, calling `f` for every entity
+/// compared: a singles entity must be a listed printing ([`CardMeta`]; a folded foil-★ variant
+/// or a row gone since the snapshot is skipped whole) and `f` gets its `(set, rarity)` grouping;
+/// any entity released strictly after `baseline` is skipped whole (its baseline price was
+/// preorder pricing). The per-finish guard is [`finishes`]. The one place pairs are formed, so
+/// [`rank_series`] and [`for_each_compared_finish`] can never disagree about what is compared.
+fn guarded_pairs(
+    prev: &[SliceRow],
+    now: &[SliceRow],
+    catalog: Catalog<'_>,
+    baseline: Day,
+    mut f: impl FnMut(&SliceRow, &SliceRow, Option<(u32, u32)>),
+) {
+    for_each_pair(prev, now, |p, n| {
+        let (grouping, released) = match catalog {
+            Catalog::Singles(meta) => match meta.lookup(p.id) {
+                Some((set, rarity, released)) => (Some((set, rarity)), Some(released)),
+                // Not a listed printing (a folded foil-★ variant, or gone): skip it whole.
+                None => return,
+            },
+            Catalog::Sealed(releases) => (None, releases.get(p.id)),
+        };
+        // Released after the baseline: its baseline price was preorder pricing. Skip it whole.
+        if released.is_some_and(|day| day > baseline) {
+            return;
+        }
+        f(p, n, grouping);
+    });
+}
+
+/// Every finish two id-sorted slices compare, under **both** of the trends' guards — the
+/// release guard over `releases` (an id absent from it has no known date and is compared) and
+/// the implausible-pair guard — as `(id, foil, prev cents, now cents)`, a flat pair included.
+/// Unlike a singles [`rank_series`] there is no listed-printing filter: the caller decides
+/// which ids matter. The seam the big-move alerts ([`crate::move_alerts`]) form their pairs
+/// through, so an alert and the market trends never disagree about a glitch or a preorder.
+pub(crate) fn for_each_compared_finish(
+    prev: &[SliceRow],
+    now: &[SliceRow],
+    releases: &ReleaseDays,
+    baseline: Day,
+    mut f: impl FnMut(i32, bool, Cents, Cents),
+) {
+    guarded_pairs(prev, now, Catalog::Sealed(releases), baseline, |p, n, _| {
+        for (foil, before, after) in finishes(p, n) {
+            f(p.id, foil, before, after);
+        }
+    });
 }
 
 /// The finishes priced at both anchors whose pair is plausible ([`implausible`]), regular
@@ -521,20 +571,7 @@ pub(super) fn rank_series(
     let mut rarities: HashMap<u32, Stats> = HashMap::new();
     let mut sets: HashMap<u32, Stats> = HashMap::new();
 
-    for_each_pair(prev, now, |p, n| {
-        let (grouping, released) = match catalog {
-            Catalog::Singles(meta) => match meta.lookup(p.id) {
-                Some((set, rarity, released)) => (Some((set, rarity)), Some(released)),
-                // Not a listed printing (a folded foil-★ variant, or gone): skip it whole.
-                None => return,
-            },
-            Catalog::Sealed(releases) => (None, releases.get(p.id)),
-        };
-        // Released after the baseline: its baseline price was preorder pricing. Skip it whole.
-        if released.is_some_and(|day| day > baseline) {
-            return;
-        }
-
+    guarded_pairs(prev, now, catalog, baseline, |p, n, grouping| {
         if let Some(m) = best_abs(p.id, p, n) {
             if m.change > 0 {
                 gainers.push(m);

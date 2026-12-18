@@ -27,4 +27,27 @@ sld_release_enabled: boolean,
 /**
  * Whether the user opted into a heads-up the day before a **new set** releases.
  */
-set_release_enabled: boolean, };
+set_release_enabled: boolean, 
+/**
+ * Whether the user opted into **big-move alerts**: a digest when a card they own (in the
+ * collection — not the wish list, not sealed) moves by at least
+ * `collection_move_percent` over `collection_move_window_days`. Off by default.
+ */
+collection_move_enabled: boolean, 
+/**
+ * The big-move threshold in whole percent, 5–1000. Default 25.
+ */
+collection_move_percent: number, 
+/**
+ * The big-move window in days: 1, 7 or 30. Default 7.
+ */
+collection_move_window_days: number, 
+/**
+ * The big-move price floor, a USD decimal string (2 dp): a move counts only when the
+ * higher of its two prices reaches it. Default `"1.00"`.
+ */
+collection_move_min_price: string, 
+/**
+ * Which way a big move must go: `"up"` (default), `"down"` or `"both"`.
+ */
+collection_move_direction: string, };

@@ -558,6 +558,8 @@ async fn no_tool_result_carries_a_delivery_credential() {
                 "telegram_bot_token": BOT_TOKEN,
                 "telegram_chat_id": CHAT_ID,
                 "email_enabled": true,
+                "collection_move_enabled": true,
+                "collection_move_percent": 40,
             }),
         ),
     )
@@ -614,6 +616,11 @@ async fn no_tool_result_carries_a_delivery_credential() {
         ] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
+        // The big-move subscription is a channel-row setting too: never in a tool result.
+        assert!(
+            !text.contains("collection_move"),
+            "big-move settings leaked: {text}"
+        );
     }
 
     // A paused channel is reported as not delivering, still without its settings.

@@ -708,6 +708,14 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   heads-ups). Secret Lair drop dates are derived from the drop's cards' `released_at`; set dates
   come from `card_sets.released_at`. Edge-triggered (each heads-up sent once per user per
   release). See `api/.env.example`.
+- **Big-move alerts:** `MOVE_ALERTS_ENABLED` (`true`; a background task that compares each
+  game's latest complete card-price capture with the baseline capture of every window a user
+  subscribed to and delivers one digest per user when cards they own moved by at least their
+  percentage — per-user, opt-in, in their notification settings — over the same channels as
+  price alerts. Its own switch, independent of `ALERTS_ENABLED` and `RELEASE_ALERTS_ENABLED`;
+  it runs on `ALERTS_INTERVAL_MINUTES`, and a tick between two captures only evaluates users
+  whose settings changed. Set `false` to stop all big-move alerts). Reads history only — it
+  never writes a price. See `api/.env.example`.
 - **Web:** `VITE_API_URL` (default empty → relative `/api`, via the dev proxy).
   (The Turnstile site key is no longer a web build var — it's the API's runtime
   `TURNSTILE_SITE_KEY`, fetched by the SPA from `GET /api/config`.)

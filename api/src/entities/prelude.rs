@@ -44,6 +44,7 @@ pub use super::play_seat::Entity as PlaySeat;
 pub use super::precon_deck::Entity as PreconDeck;
 pub use super::precon_deck_card::Entity as PreconDeckCard;
 pub use super::price_alert::Entity as PriceAlert;
+pub use super::price_move_notification::Entity as PriceMoveNotification;
 pub use super::print_job::Entity as PrintJob;
 pub use super::printer::Entity as Printer;
 pub use super::printer_pairing::Entity as PrinterPairing;

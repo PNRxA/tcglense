@@ -68,6 +68,20 @@ use crate::scryfall::format_date;
 use crate::state::AppState;
 
 pub use cache::MarketTrendsCache;
+
+/// The whole-day slice seam the **big-move alerts** ([`crate::move_alerts`]) share with the
+/// trends: the latest completely captured date and the baseline seek, the keyset slice read,
+/// every printing's release date, and the one pair-forming function that applies both noise
+/// guards (released after the baseline, implausible pair). Re-exported rather than copied so a
+/// change to what "comparable" means lands on both surfaces at once.
+pub(crate) mod slices {
+    pub(crate) use super::load::{
+        History, load_card_releases, load_slice, reference_date, snapshot_date,
+    };
+    pub(crate) use super::rank::{
+        Cents, Day, ReleaseDays, SliceRow, for_each_compared_finish, parse_day,
+    };
+}
 pub use dto::{
     MarketTotal, MarketTrends, SealedTrends, SinglesTrends, TrendBucket, TrendCardMover,
     TrendProductMover, TrendSet, TrendStats,

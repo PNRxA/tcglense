@@ -766,6 +766,55 @@ fn spawn_release_notifications(
     });
 }
 
+/// Periodic big-move evaluation ([`crate::move_alerts`]): every `interval_minutes` (the
+/// price-alert interval — captures land at most daily, and a pass between two captures only
+/// evaluates subscribers whose settings changed) the evaluator compares each game's latest
+/// complete card-price capture against each subscribed window's baseline and delivers one
+/// digest per subscriber. The [`crate::move_alerts::PassState`] cursor lives here, across ticks:
+/// a restart or a leadership change starts it empty (one full pass). The first tick fires
+/// immediately; an overrun tick is skipped. Leader-gated with its own lock key so a
+/// multi-replica deployment delivers each digest once. Only spawned when `MOVE_ALERTS_ENABLED`.
+fn spawn_move_alerts(
+    db: DatabaseConnection,
+    notify_http: Client,
+    email: Arc<Emailer>,
+    public_site_url: String,
+    email_globally_enabled: bool,
+    interval_minutes: u64,
+    database_url: String,
+) {
+    tokio::spawn(async move {
+        let period = Duration::from_secs(interval_minutes.max(1).saturating_mul(60));
+        let mut ticker = tokio::time::interval(period);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pass_state = crate::move_alerts::PassState::default();
+        loop {
+            ticker.tick().await;
+            let Some(lease) = crate::db_lock::AdvisoryLock::try_acquire(
+                &db,
+                &database_url,
+                crate::db_lock::MOVE_ALERTS,
+            )
+            .await
+            else {
+                tracing::debug!("big-move alert tick skipped: another replica is evaluating");
+                // Another replica delivers meanwhile; whatever this one remembers may be stale,
+                // so the next pass it leads is a full one (the ledger dedups).
+                pass_state = crate::move_alerts::PassState::default();
+                continue;
+            };
+            let delivering = crate::move_alerts::Delivering {
+                notify_http: &notify_http,
+                emailer: &email,
+                email_globally_enabled,
+                public_site_url: &public_site_url,
+            };
+            crate::move_alerts::evaluate_all(&db, &delivering, &mut pass_state, Utc::now()).await;
+            lease.release().await;
+        }
+    });
+}
+
 /// Spawn all background tasks: the refresh-token pruner (always) plus, depending on
 /// config, either the offline dummy-catalog seed or the periodic card-data sync.
 ///
@@ -819,6 +868,21 @@ pub async fn start(state: &AppState, http: &Client) {
             state.email.clone(),
             state.config.public_site_url.clone(),
             state.config.alerts_email_enabled,
+            state.config.database_url.clone(),
+        );
+    }
+
+    // Big-move alerts (a card you own moved X% over a window): reads the alert channels, the
+    // card price history, the collection and its own ledger, so it runs in every mode (a no-op
+    // until a user opts in). Its own switch; it shares the price-alert interval.
+    if state.config.move_alerts_enabled {
+        spawn_move_alerts(
+            state.db.clone(),
+            state.notify_http.clone(),
+            state.email.clone(),
+            state.config.public_site_url.clone(),
+            state.config.alerts_email_enabled,
+            state.config.alerts_interval_minutes,
             state.config.database_url.clone(),
         );
     }

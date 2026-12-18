@@ -284,6 +284,14 @@ pub struct Config {
     /// Independent of [`Self::alerts_enabled`] so a deployment can run one without the other.
     /// Set `false` to stop all release heads-ups. **Not** a secret.
     pub release_alerts_enabled: bool,
+    /// Master switch for the **big-move alerts** background task ([`crate::move_alerts`]).
+    /// Default `true`: the task periodically compares each game's two whole-day card-price
+    /// captures and delivers a digest to users who opted in (per-user, in their notification
+    /// settings) when a card they own moved by their percentage over their window, over the
+    /// same channels as price alerts. Runs on [`Self::alerts_interval_minutes`]. Independent
+    /// of [`Self::alerts_enabled`] and [`Self::release_alerts_enabled`]. Set `false` to stop
+    /// all big-move alerts. **Not** a secret.
+    pub move_alerts_enabled: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -379,6 +387,7 @@ impl std::fmt::Debug for Config {
             .field("alerts_email_enabled", &self.alerts_email_enabled)
             .field("alerts_interval_minutes", &self.alerts_interval_minutes)
             .field("release_alerts_enabled", &self.release_alerts_enabled)
+            .field("move_alerts_enabled", &self.move_alerts_enabled)
             .finish()
     }
 }
@@ -1086,6 +1095,9 @@ impl Config {
         // Release heads-ups (Secret Lair drops + new sets) — on by default, its own switch so
         // it can run independently of price alerts.
         let release_alerts_enabled = env_bool("RELEASE_ALERTS_ENABLED", true);
+        // Big-move alerts (a card you own moved X% over a window) — on by default, its own
+        // switch like the release heads-ups; it reuses the price-alert interval.
+        let move_alerts_enabled = env_bool("MOVE_ALERTS_ENABLED", true);
 
         if let Err(message) = validate_public_auth_posture(
             &host,
@@ -1157,6 +1169,7 @@ impl Config {
             alerts_email_enabled,
             alerts_interval_minutes,
             release_alerts_enabled,
+            move_alerts_enabled,
         }
     }
 
