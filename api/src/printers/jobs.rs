@@ -276,7 +276,9 @@ pub async fn claim_next(
 }
 
 /// The raster of the printer's own job in state `sent`, or `None` (another printer's,
-/// unknown, not claimed, finished, or its bytes already dropped).
+/// unknown, not claimed, finished, its bytes already dropped, or claimed
+/// [`super::SENT_RASTER_TTL`] ago or more — the TTL is enforced **in this read's own
+/// predicate**, so the bytes stop being served on time whether or not the prune has run).
 pub async fn sent_raster(
     db: &DatabaseConnection,
     printer_id: i32,
@@ -288,6 +290,7 @@ pub async fn sent_raster(
         .filter(print_job::Column::Id.eq(job_id))
         .filter(print_job::Column::PrinterId.eq(printer_id))
         .filter(print_job::Column::Status.eq(PrintJobStatus::Sent.as_str()))
+        .filter(print_job::Column::SentAt.gt(Utc::now() - super::SENT_RASTER_TTL))
         .into_tuple()
         .one(db)
         .await?;

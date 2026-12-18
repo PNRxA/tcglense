@@ -1,10 +1,11 @@
 //! The in-process wake-up behind the device's long poll (`GET …/jobs/next?wait=`).
 //!
 //! One [`Notify`] per printer that has a poll waiting, held weakly in the map so it goes
-//! away with its last waiter. An enqueue (or an unpair) on this instance wakes the waiters
-//! at once; the poll also re-checks the database on a short period, so a job queued through
-//! another instance of a multi-instance deploy is still picked up within that period. No
-//! database connection is held while waiting — each check is its own pooled query.
+//! away with its last waiter. An enqueue (or an unpair or a password reset) on this instance
+//! wakes the waiters at once; the poll also re-checks the database on a short period, so a
+//! job queued through another instance of a multi-instance deploy is still picked up within
+//! that period. No database connection is held while waiting — each check is its own pooled
+//! query.
 
 use std::{
     collections::HashMap,

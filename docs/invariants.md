@@ -2640,7 +2640,9 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   the account's jobs, printers (killing their tokens) and every pairing it approved —
   including one approved but not yet collected, so the device's next poll is a 401.
   Unpairing one printer (`DELETE /api/printers/{id}`) is the same delete scoped to it; both
-  wake a waiting long poll, which re-checks the printer and answers **401**. Account
+  wake a waiting long poll (the sweep returns the removed printer ids, which the reset
+  handler wakes once its transaction commits), which re-checks the printer and answers
+  **401**. Account
   deletion is the `ON DELETE CASCADE` from `users`.
 - **Delivery is at most once; the TTL is enforced where jobs are read.** The claim
   (`jobs::claim_next`) is a conditional `UPDATE … SET status = 'sent' WHERE status =
@@ -2648,8 +2650,10 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   re-delivered (a device that dies mid-print leaves the job `sent`; the user re-queues).
   A queued job past `JOB_TTL` (10 min) is never delivered whether or not the prune has run
   (the predicate is in the claim, the cancel and the queue-cap count; the list shows it
-  `expired`). The raster is readable only by its own printer while the job is `sent`, and
-  its bytes are set to NULL on every terminal transition (ack, cancel, expiry) and
+  `expired`). The raster is readable only by its own printer while the job is `sent` and
+  for less than `SENT_RASTER_TTL` (10 min) after the claim — that bound is in the read's own
+  predicate (`jobs::sent_raster`), so it holds before the prune drops the bytes — and its
+  bytes are set to NULL on every terminal transition (ack, cancel, expiry) and by the prune
   `SENT_RASTER_TTL` after a claim; rows are deleted 24 h after creation. `prune` (in the
   6-hourly maintenance, and every 5 minutes while enabled) only bounds storage.
 - **The raster is validated, never interpreted.** The SPA composes the 1-bit, 384-dot
@@ -2664,7 +2668,7 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   25 s; it arms the per-printer `Notify` (`printers::signals`) **before** each claim
   attempt, then sleeps on it or a 5 s re-check (the re-check is what makes a job queued on
   another instance of a multi-instance deploy arrive), each check its own pooled query. An
-  enqueue or unpair on this instance wakes it at once.
+  enqueue, unpair or password reset on this instance wakes it at once.
 - **Rate limiting.** Four per-IP classes, all failing open like every limiter:
   `IpRoute::PrinterPair` (`/device/pair`, 10/min — a row per call), `PrinterToken`
   (`/device/token`, 120/min), `PrinterDevice` (the job routes, 300/min — a NAT of printers)

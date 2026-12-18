@@ -52,13 +52,21 @@ export function levelBounds(luminance: ArrayLike<number>, clip: number): [number
 }
 
 /**
+ * The narrowest levels range worth stretching. A near-uniform crop (mostly-white art, a flat
+ * fill) puts both clip bounds on one level; stretching that would map it to black, so below
+ * this span the levels step is skipped and the art keeps its own tones.
+ */
+export const MIN_LEVELS_SPAN = 32
+
+/**
  * Shape 0..255 luminance into 0..1 tone (1 = white) for the ditherer: levels stretch, then
  * contrast, then gamma lift. Pure; returns a new array.
  */
 export function applyTone(luminance: ArrayLike<number>, tone: ToneOptions): Float32Array {
   const out = new Float32Array(luminance.length)
-  const [low, high] = tone.clip > 0 ? levelBounds(luminance, tone.clip) : [0, 255]
-  const span = Math.max(1, high - low)
+  let [low, high] = tone.clip > 0 ? levelBounds(luminance, tone.clip) : [0, 255]
+  if (high - low < MIN_LEVELS_SPAN) [low, high] = [0, 255]
+  const span = high - low
   for (let i = 0; i < out.length; i++) {
     let v = ((luminance[i] ?? 255) - low) / span
     v = (v - 0.5) * tone.contrast + 0.5

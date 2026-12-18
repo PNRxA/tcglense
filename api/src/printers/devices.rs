@@ -4,7 +4,7 @@
 use chrono::Utc;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
-    TransactionTrait, sea_query::Expr,
+    QuerySelect, TransactionTrait, sea_query::Expr,
 };
 
 use super::PRINTER_TOKEN_PREFIX;
@@ -122,11 +122,19 @@ pub async fn unpair(
 /// Unpair **every** printer of the account and drop every pairing it approved (exchanged or
 /// not), in the caller's connection — the password reset folds this into the transaction
 /// that bumps the session generation and revokes keys and OAuth grants, so a printer paired
-/// during a compromise does not survive recovery. Returns the number of printers removed.
+/// during a compromise does not survive recovery. Returns the ids of the printers removed, so
+/// the caller can wake their waiting long polls once its transaction commits (like unpair).
 pub async fn revoke_all_for_user<C: ConnectionTrait>(
     db: &C,
     user_id: i32,
-) -> Result<u64, AppError> {
+) -> Result<Vec<i32>, AppError> {
+    let ids: Vec<i32> = Printer::find()
+        .select_only()
+        .column(printer::Column::Id)
+        .filter(printer::Column::UserId.eq(user_id))
+        .into_tuple()
+        .all(db)
+        .await?;
     PrintJob::delete_many()
         .filter(print_job::Column::UserId.eq(user_id))
         .exec(db)
@@ -135,11 +143,11 @@ pub async fn revoke_all_for_user<C: ConnectionTrait>(
         .filter(printer_pairing::Column::UserId.eq(user_id))
         .exec(db)
         .await?;
-    let removed = Printer::delete_many()
+    Printer::delete_many()
         .filter(printer::Column::UserId.eq(user_id))
         .exec(db)
         .await?;
-    Ok(removed.rows_affected)
+    Ok(ids)
 }
 
 /// Whether a printer polled within [`super::ONLINE_WINDOW_SECS`] of `now`.

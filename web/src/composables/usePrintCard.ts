@@ -91,6 +91,9 @@ export function usePrintSubmit() {
   const copies = ref(1)
   const queued = ref<PrintJob | null>(null)
   const submitError = ref<string | null>(null)
+  // Set synchronously on entry, so a second submit in the same tick (before the mutation
+  // reports pending) is refused too.
+  let inFlight = false
 
   function reset() {
     queued.value = null
@@ -99,11 +102,16 @@ export function usePrintSubmit() {
     create.reset()
   }
 
+  /**
+   * Enqueue one job. A no-op while a submit is in flight or once a job is queued (until
+   * `reset`): after queueing, the dialog's form keeps a text field, so Enter would otherwise
+   * re-submit and print a duplicate.
+   */
   async function submit(print: RenderedPrint, cardId: string | null) {
     const target = printer.value
-    if (!target) return
+    if (!target || inFlight || create.isPending.value || queued.value) return
+    inFlight = true
     submitError.value = null
-    queued.value = null
     try {
       queued.value = await create.mutateAsync({
         printerId: target.id,
@@ -119,6 +127,8 @@ export function usePrintSubmit() {
       prefs.remember(target.id)
     } catch (err) {
       submitError.value = printErrorMessage(err)
+    } finally {
+      inFlight = false
     }
   }
 

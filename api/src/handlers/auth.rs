@@ -1019,8 +1019,13 @@ pub async fn reset_password(
     // a `tcgp_` token resolves only on its printer row, so a printer paired during the
     // compromise is unpaired by the same all-or-nothing transaction. (No-op when the
     // feature is off and the tables are empty.)
-    crate::printers::devices::revoke_all_for_user(&txn, user_id).await?;
+    let unpaired = crate::printers::devices::revoke_all_for_user(&txn, user_id).await?;
     txn.commit().await?;
+    // Like an unpair: end any device long poll waiting on this instance now that the rows
+    // are gone (after the commit, so the woken poll's re-check sees them gone).
+    for printer_id in unpaired {
+        state.printer_signals.wake(printer_id);
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }

@@ -3322,8 +3322,9 @@ With neither parameter, the whole raster (`size` bytes, ≤ 76,800). With either
 `offset` defaults to 0 and `limit` defaults to — and is capped at — 16,384 bytes; the
 response may be shorter than `limit` at the end. An `offset` **at or past the end is
 `416`** with `Content-Range: bytes */<size>` (so read while `offset < size`). `404` unless
-the job is this printer's and in state `sent` (claimed and not yet acknowledged), or once
-its bytes were dropped (10 minutes after the claim).
+the job is this printer's and in state `sent` (claimed and not yet acknowledged) — and
+`404` from 10 minutes after the claim, enforced in the read itself whether or not the prune
+has dropped the bytes yet.
 
 **5. `POST /jobs/{id}/ack`** — Bearer `tcgp_…`. Body
 `{ "status": "printed" | "failed", "detail": "optional, ≤ 200 characters" }` → `204`. Only

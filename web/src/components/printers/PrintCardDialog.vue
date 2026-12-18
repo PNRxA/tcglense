@@ -60,8 +60,10 @@ const canPrint = computed(
   () => Boolean(rendered.value && printer.value) && !submitting.value && !queued.value,
 )
 
+// Enter in the Copies field submits the form even after the Print button is gone (a queued
+// job), so the guard lives here and in `submit`, not on the button alone.
 function onPrint() {
-  if (rendered.value) void submit(rendered.value, props.card.id)
+  if (canPrint.value && rendered.value) void submit(rendered.value, props.card.id)
 }
 </script>
 

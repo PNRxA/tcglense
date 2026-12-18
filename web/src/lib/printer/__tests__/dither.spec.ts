@@ -27,6 +27,37 @@ describe('applyTone', () => {
   })
 })
 
+describe('applyTone on near-uniform art', () => {
+  // When ≥ 99 % of pixels share a level, both clip bounds land on it; stretching a zero-width
+  // range used to map the whole art box to solid black.
+  it('keeps an all-white crop white', () => {
+    const bits = ditherLuminance(
+      Array.from({ length: 64 * 64 }, () => 255),
+      64,
+      64,
+    ).bits
+    expect(blackShare(bits)).toBe(0)
+  })
+
+  it('keeps a 99.5 %-white crop almost white', () => {
+    const lum = Array.from({ length: 1000 }, () => 255)
+    for (let i = 0; i < 5; i++) lum[i * 200] = 0
+    expect(blackShare(ditherLuminance(lum, 40, 25).bits)).toBeLessThan(0.02)
+  })
+
+  it('does not print a uniform mid-grey as solid black', () => {
+    const share = blackShare(
+      ditherLuminance(
+        Array.from({ length: 64 * 64 }, () => 128),
+        64,
+        64,
+      ).bits,
+    )
+    expect(share).toBeGreaterThan(0.05)
+    expect(share).toBeLessThan(0.7)
+  })
+})
+
 describe('atkinsonDither', () => {
   it('keeps pure white white and pure black black', () => {
     expect(blackShare(atkinsonDither(new Float32Array(64).fill(1), 8, 8).bits)).toBe(0)

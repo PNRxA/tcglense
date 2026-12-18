@@ -565,6 +565,54 @@ async fn a_password_reset_unpairs_every_printer_and_spends_uncollected_pairings(
 }
 
 #[tokio::test]
+async fn a_password_reset_ends_a_waiting_long_poll_at_once() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "reset-poll@example.com", PW).await;
+    let (_, token) = paired_printer(&app, &session, "198.51.100.42").await;
+
+    let (status, _, _) = send(
+        &app,
+        json_post(
+            "/api/auth/forgot-password",
+            json!({ "email": "reset-poll@example.com" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let reset_token = latest_email_token(&app, "reset-poll@example.com").await;
+    // A 20 s wait; the poll otherwise re-checks only every 5 s.
+    let router = app.router.clone();
+    let poll_token = token.clone();
+    let poll = tokio::spawn(async move {
+        send(
+            &router,
+            get_with_bearer("/api/printers/device/jobs/next?wait=20", &poll_token),
+        )
+        .await
+    });
+    let started = std::time::Instant::now();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let (status, _, body) = send(
+        &app,
+        json_post(
+            "/api/auth/reset-password",
+            json!({ "token": reset_token, "password": "new-password-456" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body:?}");
+
+    let (status, _, _) = tokio::time::timeout(std::time::Duration::from_secs(5), poll)
+        .await
+        .expect("woken well before the wait")
+        .expect("poll task");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Before the poll's first 5 s re-check: the reset woke it.
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+}
+
+#[tokio::test]
 async fn the_device_classes_are_limited_per_ip_with_retry_after() {
     let app = printer_app().await;
     for _ in 0..10 {

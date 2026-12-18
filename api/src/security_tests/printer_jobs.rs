@@ -353,6 +353,40 @@ async fn jobs_are_delivered_oldest_first_and_a_printer_reaches_only_its_own() {
 }
 
 #[tokio::test]
+async fn a_claimed_jobs_raster_is_not_served_past_its_ttl_even_before_the_prune() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "sent-ttl@example.com", PW).await;
+    let (printer_id, token) = paired_printer(&app, &session, "198.51.100.86").await;
+
+    let (_, job) = enqueue(&app, &session, printer_id, job_body(1)).await;
+    let job_id = next(&app, &token).await["id"].as_i64().unwrap();
+    assert_eq!(job["id"].as_i64(), Some(job_id));
+    let uri = format!("/api/printers/device/jobs/{job_id}/raster");
+    let (status, _, _) = send_bytes(&app, get_with_bearer(&uri, &token)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Claimed longer ago than SENT_RASTER_TTL: a 404 at once, though the bytes are still
+    // stored (no prune has run).
+    PrintJob::update_many()
+        .col_expr(
+            print_job::Column::SentAt,
+            Expr::value(Utc::now() - crate::printers::SENT_RASTER_TTL - Duration::seconds(1)),
+        )
+        .filter(print_job::Column::Id.eq(job_id as i32))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    let row = PrintJob::find_by_id(job_id as i32)
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.raster.is_some());
+    let (status, _, _) = send_bytes(&app, get_with_bearer(&uri, &token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn a_long_poll_is_woken_by_an_enqueue_and_bounded_by_its_wait() {
     let app = printer_app().await;
     let (session, _) = register(&app, "poll@example.com", PW).await;
