@@ -129,8 +129,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   seats to the roster) and starting a table's life-counter game — **taking an assistant seat of its own at the user's online play
   tables and playing it against them**, and creating, changing and deleting price alerts — and,
   on a deployment with printers on, listing the user's thermal printers and **printing cards on
-  them** (`list_printers`, `print_card`; `PRINTER_ACCESS`, appended only when
-  `printers_enabled`)); for `api`, **every `AuthUser` route** (read — the
+  them** (`list_printers`, `print_card`; `PRINTER_ACCESS`, appended only when the consent
+  preview's own `printers` field — `Config::printers_enabled`, never the separately fetched
+  `/api/config` — is true)); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, binders, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -973,6 +974,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   charges `/import`, `/import/csv` and `/import/text` alike), `import_deck` (`DECK_IMPORT`) and
   `create_deck` **with `from_opening`** (`OPENING_DECK` — the REST `…/from-opening` save is
   Import; `create_deck` otherwise, `from_precon` included, matches General routes and charges
+  nothing) and `print_card` (`PRINT` — the REST card print is Import; `list_printers` charges
   nothing).
   `get_import_job`, `export_deck`, `copy_deck` and the deck reads match General routes and
   charge nothing. The charge comes after the
@@ -2626,8 +2628,9 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   print, the raw-raster enqueue and cancel are `WritableUser` (a read-only key or `read` grant
   is **403** `read_only_credential`). Because those reach delegated credentials, the OAuth
   consent wording covers them — `oauthConsent.ts` `PRINTER_ACCESS`, appended by
-  `accessDescriptions(kind, { printers })` only on a deployment with `printers_enabled` (§ OAuth
-  authorization server). A foreign/unknown printer or job is **404** on every route, checked
+  `accessDescriptions(kind, { printers })` only when the consent preview's `printers` field
+  (`Config::printers_enabled`, sent with the consent data itself, never read from `/api/config`)
+  is true (§ OAuth authorization server). A foreign/unknown printer or job is **404** on every route, checked
   before any rendering.
 - **One renderer, on the server.** Every card print — the SPA's dialog, its preview, the REST
   `POST /api/printers/{id}/print`, the MCP `print_card` tool — goes through one core,

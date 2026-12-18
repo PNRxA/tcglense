@@ -421,7 +421,8 @@ Validation order (RFC 6749 §4.1.2.1):
   "client": { "name": "Claude", "redirect_host": "claude.ai", "loopback": false },
   "scopes": ["read", "write"],
   "resource": "https://tcglense.com/api/mcp",
-  "resource_kind": "mcp"
+  "resource_kind": "mcp",
+  "printers": false
 }
 ```
 
@@ -430,6 +431,9 @@ Validation order (RFC 6749 §4.1.2.1):
 to; `loopback` flags a loopback URI (an app on the user's machine). `scopes` is the
 normalised requested set. `resource` is the canonical URL the token will be bound to and
 `resource_kind` (TS `OAuthResourceKind`) says which it is: `"mcp"` or `"api"`.
+`printers` is `Config::printers_enabled`: whether the grant also covers the printer routes
+and tools, so the page words printing. It rides the preview — never `/api/config`, fetched
+separately and possibly late or failed — so the wording can't render without it.
 
 A client error (validation step 2):
 
@@ -723,7 +727,7 @@ Show the user the link and the mode instead, or paste the collection's export as
 preview it."; `import_deck`: "preview is not available for a link import: nothing was fetched
 or created. Show the user the link and the provider instead, or paste the deck's export as
 content to preview it". **An undeclared argument on a write tool is refused, never ignored:**
-`preview` (any value) on one of the other forty-one write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
+`preview` (any value) on one of the other forty-two write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
 preview (it does not take `preview`), so nothing was changed. Show the user exactly what the
 call will change, get their explicit confirmation, then call <tool> again without `preview`."
 — any other key a write tool's input schema does not list (a misspelled `previw`) is `isError`
@@ -1093,7 +1097,7 @@ import will be removed from the collection, the preview's `removed_cards`), `imp
 `DECK_IMPORT_CONFIRMATION` (for pasted content a preview first and the deck it returned — name,
 card count, the cards left out; for a link the source and that the deck keeps the provider's
 name — and that calling it again creates a second deck). The two imports are
-the only tools of the one hundred marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the one hundred and two marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).

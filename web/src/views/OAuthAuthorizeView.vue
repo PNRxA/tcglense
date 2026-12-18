@@ -14,7 +14,6 @@ import {
 import OAuthClientHost from '@/components/oauth/OAuthClientHost.vue'
 import OAuthClientName from '@/components/oauth/OAuthClientName.vue'
 import { useOAuthAuthorize } from '@/composables/useOAuthAuthorize'
-import { usePrintersEnabled } from '@/composables/usePublicConfig'
 import {
   accessDescriptions,
   CONNECTED_APPS_PATH,
@@ -56,11 +55,11 @@ const kindLine = computed(() =>
 )
 // What the app can see is granted either way, so it is shown once, above the choice; the
 // choice is only whether it may also change things (each level a lead + compact list).
-// A deployment with printers on also grants printing (and says so).
-const printersEnabled = usePrintersEnabled()
+// A deployment with printers on also grants printing (and says so). The flag rides the
+// preview itself, so the wording can never render without it.
 const descriptions = computed(() =>
   accessDescriptions(consent.value?.resource_kind ?? 'mcp', {
-    printers: printersEnabled.value,
+    printers: consent.value?.printers ?? false,
   }),
 )
 const choices = computed(

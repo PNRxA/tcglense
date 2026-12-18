@@ -258,9 +258,9 @@ fn layout_name(c: &mut Cursor<'_>, face: &PrintFace) {
         c.inner()
     };
     let tops = c.paragraph(&name_runs, name_font, name_width);
-    let line_runs = place_runs(&cost_runs, cost_font, c.measure);
-    let cost_x = c.left() + c.inner() - cost_width;
     if side_by_side {
+        let line_runs = place_runs(&cost_runs, cost_font, c.measure);
+        let cost_x = c.left() + c.inner() - cost_width;
         let lh = c.line_height(name_font);
         c.place_line(
             &line_runs,
@@ -270,9 +270,15 @@ fn layout_name(c: &mut Cursor<'_>, face: &PrintFace) {
             lh,
         );
     } else {
-        let (y, lh) = (c.y, c.line_height(cost_font));
-        c.place_line(&line_runs, cost_font, cost_x, y, lh);
-        c.y += lh;
+        // Below the name, each line right-aligned — and wrapped, so a cost wider than the
+        // strip (an absurd `{X}{X}…`) takes more lines rather than running off the paper:
+        // a card is refused when too long, never truncated.
+        let lh = c.line_height(cost_font);
+        for line in wrap_rich(&cost_runs, c.inner(), cost_font, c.measure) {
+            let (x, y) = (c.left() + c.inner() - line.width, c.y);
+            c.place_line(&line.runs, cost_font, x, y, lh);
+            c.y += lh;
+        }
     }
 }
 
@@ -496,6 +502,51 @@ mod tests {
         plan.faces[0].oracle_text = Some("word ".repeat(2000));
         let TooLong(rows) = fit_card_layout(&plan, &Mono, &[]).expect_err("too long");
         assert!(rows > 1600, "{rows}");
+    }
+
+    /// Every op's horizontal extent stays on the paper.
+    fn assert_on_paper(layout: &Layout) {
+        for op in &layout.ops {
+            match op {
+                DrawOp::Symbol { x, size, .. } => {
+                    assert!(*x >= 0.0 && x + size <= PRINT_WIDTH, "{op:?}")
+                }
+                DrawOp::Text {
+                    x,
+                    align: Align::Left,
+                    ..
+                } => assert!(*x >= 0.0 && *x < PRINT_WIDTH, "{op:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_cost_wider_than_the_strip_wraps_instead_of_running_off_the_paper() {
+        let mut plan = bear();
+        plan.faces[0].mana_cost = Some("{X}".repeat(60));
+        let layout = fit_card_layout(&plan, &Mono, &[]).expect("fits");
+        assert_on_paper(&layout);
+        let symbols: Vec<f32> = layout
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Symbol { cy, .. } => Some(*cy),
+                _ => None,
+            })
+            .collect();
+        // Every symbol is drawn, over several lines.
+        assert_eq!(symbols.len(), 60);
+        assert!(symbols.iter().any(|cy| *cy != symbols[0]));
+
+        // Text in a cost (a split card's ` // `, an unknown token) wraps the same way.
+        plan.faces[0].mana_cost = Some(format!("{} // {}", "{W}".repeat(30), "Z".repeat(80)));
+        let layout = fit_card_layout(&plan, &Mono, &[]).expect("fits");
+        assert_on_paper(&layout);
+
+        // So long it cannot fit one strip even at the compact size: refused, never clipped.
+        plan.faces[0].mana_cost = Some("{X}".repeat(5000));
+        fit_card_layout(&plan, &Mono, &[]).expect_err("too long");
     }
 
     #[test]

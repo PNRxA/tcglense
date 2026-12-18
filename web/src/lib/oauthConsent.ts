@@ -270,7 +270,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
 
 /**
  * The thermal-printer powers a grant gets — only on a deployment that runs printers
- * (`printers_enabled` in `/api/config`), so they are worded only there. Turning printers on
+ * (`printers` on the consent preview itself, never the separately fetched `/api/config`),
+ * so they are worded only there. Turning printers on
  * later extends existing grants, as every release that adds a delegated route or tool does.
  */
 export const PRINTER_ACCESS = {
@@ -288,7 +289,7 @@ export const PRINTER_ACCESS = {
   },
 } as const satisfies Record<OAuthResourceKind, { read: string; write: string }>
 
-/** Deployment features that add powers to a grant (from the public config). */
+/** Deployment features that add powers to a grant (from the consent preview). */
 export interface ConsentFeatures {
   printers?: boolean
 }

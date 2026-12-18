@@ -138,6 +138,11 @@ pub enum OAuthAuthorizePreview {
         /// Which resource that is: `"mcp"` (an assistant talking to the MCP endpoint) or
         /// `"api"` (an app calling the REST API, e.g. the command-line client).
         resource_kind: OAuthAudience,
+        /// Whether this deployment runs thermal printers (`PRINTERS_ENABLED`), so the grant
+        /// also covers the printer routes and tools. Sent with the consent data itself —
+        /// never read from a separate config call — so the consent wording that must cover
+        /// every power the grant gets can never render without it.
+        printers: bool,
     },
     Redirect {
         /// Who asked and where the error would be delivered — the same summary the
@@ -178,12 +183,13 @@ fn client_summary(
     }
 }
 
-fn consent(request: &ValidatedAuthorization) -> OAuthAuthorizePreview {
+fn consent(request: &ValidatedAuthorization, printers: bool) -> OAuthAuthorizePreview {
     OAuthAuthorizePreview::Consent {
         client: client_summary(&request.client, &request.redirect_uri),
         scopes: request.scope.tokens(),
         resource: request.resource.clone(),
         resource_kind: request.audience,
+        printers,
     }
 }
 
@@ -210,7 +216,7 @@ pub async fn authorize_preview(
 ) -> Result<Json<OAuthAuthorizePreview>, AppError> {
     let checked = oauth::authorize::validate(&state.db, &state.config, params.as_request()).await?;
     Ok(Json(match checked {
-        CheckedAuthorization::Valid(request) => consent(&request),
+        CheckedAuthorization::Valid(request) => consent(&request, state.config.printers_enabled),
         CheckedAuthorization::Redirect(err) => client_error(err),
     }))
 }

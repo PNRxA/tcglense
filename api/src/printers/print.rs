@@ -98,16 +98,23 @@ pub async fn require_printer(
 }
 
 /// Run CPU-bound render work on the blocking pool, bounded by [`RENDER_LIMIT`].
+///
+/// The permit moves into the blocking closure, so it is held exactly as long as the render
+/// runs: a request dropped mid-render (a client hang-up) can't release it early while the
+/// blocking task keeps going, which would let more than the cap run at once.
 async fn on_render_pool<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, AppError> {
-    let _permit = RENDER_LIMIT
+    let permit = RENDER_LIMIT
         .acquire()
         .await
         .map_err(|_| AppError::Internal("render limiter closed".to_string()))?;
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|err| AppError::Internal(format!("print render task failed: {err}")))
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("print render task failed: {err}")))
 }
 
 fn too_long(TooLong(rows): TooLong) -> AppError {
@@ -239,5 +246,27 @@ mod tests {
         assert_eq!(check_copies(Some(10)).ok(), Some(10));
         assert!(check_copies(Some(0)).is_err());
         assert!(check_copies(Some(11)).is_err());
+    }
+
+    /// A request dropped mid-render must not hand its permit back while the blocking render
+    /// still runs — the permit lives in the blocking closure, not the async future.
+    #[tokio::test]
+    async fn a_dropped_request_keeps_its_permit_until_the_render_ends() {
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
+        let request = tokio::spawn(on_render_pool(move || {
+            started_tx.send(()).ok();
+            finish_rx.recv().ok();
+        }));
+        tokio::task::spawn_blocking(move || started_rx.recv())
+            .await
+            .expect("join")
+            .expect("the render started");
+        // The client hangs up: the request future is dropped while the render still runs.
+        request.abort();
+        let _ = request.await;
+        // Other tests may hold permits too; this render's own must still be one of them.
+        assert!(RENDER_LIMIT.available_permits() < 4);
+        finish_tx.send(()).ok();
     }
 }

@@ -683,6 +683,7 @@ async fn preview_describes_the_consent_screen() {
             "scopes": ["read", "write"],
             "resource": RESOURCE,
             "resource_kind": "mcp",
+            "printers": false,
         })
     );
 
@@ -713,6 +714,21 @@ async fn preview_describes_the_consent_screen() {
     )
     .await;
     assert_eq!(body["kind"], "consent");
+}
+
+/// The consent wording must cover every power the grant gets, and on a deployment with
+/// printers on that includes printing: the preview itself says so (`printers: true`), so the
+/// page can never render a consent screen without knowing — no separate config call to lose.
+#[tokio::test]
+async fn preview_says_when_the_grant_also_covers_printers() {
+    let app = super::printers::printer_app_with(true).await;
+    let (session, _) = register(&app, "preview-printers@example.com", PW).await;
+    let client_id = new_client(&app, REDIRECT).await;
+
+    let (status, body) = preview(&app, &session, params(&client_id)).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body["kind"], "consent");
+    assert_eq!(body["printers"], true);
 }
 
 #[tokio::test]

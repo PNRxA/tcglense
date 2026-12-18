@@ -364,17 +364,57 @@ async fn with_the_flag_off_the_print_routes_and_tools_do_not_exist() {
     crate::catalog::seed_all(&app.state.db).await;
     let (session, _) = register(&app, "print-off@example.com", PW).await;
     let key = key_of(&app, &session, "read_write").await;
+    // The user has no printer, so a registered `/print` would 404 too — with the handler's
+    // "printer not found". With the flag off it must be the router's own unmatched 404: the
+    // very answer a path that never existed gets.
     for (method, path) in [
         ("GET", "/api/printers/preview?card_id=dummy-dmb-0001"),
         ("POST", "/api/printers/1/print"),
         ("POST", "/api/printers/1/test-print"),
     ] {
-        let (status, _, _) = send(
+        let (status, headers, body) = send(
             &app,
             json_with_bearer(method, path, &key, json!({ "card_id": CARD })),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+        let (unknown_status, unknown_headers, unknown_body) = send(
+            &app,
+            json_with_bearer(
+                method,
+                "/api/printers-never-a-route",
+                &key,
+                json!({ "card_id": CARD }),
+            ),
+        )
+        .await;
+        assert_eq!(unknown_status, StatusCode::NOT_FOUND);
+        assert_eq!(body, unknown_body, "{method} {path}");
+        assert_eq!(
+            headers.get("cache-control"),
+            unknown_headers.get("cache-control"),
+            "{method} {path}"
+        );
+        assert!(
+            !body.to_string().contains("printer"),
+            "{method} {path}: {body:?}"
+        );
+    }
+    // The control: with the flag on, the same printer-less user's print is the handler's
+    // 404, which the assertion above tells apart from the router's.
+    let on = print_app(false).await;
+    let (on_session, _) = register(&on, "print-on@example.com", PW).await;
+    for path in ["/api/printers/1/print", "/api/printers/1/test-print"] {
+        let (status, _, body) = send(
+            &on,
+            json_with_bearer("POST", path, &on_session, json!({ "card_id": CARD })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(
+            body.to_string().contains("printer not found"),
+            "{path}: {body:?}"
+        );
     }
     let (_, _, listed) = send(&app, legacy(&key, "tools/list", json!({}))).await;
     let names: Vec<&str> = listed["result"]["tools"]
@@ -456,6 +496,9 @@ async fn mcp_print_card_needs_write_scope_and_its_declared_arguments() {
     let (printer_id, _) = paired_printer(&app, &session, "198.51.100.66").await;
     let args = json!({ "printer_id": printer_id, "card_id": CARD });
 
+    // `list_printers` is a read: a read-only key lists the printer.
+    let listed = structured(&call(&app, &read, "list_printers", json!({})).await);
+    assert_eq!(listed["printers"][0]["printer_id"], json!(printer_id));
     let message = tool_error(&call(&app, &read, "print_card", args.clone()).await);
     assert!(message.contains("read-only"), "{message}");
     let mut with_preview = args.clone();
