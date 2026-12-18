@@ -275,4 +275,22 @@ describe('resource-kind wording', () => {
     // The API grant's lists already cover account settings: no "not granted" line.
     expect(api.notGranted).toBeUndefined()
   })
+
+  it('words the printer powers only on a deployment with printers on', () => {
+    for (const kind of ['mcp', 'api'] as const) {
+      const off = accessDescriptions(kind)
+      expect(levelText(off.write).toLowerCase()).not.toContain('printer')
+      const on = accessDescriptions(kind, { printers: true })
+      expect(levelText(on.read)).toContain('thermal printers')
+      expect(levelText(on.write)).toContain('Print cards')
+      expect(levelText(on.write)).toContain('pair or unpair')
+      expect(on.write.items.length).toBe(off.write.items.length + 1)
+      expect(on.write.items.length).toBeLessThanOrEqual(7)
+      // The base wording is untouched.
+      expect(on.read.items.slice(0, -1)).toEqual(off.read.items)
+    }
+    expect(levelText(accessDescriptions('mcp', { printers: true }).write)).toContain(
+      'paper comes out',
+    )
+  })
 })

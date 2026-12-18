@@ -99,7 +99,8 @@ their prices and analysis), the user's collection, wish list, decks and price al
 what another player shares publicly under their handle; track games on the life counter; \
 and, with the user's confirmation, add or remove collection and wish-list cards and sealed \
 products, import cards and decks, create, copy, edit and delete decks, their sections and \
-folders, change what the user shares and manage price alerts, through the Model Context \
+folders, change what the user shares, manage price alerts and print cards on a paired \
+thermal printer (where the instance enables printers), through the Model Context \
 Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
 an OAuth access token issued for the resource `{origin}/api/mcp`.",
         license(name = "See repository")
@@ -330,6 +331,14 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::tools::leagues::attach_match,
         crate::handlers::tools::leagues::delete_match,
         crate::handlers::tools::leagues::start_match,
+        // --- Thermal printers (opt-in): list, print a server-rendered card, preview, test print, raw raster, queue ---
+        crate::handlers::printers::list_printers,
+        crate::handlers::printers::print_card,
+        crate::handlers::printers::preview_print,
+        crate::handlers::printers::test_print,
+        crate::handlers::printers::list_print_jobs,
+        crate::handlers::printers::enqueue_print_job,
+        crate::handlers::printers::cancel_print_job,
         // --- Public sharing (issues #361/#362/#363): handle-keyed public collection + decks ---
         crate::handlers::sharing::public_profile,
         crate::handlers::sharing::public_list,
@@ -400,6 +409,7 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         (name = "Preconstructed decks", description = "The published decklists that shipped with a set — Commander/Planeswalker/Challenger decks, Jumpstart themes, intro packs — and copying one into your own decks. Secret Lair drops are excluded: a drop is a product's contents, not a deck (see the sealed product endpoints)."),
         (name = "Public sharing", description = "Read-only, handle-addressed views of a user's public collection + decks (no authentication)."),
         (name = "Tools", description = "Play aids backed by the signed-in user's own rows — the life counter (tracked games, seats, life history, per-deck records) and leagues (a roster, rounds of pairings, and standings derived from the life-counter games) (requires an API key)."),
+        (name = "Printers", description = "Thermal token printers paired to the account (opt-in: every route is a 404 unless the instance enables printers). List printers and their recent jobs, print a catalog card — rendered on the server for the 58 mm strip — preview exactly what it would print, queue a test print or your own 1-bit raster, and cancel a queued job. Pairing, renaming and unpairing a printer are done in the app (session only)."),
         (name = "API keys", description = "Mint, list, and revoke the personal API keys that authenticate the public API."),
     )
 )]
@@ -735,13 +745,10 @@ mod coverage_drift {
             "/api/auth/oauth-grants/{id}",
             "revoke one approved OAuth client; SPA session flow",
         ),
-        // --- Thermal token printers (`PRINTERS_ENABLED`, opt-in). The user routes are
-        //     `SessionUser` (SPA session flow); the device routes are the printer firmware's
+        // --- Thermal token printers (`PRINTERS_ENABLED`, opt-in). Pairing, rename and unpair
+        //     are `SessionUser` (SPA session flow — a delegated credential never pairs or
+        //     unpairs a device; listing and printing are documented); the device routes are the printer firmware's
         //     own protocol (`tcgp_` tokens only), specified in docs/api-contracts.md. ---
-        (
-            "/api/printers",
-            "the SPA's list of paired printers; SPA session flow, opt-in",
-        ),
         (
             "/api/printers/pairing/preview",
             "the SPA's printer-pairing code preview; SPA session flow, opt-in",
@@ -753,14 +760,6 @@ mod coverage_drift {
         (
             "/api/printers/{id}",
             "rename / unpair a printer; SPA session flow, opt-in",
-        ),
-        (
-            "/api/printers/{id}/jobs",
-            "a printer's print queue (list / enqueue a raster); SPA session flow, opt-in",
-        ),
-        (
-            "/api/printers/{id}/jobs/{job_id}",
-            "cancel a queued print job; SPA session flow, opt-in",
         ),
         (
             "/api/printers/device/pair",

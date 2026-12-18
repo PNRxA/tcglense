@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, ref } from 'vue'
-import type { Printer, PrintJob } from '@/lib/api'
-import type { RenderedPrint } from '@/lib/printer/canvas'
+import type { Printer, PrintCardResponse } from '@/lib/api'
 
 // After a job is queued the dialog drops its Print button but keeps a form with one text field
 // (Copies), so Enter implicitly submits again. `submit` itself must refuse while a job is in
@@ -24,7 +23,8 @@ const mutation = vi.hoisted(() => ({
 
 vi.mock('@/composables/printerQueries', () => ({
   usePrinters: () => ({ printers: computed(() => [PRINTER]), query: {} }),
-  useCreatePrintJobMutation: () => {
+  useTestPrintMutation: () => ({}),
+  usePrintCardMutation: () => {
     const isPending = ref(false)
     return {
       isPending,
@@ -49,12 +49,7 @@ vi.mock('@/stores/printerPreferences', () => ({
 
 const { usePrintSubmit } = await import('@/composables/usePrintCard')
 
-const PRINT = {
-  title: 'Llanowar Elves',
-  raster: { width: 384, height: 8, bytes: new Uint8Array(384) },
-} as unknown as RenderedPrint
-
-const JOB = { id: 7 } as unknown as PrintJob
+const JOB = { job: { id: 7 } } as unknown as PrintCardResponse
 
 beforeEach(() => {
   mutation.mutateAsync.mockReset().mockResolvedValue(JOB)
@@ -64,18 +59,18 @@ beforeEach(() => {
 describe('usePrintSubmit', () => {
   it('queues once and ignores a re-submit after the job is queued', async () => {
     const { submit, queued } = usePrintSubmit()
-    await submit(PRINT, 'card-1')
+    await submit('mtg', 'card-1')
     expect(queued.value).toEqual(JOB)
-    await submit(PRINT, 'card-1')
+    await submit('mtg', 'card-1')
     expect(mutation.mutateAsync).toHaveBeenCalledTimes(1)
   })
 
   it('ignores a second submit while the first is still in flight', async () => {
-    let resolve!: (job: PrintJob) => void
+    let resolve!: (job: PrintCardResponse) => void
     mutation.mutateAsync.mockReturnValueOnce(new Promise((r) => (resolve = r)))
     const { submit } = usePrintSubmit()
-    const first = submit(PRINT, 'card-1')
-    await submit(PRINT, 'card-1')
+    const first = submit('mtg', 'card-1')
+    await submit('mtg', 'card-1')
     resolve(JOB)
     await first
     expect(mutation.mutateAsync).toHaveBeenCalledTimes(1)
@@ -84,12 +79,26 @@ describe('usePrintSubmit', () => {
   it('allows printing again after reset, and retrying after a failure', async () => {
     const { submit, reset, submitError } = usePrintSubmit()
     mutation.mutateAsync.mockRejectedValueOnce(new Error('boom'))
-    await submit(PRINT, 'card-1')
+    await submit('mtg', 'card-1')
     expect(submitError.value).not.toBeNull()
-    await submit(PRINT, 'card-1')
+    await submit('mtg', 'card-1')
     expect(mutation.mutateAsync).toHaveBeenCalledTimes(2)
     reset()
-    await submit(PRINT, 'card-1')
+    await submit('mtg', 'card-1')
     expect(mutation.mutateAsync).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('usePrintSubmit body', () => {
+  it('sends the card id, game and clamped copies — never a raster', async () => {
+    const { submit, copies } = usePrintSubmit()
+    copies.value = 42
+    await submit('mtg', 'card-9')
+    expect(mutation.mutateAsync).toHaveBeenCalledWith({
+      printerId: 1,
+      game: 'mtg',
+      cardId: 'card-9',
+      copies: 10,
+    })
   })
 })

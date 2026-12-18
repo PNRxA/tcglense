@@ -7,17 +7,25 @@
 //!   (pairing) or [`crate::printers::extractor::PrinterDevice`] only; per-IP limited.
 //! * [`pairing`] — the signed-in user's side of pairing: preview and approve a code.
 //! * [`manage`] — the user's printers: list, rename, unpair.
-//! * [`jobs`] — the user's print queue: list, enqueue, cancel.
+//! * [`jobs`] — the user's print queue: list, enqueue a raw raster, cancel.
+//! * [`print`] — server-rendered prints: a card, its preview, the test print.
 //!
-//! Every user route is `SessionUser` (an API key or OAuth token can neither pair, list,
-//! rename, unpair nor print) and out of OpenAPI; so are the device routes, which are a
-//! device protocol rather than part of the public data API.
+//! Pairing, rename and unpair are `SessionUser` and out of OpenAPI (SPA session flow); the
+//! printer and job lists are `AuthUser` and printing / cancelling `WritableUser`, documented in
+//! OpenAPI under "Printers" (an API key, an OAuth app — and the MCP tools over the same core —
+//! can print). The device routes are a device protocol, not part of the public data API.
 
 pub mod device;
 pub mod dto;
 pub mod jobs;
 pub mod manage;
 pub mod pairing;
+pub mod print;
+
+// Re-exported for `crate::openapi::ApiDoc`.
+pub use jobs::{__path_cancel_print_job, __path_enqueue_print_job, __path_list_print_jobs};
+pub use manage::__path_list_printers;
+pub use print::{__path_preview_print, __path_print_card, __path_test_print};
 
 /// Body cap of every small printer JSON route (pairing, token poll, ack, preview, approve,
 /// rename): a few fields of short text.

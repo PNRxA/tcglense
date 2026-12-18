@@ -3,15 +3,18 @@ import { useQueryClient, type Query } from '@tanstack/vue-query'
 import {
   approvePairing,
   cancelPrintJob,
-  createPrintJob,
   listPrinters,
   listPrintJobs,
   previewPairing,
+  previewPrint,
+  printCard,
   renamePrinter,
+  testPrint,
   unpairPrinter,
   type ApiError,
-  type CreatePrintJobRequest,
   type PairingPreview,
+  type PrintCardResponse,
+  type PrintPreview,
   type Printer,
   type PrinterList,
   type PrintJob,
@@ -108,6 +111,29 @@ export function usePairingPreviewQuery(
   return useAuthedQuery<PairingPreview>(options)
 }
 
+/**
+ * Exactly the raster a print of the card would send — rendered by the server (the one print
+ * renderer), so the preview is the print. Keyed on the game and card; a card's print only
+ * changes with a catalog re-sync, so it stays fresh for ten minutes and is not refetched on
+ * focus. No retry: a 422 (too long for one strip) is the answer, not a hiccup.
+ */
+export function usePrintPreviewQuery(
+  game: MaybeRefOrGetter<string>,
+  cardId: MaybeRefOrGetter<string>,
+  enabled: MaybeRefOrGetter<boolean>,
+) {
+  const printersEnabled = usePrintersEnabled()
+  const options = {
+    queryKey: ['printers', 'preview', game, cardId] as const,
+    queryFn: (token: string) => previewPrint(token, toValue(game), toValue(cardId)),
+    staleTime: 10 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    enabled: computed(() => printersEnabled.value && toValue(enabled)),
+  }
+  return useAuthedQuery<PrintPreview>(options)
+}
+
 // ----- Mutations -----
 
 export interface ApprovePairingVars {
@@ -152,23 +178,49 @@ export function useUnpairPrinterMutation() {
   return useAuthedMutation<void, number>(options)
 }
 
-export interface CreatePrintJobVars {
+export interface PrintCardVars {
   printerId: number
-  body: CreatePrintJobRequest
+  game: string
+  cardId: string
+  copies: number
 }
 
-export function useCreatePrintJobMutation() {
+/** Print a card: the server renders it and queues it on the printer. */
+export function usePrintCardMutation() {
   const qc = useQueryClient()
   const options = {
-    mutationFn: (token: string, vars: CreatePrintJobVars) =>
-      createPrintJob(token, vars.printerId, vars.body),
-    onSettled: (_d: PrintJob | undefined, error: ApiError | null, vars: CreatePrintJobVars) => {
-      qc.invalidateQueries({ queryKey: jobsKey(vars.printerId) })
-      // A 404 means the printer was unpaired meanwhile: refresh the list so the picker drops it.
-      if (error?.status === 404) qc.invalidateQueries({ queryKey: PRINTERS_KEY, exact: true })
-    },
+    mutationFn: (token: string, vars: PrintCardVars) =>
+      printCard(token, vars.printerId, {
+        game: vars.game,
+        card_id: vars.cardId,
+        copies: vars.copies,
+      }),
+    onSettled: (_d: PrintCardResponse | undefined, error: ApiError | null, vars: PrintCardVars) =>
+      afterQueue(qc, vars.printerId, error),
   }
-  return useAuthedMutation<PrintJob, CreatePrintJobVars>(options)
+  return useAuthedMutation<PrintCardResponse, PrintCardVars>(options)
+}
+
+/** Queue the calibration test print on a printer (rendered by the server). */
+export function useTestPrintMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, printerId: number) => testPrint(token, printerId),
+    onSettled: (_d: PrintJob | undefined, error: ApiError | null, printerId: number) =>
+      afterQueue(qc, printerId, error),
+  }
+  return useAuthedMutation<PrintJob, number>(options)
+}
+
+/** After queueing: refresh that printer's jobs; a 404 means it was unpaired meanwhile, so the
+ *  printer list refreshes too and the picker drops it. */
+function afterQueue(
+  qc: ReturnType<typeof useQueryClient>,
+  printerId: number,
+  error: ApiError | null,
+) {
+  qc.invalidateQueries({ queryKey: jobsKey(printerId) })
+  if (error?.status === 404) qc.invalidateQueries({ queryKey: PRINTERS_KEY, exact: true })
 }
 
 export interface CancelPrintJobVars {

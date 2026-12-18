@@ -1079,19 +1079,43 @@ page of its own). Two choices to keep:
 ## Thermal printers
 
 `PRINTERS_ENABLED` pairs a small ESP32 receipt printer (58 mm, 384 dots — the reference is
-the M5Stack ATOM Printer) to an account so a card's token can be printed from the SPA. The
-shape of it (`api/src/printers/`, rules in `invariants.md` § Thermal printers):
+the M5Stack ATOM Printer) to an account so a card's token can be printed — from the SPA, the
+REST API or an AI assistant over MCP. The shape of it (`api/src/printers/`, rules in `invariants.md` § Thermal printers):
 
-- **The SPA renders the raster; the server only validates and relays bytes.** The browser
-  already has the card art, the fonts and a canvas, so it composes the 384-dot image,
-  dithers it and packs it to 1 bit a pixel — the ESC/POS `GS v 0` payload — and uploads it
-  as base64. The two alternatives are both worse: the ESP32 can't sensibly fetch, decode,
-  scale and dither a JPEG and lay out text in its few hundred KB of RAM, and server-side
-  rendering would mean shipping fonts and a rasteriser and adding a new image path (fetch
-  art, decode, compose) on the API — exactly the kind of bulk image work `invariants.md` §
-  Images forbids. The cost: a raster is device-specific (fixed 384 wide), the request body
-  is up to ~100 KiB (so the enqueue route alone gets a 128 KiB cap), and the server can't
-  re-render a job for another printer — the SPA re-queues instead.
+- **One renderer, on the server.** A card print is the card re-set for the strip (name and
+  cost, the art dithered, type line, rules text, P/T, a set line) — not a shrunken card image,
+  which turns rules text to mush at 384 dots. That layout is rendered in exactly one place,
+  `api/src/printers/render/`, and every door uses it: the SPA's print dialog (its preview is a
+  `GET /api/printers/preview` of the exact raster), `POST /api/printers/{id}/print` for API
+  keys and OAuth apps, and the MCP `print_card` tool. The browser only paints the bytes it is
+  sent. Why one renderer and why there: an API client or an assistant cannot compose a raster,
+  so the server had to render anyway; keeping a second (canvas) renderer for the SPA would mean
+  two implementations of one layout drifting apart in fonts, wrapping and dithering, and a card
+  printing differently depending on who asked — so the browser one was removed. The ESP32 can't
+  do it either (fetch, decode, scale and dither a JPEG and lay out text in a few hundred KB of
+  RAM). The costs: the preview is a network round-trip (memoised per card version, so the
+  print right after it does not render again), the API binary carries ~390 KB of fonts
+  (static Inter instances and a Mana symbol subset, OFL, `api/assets/fonts/`) and a rasteriser
+  (`ab_glyph`), and every print spends server CPU (a few milliseconds of layout and dithering,
+  on the blocking pool, at most four at once) and one art fetch — which is why the card print
+  rides the per-user Import class and its preview the Analytics class. The art comes through
+  the image cache's own lazy per-card path (`card_art_crop`, the image proxy's fetch) — one
+  card on demand, exactly what a card page view does, never a bulk image path (`invariants.md`
+  § Images); an art fetch that fails prints the card text-only rather than failing the print.
+  Text is measured without kerning (the embedded instances carry no GPOS) — a print's spacing
+  is a touch looser than a browser's, invisible at 203 dpi.
+- **The raw-raster upload stays, for API clients.** `POST /api/printers/{id}/jobs` takes an
+  already-packed 1-bit raster (an API client's own artwork or label) and the server validates
+  and relays it byte for byte, never interpreting it. The cost: the request body is up to
+  ~100 KiB (that route alone gets a 128 KiB cap), and a raster is device-specific (fixed 384
+  wide).
+- **Delegated credentials print, but never pair.** Printing is ordinary account use, so an API
+  key or an OAuth app (and the MCP tool) may list printers and print — the consent page says
+  so, only on a deployment that runs printers. Pairing, renaming and unpairing stay
+  session-only: they decide which physical device holds a credential for the account, which is
+  not something an app acting for the user should change. `print_card` has no preview and no
+  carve-out: the preview the SPA shows is the REST preview, and an assistant must show the user
+  the card, printer and copies and get a yes, because paper cannot be un-printed.
 - **Device code flow, not a password or an API key on the device.** The printer has no
   keyboard; typing account credentials onto it is out of the question and a pasted API key
   would be a full-account credential sitting in a cheap device's flash. Instead it shows a

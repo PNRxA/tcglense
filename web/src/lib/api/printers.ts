@@ -1,27 +1,40 @@
 import { request } from './client'
 import type {
-  EnqueuePrintJobRequest,
   PairingPreview,
+  PrintCardRequest,
+  PrintCardResponse,
+  PrintPreview,
   PrinterInfo,
   PrinterList,
   PrintJobInfo,
   PrintJobList,
 } from './generated'
 
-// ---------- Thermal printers (per-user, session-only) ----------
+// ---------- Thermal printers (per-user) ----------
 //
 // A user pairs a thermal token printer with their account by approving the code it prints
-// (`/printers/pair`), then queues 1-bit rasters to it. Every call is session-only (a real
-// sign-in, never an API key) and the whole surface exists only when the server runs with
-// `PRINTERS_ENABLED` (`printers_enabled` in `/api/config`; off = every route 404s). A flat
-// per-user list, so a small hand-written client like the alerts / API-keys surfaces.
+// (`/printers/pair`), then prints cards on it. The server renders every print — a card, its
+// preview, the test print — so the SPA only asks for one and paints the raster it gets back.
+// The whole surface exists only when the server runs with `PRINTERS_ENABLED`
+// (`printers_enabled` in `/api/config`; off = every route 404s). A flat per-user list, so a
+// small hand-written client like the alerts / API-keys surfaces.
 
-export type { PairingPreview, PrinterList, PrintJobList, PrintJobStatus } from './generated'
+export type {
+  PairingPreview,
+  PrinterList,
+  PrintCardRequest,
+  PrintCardResponse,
+  PrintJobList,
+  PrintJobStatus,
+  PrintPreview,
+  PrintRenderInfo,
+} from './generated'
 
-// The SPA's names for the generated DTOs: a printer, one print job, the enqueue body.
+// The SPA's names for the generated DTOs: a printer, one print job. (The raw-raster enqueue,
+// `POST /api/printers/{id}/jobs`, is for API clients printing their own artwork; the SPA
+// prints cards through `printCard`.)
 export type Printer = PrinterInfo
 export type PrintJob = PrintJobInfo
-export type CreatePrintJobRequest = EnqueuePrintJobRequest
 
 /** Most printers one account may pair (a further approval is a 422). */
 export const MAX_PRINTERS = 5
@@ -80,13 +93,28 @@ export function listPrintJobs(token: string, printerId: number): Promise<PrintJo
   return request<PrintJobList>(`/api/printers/${printerId}/jobs`, { token })
 }
 
-/** Queue a print. 422 for a bad raster or a full queue, 404 when the printer is gone. */
-export function createPrintJob(
+/** Print a catalog card (the server renders it). 422 for a too-long card or a full queue. */
+export function printCard(
   token: string,
   printerId: number,
-  body: CreatePrintJobRequest,
-): Promise<PrintJob> {
-  return request<PrintJob>(`/api/printers/${printerId}/jobs`, { method: 'POST', token, body })
+  body: PrintCardRequest,
+): Promise<PrintCardResponse> {
+  return request<PrintCardResponse>(`/api/printers/${printerId}/print`, {
+    method: 'POST',
+    token,
+    body,
+  })
+}
+
+/** Exactly the raster printing `cardId` would queue — the print dialog's preview. */
+export function previewPrint(token: string, game: string, cardId: string): Promise<PrintPreview> {
+  const params = new URLSearchParams({ game, card_id: cardId })
+  return request<PrintPreview>(`/api/printers/preview?${params}`, { token })
+}
+
+/** Queue the calibration test print (rendered by the server). */
+export function testPrint(token: string, printerId: number): Promise<PrintJob> {
+  return request<PrintJob>(`/api/printers/${printerId}/test-print`, { method: 'POST', token })
 }
 
 /** Cancel a still-queued job (409 once the printer has claimed it). */

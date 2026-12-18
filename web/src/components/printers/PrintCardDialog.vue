@@ -27,24 +27,26 @@ import {
 } from '@/components/ui/select'
 import RasterPreview from '@/components/printers/RasterPreview.vue'
 import { MAX_PRINT_COPIES } from '@/lib/api'
-import type { PrintableCard } from '@/lib/printer/cardContent'
-import { useCardPrintRender, usePrintSubmit } from '@/composables/usePrintCard'
+import { usePrintSubmit } from '@/composables/usePrintCard'
+import { usePrintPreviewQuery } from '@/composables/printerQueries'
+import { previewErrorMessage } from '@/lib/printers'
 
-// "Print" dialog for one card: printer picker (only with more than one), copies, a live 1-bit
-// preview of exactly what will print, then enqueue. Opened by PrintCardButton, which only
-// exists for a signed-in user with a paired printer. The rendering and queueing engines live
-// in `usePrintCard`.
-const props = defineProps<{ game: string; card: PrintableCard }>()
+// "Print" dialog for one card: printer picker (only with more than one), copies, a 1-bit
+// preview of exactly what will print, then queue. Opened by PrintCardButton, which only exists
+// for a signed-in user with a paired printer. The server renders both the preview and the
+// print (one renderer for the SPA, the API and MCP); the queueing engine is `usePrintCard`.
+const props = defineProps<{ game: string; card: { id: string; name: string } }>()
 const open = defineModel<boolean>('open', { default: false })
 
-const {
-  rendered,
-  rendering,
-  error: renderError,
-} = useCardPrintRender(
+const preview = usePrintPreviewQuery(
   () => props.game,
-  () => props.card,
+  () => props.card.id,
   open,
+)
+const rendered = computed(() => preview.data.value ?? null)
+const rendering = computed(() => preview.isPending.value && preview.fetchStatus.value !== 'idle')
+const renderError = computed(() =>
+  preview.error.value ? previewErrorMessage(preview.error.value) : null,
 )
 const { printers, printer, selectedId, copies, queued, submitError, submitting, submit, reset } =
   usePrintSubmit()
@@ -53,17 +55,19 @@ watch(open, (isOpen) => {
   if (isOpen) reset()
 })
 
-const lengthMm = computed(() =>
-  rendered.value ? Math.round(rendered.value.raster.height / 8) : null,
-)
+const lengthMm = computed(() => (rendered.value ? Math.round(rendered.value.height / 8) : null))
 const canPrint = computed(
   () => Boolean(rendered.value && printer.value) && !submitting.value && !queued.value,
+)
+// What the queued job says about its render (the preview said the same before printing).
+const missingArt = computed(
+  () => (queued.value?.render ?? rendered.value?.render)?.missing_art ?? 0,
 )
 
 // Enter in the Copies field submits the form even after the Print button is gone (a queued
 // job), so the guard lives here and in `submit`, not on the button alone.
 function onPrint() {
-  if (canPrint.value && rendered.value) void submit(rendered.value, props.card.id)
+  if (canPrint.value) void submit(props.game, props.card.id)
 }
 </script>
 
@@ -135,14 +139,14 @@ function onPrint() {
             <TriangleAlert class="mt-0.5 size-4 shrink-0" /> {{ renderError }}
           </p>
           <template v-else-if="rendered">
-            <RasterPreview :bitmap="rendered.bitmap" :label="`Print preview of ${card.name}`" />
+            <RasterPreview :raster="rendered" :label="`Print preview of ${card.name}`" />
             <p class="text-muted-foreground mt-1.5 text-xs">
               About {{ lengthMm }} mm of paper per copy.
-              <template v-if="rendered.preset === 'compact'">
+              <template v-if="rendered.render.layout === 'compact'">
                 Set at a smaller text size to fit one strip.
               </template>
-              <template v-if="rendered.missingArt > 0">
-                The art couldn't be loaded, so it prints text only.
+              <template v-if="missingArt > 0">
+                The art couldn't be loaded, so it prints without it.
               </template>
             </p>
           </template>

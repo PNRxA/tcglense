@@ -104,6 +104,7 @@ use crate::{
             jobs::{cancel_print_job, enqueue_print_job, list_print_jobs},
             manage::{list_printers, rename_printer, unpair_printer},
             pairing::{approve_pairing, preview_pairing},
+            print::{preview_print, print_card, test_print},
         },
         search::universal_search,
         sharing::{
@@ -833,12 +834,14 @@ pub fn build_router(state: AppState) -> Router {
     };
 
     // The signed-in user's half of the thermal printers (`PRINTERS_ENABLED`, see
-    // `handlers::printers`): pairing preview/approve, the printer list, rename/unpair, and
-    // the print queue. `SessionUser` throughout (an API key or OAuth token can neither pair
-    // nor print), so they join this group for the per-user limiter and `no-store`; the
-    // pairing pair also has its own per-IP class (`IpRoute::PrinterClaim`) bounding code
-    // guessing. The enqueue route alone takes a raster-sized body; the rest are small. Not
-    // registered at all when printers are off.
+    // `handlers::printers`): pairing preview/approve, rename/unpair (`SessionUser` — a
+    // delegated credential never pairs or unpairs a device), the printer and job lists
+    // (`AuthUser`), and printing — a server-rendered card, its preview, the test print, a raw
+    // raster — and cancelling (`WritableUser`; the preview `AuthUser`). They join this group
+    // for the per-user limiter (the card print in the Import class, its preview in Analytics)
+    // and `no-store`; the pairing pair also has its own per-IP class
+    // (`IpRoute::PrinterClaim`) bounding code guessing. The raw-raster enqueue alone takes a
+    // raster-sized body; the rest are small. Not registered at all when printers are off.
     let private = if state.config.printers_enabled {
         let small = || DefaultBodyLimit::max(MAX_PRINTER_REQUEST_BYTES);
         private
@@ -862,6 +865,12 @@ pub fn build_router(state: AppState) -> Router {
                     .layer(DefaultBodyLimit::max(MAX_PRINT_JOB_REQUEST_BYTES)),
             )
             .route("/api/printers/{id}/jobs/{job_id}", delete(cancel_print_job))
+            .route("/api/printers/preview", get(preview_print))
+            .route("/api/printers/{id}/print", post(print_card).layer(small()))
+            .route(
+                "/api/printers/{id}/test-print",
+                post(test_print).layer(small()),
+            )
     } else {
         private
     };

@@ -87,6 +87,7 @@ rmcp = { version = "3.12.0", default-features = false, features = ["server", "tr
 # (no XML/serde/rustcrypto); `aws-lc-rs` reuses the crypto library rustls already links,
 # so this adds no transitive crate and no second rustls provider.
 rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs"] }
+ab_glyph = "0.2.33"
 
 [dev-dependencies]
 # `util` brings `tower::ServiceExt::oneshot`, used by the HTTP security tests to

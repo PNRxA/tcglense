@@ -386,6 +386,9 @@ fn reach(tool: &str, ids: Ids, code: &str) -> Reach {
         }
         "list_price_alerts" | "create_price_alert" | "update_price_alert"
         | "delete_price_alert" => Reach::Not("price alerts"),
+        "list_printers" | "print_card" => {
+            Reach::Not("printers: a printer and one catalog card by id, never a deck")
+        }
         other => panic!(
             "tool `{other}` is not classified: decide in mcp_play_seal::reach whether it can \
              reveal a deck's cards (and how the deck seal covers it)"

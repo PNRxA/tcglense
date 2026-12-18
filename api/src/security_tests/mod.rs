@@ -101,6 +101,7 @@ mod play_ws;
 mod precon_stats;
 mod precons;
 mod printer_jobs;
+mod printer_print;
 mod printers;
 mod products;
 mod public_collection;

@@ -1,5 +1,6 @@
 // Which multi-faced layouts carry one image per face — read by the card detail page (one image
-// per face) and the thermal print (one dithered art crop per face), so both agree.
+// per face). The server's thermal-print renderer mirrors this list
+// (`api/src/printers/render/content.rs` `SEPARATE_FACE_IMAGE_LAYOUTS`) for its art crops.
 
 /**
  * Layouts whose faces carry their OWN images (`?face=<n>` on the image proxy). Split / flip /

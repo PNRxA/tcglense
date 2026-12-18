@@ -86,6 +86,18 @@ export function printErrorMessage(error: unknown): string {
   return 'Could not send the print. Please try again.'
 }
 
+/** Why a card's print preview could not be made (422: too long for one strip — the server
+ *  says how long; it never truncates). */
+export function previewErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 422) return error.message
+    if (error.status === 404) return 'This card can’t be printed.'
+    if (error.status === 429) return 'Too many previews — wait a moment and try again.'
+    if (error.status === 401) return 'Your session expired. Sign in again to print.'
+  }
+  return 'Could not prepare the print preview. Please try again.'
+}
+
 /** One generic answer for every unknown/expired/used code (the server doesn't say which). */
 export const PAIRING_CODE_NOT_FOUND =
   'That code wasn’t found or has expired. Codes last about 10 minutes and work once. Get a ' +

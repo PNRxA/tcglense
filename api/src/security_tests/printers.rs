@@ -377,7 +377,7 @@ async fn device_routes_refuse_every_other_credential() {
 }
 
 #[tokio::test]
-async fn an_api_key_can_neither_pair_nor_manage_nor_print() {
+async fn an_api_key_can_neither_pair_nor_rename_nor_unpair() {
     let app = printer_app().await;
     let (session, _) = register(&app, "keyed@example.com", PW).await;
     let key = api_key(&app, &session).await;
@@ -393,27 +393,20 @@ async fn an_api_key_can_neither_pair_nor_manage_nor_print() {
             "/api/printers/pairing/preview".to_string(),
             json!({ "code": code }),
         ),
-        ("GET", "/api/printers".to_string(), json!(null)),
         (
             "PATCH",
             format!("/api/printers/{printer_id}"),
             json!({ "name": "x" }),
         ),
         ("DELETE", format!("/api/printers/{printer_id}"), json!(null)),
-        (
-            "GET",
-            format!("/api/printers/{printer_id}/jobs"),
-            json!(null),
-        ),
-        (
-            "POST",
-            format!("/api/printers/{printer_id}/jobs"),
-            super::printer_jobs::job_body(1),
-        ),
     ] {
-        let (status, _, _) = send(&app, json_with_bearer(method, &path, &key, body)).await;
+        let (status, _, body) = send(&app, json_with_bearer(method, &path, &key, body)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(body["code"], "session_required", "{method} {path}");
     }
+    // Listing and printing are open to a key (`super::printer_print`).
+    let (status, _, _) = send(&app, get_with_bearer("/api/printers", &key)).await;
+    assert_eq!(status, StatusCode::OK);
     // The code was not spent by the refused approval.
     let (status, _) = approve(&app, &session, &code, "Mine").await;
     assert_eq!(status, StatusCode::CREATED);

@@ -43,6 +43,7 @@ pub mod oracle_tags;
 pub mod play;
 pub mod precons;
 pub mod preview;
+pub mod printers;
 pub mod printings;
 pub mod product_adjust;
 pub mod product_analysis;

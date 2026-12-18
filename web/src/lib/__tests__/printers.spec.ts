@@ -5,6 +5,7 @@ import {
   cancelErrorMessage,
   jobStatusChip,
   pairingErrorMessage,
+  previewErrorMessage,
   printErrorMessage,
   printerModelLine,
   printerPresence,
@@ -75,6 +76,13 @@ describe('error messages', () => {
     expect(printErrorMessage(new ApiError('x', 404))).toMatch(/no longer paired/)
     expect(printErrorMessage(new ApiError('queue is full', 422))).toMatch(/queue is full/)
     expect(printErrorMessage(new Error('too long'))).toBe('too long')
+  })
+
+  it('passes a too-long card through and keeps other preview failures generic', () => {
+    expect(previewErrorMessage(new ApiError('this card is too long', 422))).toBe(
+      'this card is too long',
+    )
+    expect(previewErrorMessage(new Error('x'))).toMatch(/Could not prepare/)
   })
 
   it('answers every pairing 404 the same generic way', () => {

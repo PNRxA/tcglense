@@ -301,6 +301,11 @@ impl Links {
         format!("{}/alerts", self.base)
     }
 
+    /// The app page where the user pairs and manages thermal printers: `/printers`.
+    pub fn printers_page(&self) -> String {
+        format!("{}/printers", self.base)
+    }
+
     /// A user's public profile: `/u/{handle}` (`web/src/router/index.ts`, `public-profile`).
     pub fn public_profile_page(&self, handle: &str) -> String {
         format!("{}/u/{}", self.base, encode_segment(handle))

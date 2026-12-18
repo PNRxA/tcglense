@@ -84,7 +84,7 @@ pub struct DeviceAckRequest {
 // ---------- The signed-in user's routes ----------
 
 /// One paired printer. Never carries a token or its hash.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PrinterInfo {
     pub id: i32,
@@ -114,7 +114,7 @@ impl PrinterInfo {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PrinterList {
     pub printers: Vec<PrinterInfo>,
@@ -155,7 +155,7 @@ pub struct RenamePrinterRequest {
 }
 
 /// One print job as the owner sees it (never the raster).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PrintJobInfo {
     pub id: i32,
@@ -187,14 +187,14 @@ impl PrintJobInfo {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PrintJobList {
     pub jobs: Vec<PrintJobInfo>,
 }
 
 /// `POST /api/printers/{id}/jobs`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct EnqueuePrintJobRequest {
     /// 1–100 characters (control and bidi characters are dropped).
@@ -214,4 +214,83 @@ pub struct EnqueuePrintJobRequest {
     /// Standard base64 of the packed raster: 48 bytes a row, MSB = leftmost pixel, 1 = black;
     /// exactly `48 × height` bytes.
     pub raster: String,
+}
+
+/// `POST /api/printers/{id}/print` — print a catalog card; the server renders it.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PrintCardRequest {
+    /// The game the card belongs to; defaults to `mtg`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub game: Option<String>,
+    /// The printing's external card id (as the catalog and collection routes use it).
+    pub card_id: String,
+    /// 1–10; defaults to 1.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub copies: Option<i32>,
+}
+
+/// How a server-rendered card print came out.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PrintRenderInfo {
+    /// The size step the card fit at: `regular`, or `compact` (smaller text, shorter art)
+    /// for a long card.
+    pub layout: String,
+    /// Rows of paper (dots; 8 ≈ 1 mm).
+    pub height: i32,
+    /// Art crops the card has.
+    pub art_slots: u32,
+    /// Of those, how many could not be fetched and were printed text-only.
+    pub missing_art: u32,
+}
+
+impl PrintRenderInfo {
+    pub fn of(print: &crate::printers::render::RenderedPrint) -> Self {
+        Self {
+            layout: print
+                .preset
+                .map_or("test", |preset| preset.as_str())
+                .to_string(),
+            height: i32::try_from(print.height).unwrap_or(i32::MAX),
+            art_slots: u32::try_from(print.art_slots).unwrap_or(u32::MAX),
+            missing_art: u32::try_from(print.missing_art).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// `201` of the print route: the queued job and how the card rendered.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PrintCardResponse {
+    pub job: PrintJobInfo,
+    pub render: PrintRenderInfo,
+}
+
+/// `GET /api/printers/preview` query.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PrintPreviewQuery {
+    /// The game the card belongs to; defaults to `mtg`.
+    #[serde(default)]
+    pub game: Option<String>,
+    /// The printing's external card id.
+    pub card_id: String,
+}
+
+/// Exactly the raster a print of the card would send, to draw as its preview.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PrintPreview {
+    /// The card's name (the job title a print would get).
+    pub title: String,
+    /// Always 384.
+    pub width: i32,
+    pub height: i32,
+    /// Standard base64 of the packed raster: 48 bytes a row, MSB = leftmost pixel,
+    /// 1 = black; exactly `48 × height` bytes.
+    pub raster: String,
+    pub render: PrintRenderInfo,
 }

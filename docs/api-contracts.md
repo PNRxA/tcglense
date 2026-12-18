@@ -774,8 +774,10 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 `add_league_player`, `update_league_player`, `remove_league_player`, `pair_league_round`,
 `add_league_match`, `delete_league_match`, `start_league_match`), the online play table
 (`join_play_room`, `load_play_deck`, `get_play_table`, `play_action`, `leave_play_room`), and
-last price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
-`delete_price_alert`) — one hundred tools, forty-five read and fifty-five write. The
+price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
+`delete_price_alert`), and last — listed only with `PRINTERS_ENABLED` — the thermal printers
+(`list_printers`, `print_card`) — one hundred and two tools (one hundred without printers),
+forty-six read and fifty-six write (`print_card` is a write, not destructive). The
 thirty **destructive** writes
 are `remove_cards`, `change_card_printings` (it removes copies and can delete a row), `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
@@ -1318,6 +1320,8 @@ applies; email also needs `ALERTS_EMAIL_ENABLED` and a provider), `checked_every
 | `create_price_alert` | not read-only, not destructive, not idempotent | exactly one of `card_id` (from `search_cards` / `list_printings`) or `product_id` (from `search_products`), each ≤ 200 (blank = absent); `direction: "below" \| "above"`; `threshold_usd` (a decimal string — a leading `$` dropped — or a JSON number); `finish?: "nonfoil" \| "foil" \| "etched"` (default `nonfoil`; etched cards only) | `{ alert: AlertSummary, delivery: Delivery }` — `handlers::alerts::create_alert_for` (the `POST /api/alerts` core: the field validators, a threshold above 0 and at most 1,000,000 USD, the target by external id — unknown = "card not found" / "product not found" — and the per-user cap of 500). A repeat makes a second alert |
 | `update_price_alert` | not read-only, **destructive**, not idempotent | `alert_id`, at least one of `threshold_usd?`, `direction?`, `finish?`, `enabled?: bool` (none = `isError` before any read) | `{ alert: AlertSummary, previous: { finish, direction, threshold_usd, enabled }, rearmed }` — `load_alert` first (someone else's, another game's or unknown = the one "alert not found"), then `handlers::alerts::update_alert_for` (the `PUT /api/alerts/{id}` core): a new finish, direction or threshold re-arms the alert (`rearmed`), `enabled` alone does not. The target cannot be changed (delete and create) |
 | `delete_price_alert` | not read-only, **destructive**, not idempotent | `alert_id` | `{ deleted: AlertSummary }` (dressed before the delete) — `load_alert`, then `handlers::alerts::delete_alert_for`. Cannot be undone |
+| `list_printers` | read-only (only with `PRINTERS_ENABLED`) | — | `{ printers: [{ printer_id, name, model, online, last_seen_at, queued_jobs }], note? }` — `printers::devices::list_for_user` + `jobs::queued_count`; never a token; `note` (with the app's `/printers` link) when none is paired |
+| `print_card` | not read-only, not destructive, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id` (from `list_printers`), `card_id` (≤ 64), `copies?: 1–10`, `game?` — no `preview` | `{ job_id, status, printer_id, copies, card { card_id, name, set_code, collector_number, url }, layout, length_mm, missing_art }` — shape checks, then the Import charge (`tools::rate::PRINT`, shared with `POST /api/printers/{id}/print`), then `printers::print::print_card_for` (the REST print's core: render server-side, queue). Ends with `PRINT_CONFIRMATION` (card, printer, copies; a print cannot be undone) |
 
 ## Card catalog API contract
 
@@ -3214,29 +3218,54 @@ credentials are redacted in the entity's `Debug` so they never reach logs.
 ## Thermal printers API contract
 
 Pairing a **thermal token printer** — a 58 mm receipt printer on an ESP32 (the reference
-device is the M5Stack ATOM Printer, 384 dots across) — to an account, and the print queue
-it polls. Opt-in: with `PRINTERS_ENABLED` unset (the default) **none** of these routes exist
-(`404`) and `/api/config`'s `printers_enabled` is `false`. Every route is `no-store` and
-**intentionally undocumented in the OpenAPI spec**: the user routes are SPA session flow
-(`SessionUser` — an API key or OAuth token is `403` `session_required`), the device routes
-are the firmware's own protocol, specified below. Rules and rationale:
+device is the M5Stack ATOM Printer, 384 dots across) — to an account, printing cards on it,
+and the print queue it polls. Opt-in: with `PRINTERS_ENABLED` unset (the default) **none** of
+these routes exist (`404`), the MCP printer tools are not listed, and `/api/config`'s
+`printers_enabled` is `false`. Every route is `no-store`. The **server renders every print**
+(`api/src/printers/render/` — the SPA, the REST API and MCP print a card identically; the SPA
+only paints the raster it is sent). Rules and rationale:
 [`invariants.md`](./invariants.md#thermal-printers), [`tradeoffs.md`](./tradeoffs.md#thermal-printers).
 
-### User routes (`/api/printers`, session only)
+### Session-only routes (pairing and device management)
 
-A foreign or unknown printer or job id is `404` on every route. Per-user General bucket;
-the two pairing routes also have a per-IP class (`printer_claim`, 30/min).
+Out of the OpenAPI spec (SPA session flow): an API key or OAuth token is `403`
+`session_required` — a delegated credential never pairs, renames or unpairs a device. A foreign
+or unknown printer is `404`. Per-user General bucket; the two pairing routes also have a
+per-IP class (`printer_claim`, 30/min).
 
 | Method & path | Body | Returns |
 |---------------|------|---------|
-| `GET /api/printers` | — | `PrinterList { printers: PrinterInfo[] }`, oldest first. `PrinterInfo = { id, name, model, firmware, created_at, last_seen_at, online }` — `model`/`firmware` as the device reported them (nullable), `last_seen_at` its last job poll (`null` before the first), `online` = seen in the last 60 s. Never a token or hash |
 | `POST /api/printers/pairing/preview` | `PairingPreviewRequest { code }` | `PairingPreview { model, firmware, created_at, expires_at }`. The code matches case-insensitively, ignoring `-` and whitespace. Unknown, expired, already approved or malformed → one generic `404` |
 | `POST /api/printers/pairing/approve` | `ApprovePairingRequest { code, name }` | `201 PrinterInfo` (`online: false` until the device polls). `name` 1–40 characters after control/bidi characters are dropped (`422`, checked **before** the code, so a bad name never spends it). Same lookup and `404` as the preview; single use. `422` when the account already has **5** printers |
 | `PATCH /api/printers/{id}` | `RenamePrinterRequest { name }` | `PrinterInfo` — rename (same name rule) |
 | `DELETE /api/printers/{id}` | — | `204` — unpair: the token stops working at once, the printer's jobs are deleted, a waiting long poll ends (`401`) |
+
+### Printing and the queue (API keys, OAuth apps, the SPA)
+
+In the OpenAPI spec under **Printers** (`security: api_key`; a session works too). Reads are
+`AuthUser`; writes are `WritableUser` (a read-only key or `read` grant is `403`
+`read_only_credential`). A foreign or unknown printer or job is `404` on every route, checked
+before any rendering. Per-user General bucket, except the card print (**Import**, 10/min —
+shared with imports and the MCP `print_card` tool) and its preview (**Analytics**, 30/min).
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/printers` | — | `PrinterList { printers: PrinterInfo[] }`, oldest first. `PrinterInfo = { id, name, model, firmware, created_at, last_seen_at, online }` — `model`/`firmware` as the device reported them (nullable), `last_seen_at` its last job poll (`null` before the first), `online` = seen in the last 60 s. Never a token or hash |
+| `POST /api/printers/{id}/print` (write) | `PrintCardRequest { game?, card_id, copies? }` | `201 PrintCardResponse { job: PrintJobInfo, render: PrintRenderInfo }`. The server renders the catalog card (`game` default `mtg`; `card_id` the external id, ≤ 64) for the 58 mm strip — name + mana cost, the art crop dithered (Atkinson, full width, ≤ 300 rows), type line, rules text (reminder text italic, symbols drawn), the P/T or loyalty box, `SET · #number · rarity`; every face of a multi-faced card, separated by a dashed rule — and queues it (`title` = the card name, `card_id` set). `PrintRenderInfo = { layout, height, art_slots, missing_art }`: `layout` is `regular`, or `compact` (smaller text, art ≤ 190 rows) when the card doesn't fit one strip at the regular size; `missing_art` counts art crops that couldn't be fetched (printed text-only there — never an error). `404` unknown game or card; `422` copies outside 1–10, a malformed card id, a card too long for one strip even compact (never truncated), or 20 jobs already waiting |
+| `GET /api/printers/preview?game=&card_id=` (read) | — | `PrintPreview { title, width, height, raster, render }`: exactly the raster the print route would queue for the card (`width` 384; `raster` standard base64 of `48 × height` bytes in the wire format below; `render` as above). Needs no printer. A render is memoised per card version, so a preview followed by its print renders once. `404`/`422` as the print route |
+| `POST /api/printers/{id}/test-print` (write) | — | `201 PrintJobInfo` — the calibration strip (a millimetre ruler across all 384 dots, a dithered grey ramp, 1/2/4-dot checkerboards, sample text at print size, the printer's name and a UTC timestamp), rendered and queued. `422` for a full queue |
 | `GET /api/printers/{id}/jobs` | — | `PrintJobList { jobs: PrintJobInfo[] }`, newest first, ≤ 50. `PrintJobInfo = { id, title, card_id, status, copies, height, created_at, finished_at, detail }`, `status` ∈ `queued`/`sent`/`printed`/`failed`/`expired`/`canceled` (a queued job past its 10-minute TTL reads `expired` even before the prune rewrites it). Never the raster |
-| `POST /api/printers/{id}/jobs` | `EnqueuePrintJobRequest { title, card_id?, width, height, copies?, raster }` | `201 PrintJobInfo` (`status: "queued"`). `title` 1–100 characters (control/bidi dropped); `card_id` an optional external card id ≤ 64; `width` exactly `384`; `height` 1–1600; `copies` 1–10 (default 1); `raster` **standard base64** of the packed bytes (format below), exactly `48 × height` bytes. Any violation, or **20** live jobs already queued on the printer, is `422`. The only printer route with a large body: 128 KiB (every other is 4 KiB; a body over the cap is `400`) |
-| `DELETE /api/printers/{id}/jobs/{job_id}` | — | `204` — cancel a job still queued. `409` once it was claimed, finished, canceled or expired |
+| `POST /api/printers/{id}/jobs` (write) | `EnqueuePrintJobRequest { title, card_id?, width, height, copies?, raster }` | `201 PrintJobInfo` (`status: "queued"`). `title` 1–100 characters (control/bidi dropped); `card_id` an optional external card id ≤ 64; `width` exactly `384`; `height` 1–1600; `copies` 1–10 (default 1); `raster` **standard base64** of the packed bytes (format below), exactly `48 × height` bytes. Any violation, or **20** live jobs already queued on the printer, is `422`. The only printer route with a large body: 128 KiB (every other is 4 KiB; a body over the cap is `400`) For an API client's **own** artwork or label; card prints go through `…/print` |
+| `DELETE /api/printers/{id}/jobs/{job_id}` (write) | — | `204` — cancel a job still queued. `409` once it was claimed, finished, canceled or expired |
+
+**MCP.** With `MCP_ENABLED` too, two tools over the same core: `list_printers` (read: each
+printer's `printer_id`, name, model, `online`, `last_seen_at`, `queued_jobs`; a `note` with the
+app's `/printers` link when none is paired) and `print_card` (write: `printer_id`, `card_id`,
+`copies?` 1–10, `game?` → `{ job_id, status, printer_id, copies, card { card_id, name,
+set_code, collector_number, url }, layout, length_mm, missing_art }`). `print_card` has no
+`preview`, is refused for a read-only credential, charges the Import class, and its
+description requires the user's explicit confirmation of the card, printer and copies (a print
+cannot be undone).
 
 Rows are deleted 24 h after creation; a `sent` job the device never acknowledges stays
 `sent` until then.

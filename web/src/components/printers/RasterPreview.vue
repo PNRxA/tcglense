@@ -1,21 +1,21 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
-import { paintBitmap } from '@/lib/printer/canvas'
-import type { Bitmap } from '@/lib/printer/raster'
+import { computed, onMounted, ref, watch } from 'vue'
+import { paintBitmap, unpackRaster, type WireRaster } from '@/lib/printer/raster'
 
-// The live preview of a print: the packed raster's own bitmap painted dot for dot on a
-// "paper strip" (unpacked from exactly what is sent, so what you see is what prints). Drawn at
-// the raster's native 384 px and scaled with nearest-neighbour so the 1-bit dots stay sharp.
-const props = defineProps<{ bitmap: Bitmap; label: string }>()
+// The preview of a print: the server-rendered raster painted dot for dot on a "paper strip" —
+// the same bytes the printer receives, so what you see is what prints. Drawn at the raster's
+// native 384 px and scaled with nearest-neighbour so the 1-bit dots stay sharp.
+const props = defineProps<{ raster: WireRaster; label: string }>()
 
 const canvas = ref<HTMLCanvasElement | null>(null)
+const bitmap = computed(() => unpackRaster(props.raster))
 
 function paint() {
-  if (canvas.value) paintBitmap(canvas.value, props.bitmap)
+  if (canvas.value) paintBitmap(canvas.value, bitmap.value)
 }
 
 onMounted(paint)
-watch(() => props.bitmap, paint)
+watch(bitmap, paint)
 </script>
 
 <template>

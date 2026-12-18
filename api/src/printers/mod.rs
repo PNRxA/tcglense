@@ -14,6 +14,10 @@
 //!   password-reset sweep.
 //! * [`jobs`] — the queue: enqueue, the atomic at-most-once claim, the raster read, ack,
 //!   cancel, list.
+//! * [`render`] — the one card renderer (and the test print): a catalog card in, the wire
+//!   raster out. Every print door uses it, so a card prints the same from the SPA, the REST
+//!   API and MCP.
+//! * [`print`] — the core those doors call: render a card (or the test print) and queue it.
 //! * [`signals`] — the in-process wake-up that ends a device's long poll when a job lands.
 //! * [`extractor`] — [`extractor::PrinterDevice`], the device routes' only credential.
 //! * [`prune`] — the housekeeping pass (`tasks.rs`).
@@ -21,16 +25,21 @@
 //! The device's credential is a `tcgp_` token (SHA-256 at rest) accepted **only** by the
 //! device routes: every other extractor and the MCP endpoint answer it with a plain `401`,
 //! and the device routes answer every other credential the same way. A stolen printer token
-//! can read and acknowledge that printer's own jobs, nothing else. Everything a user does
-//! (pair, list, rename, unpair, queue a print) is `SessionUser`.
+//! can read and acknowledge that printer's own jobs, nothing else. Pairing, renaming and
+//! unpairing a printer are `SessionUser` (a delegated credential never pairs or unpairs a
+//! device); listing printers and jobs is `AuthUser`; printing (a card, the test print, a raw
+//! raster) and cancelling are `WritableUser` — so an API key, an OAuth app or the MCP
+//! `print_card` tool can print.
 
 pub mod codes;
 pub mod devices;
 pub mod extractor;
 pub mod jobs;
 pub mod pairing;
+pub mod print;
 pub mod prune;
 pub mod raster;
+pub mod render;
 pub mod signals;
 
 use chrono::Duration;

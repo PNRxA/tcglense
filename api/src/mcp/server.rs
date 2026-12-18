@@ -31,8 +31,9 @@ use super::tools::{
     deck_analysis, deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move,
     deck_needed, deck_printings, deck_section_write, deck_shared, deck_snapshots,
     deck_to_collection, deck_write, decks, holdings, holdings_analysis, holdings_list, keywords,
-    leagues, life, oracle_tags, play, precons, printings, product_adjust, product_analysis,
-    product_holdings, products, public_profile, releases, rules, search, sets, sharing,
+    leagues, life, oracle_tags, play, precons, printers, printings, product_adjust,
+    product_analysis, product_holdings, products, public_profile, releases, rules, search, sets,
+    sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 use super::{prompts, resources};
@@ -116,9 +117,9 @@ impl TcgLenseMcp {
     pub fn new(state: AppState) -> Self {
         let links = Arc::new(Links::new(&state.config.public_site_url));
         Self {
+            tools: Arc::new(tool_list_for(&state.config)),
             state,
             links,
-            tools: Arc::new(tool_list()),
         }
     }
 }
@@ -129,7 +130,8 @@ impl TcgLenseMcp {
 /// precon and product catalog, then decks — read and analyse, the deck itself, its cards and
 /// printings, its sections, its snapshots, folders, and into the collection — then the account,
 /// sharing and public profiles, the life counter (read, play a game, manage games and their
-/// players), leagues over it, the online play table, and last price alerts. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
+/// players), leagues over it, the online play table, price alerts, and last the thermal
+/// printers. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
         // The card catalog.
@@ -249,7 +251,26 @@ pub fn tool_list() -> Vec<Tool> {
         alerts::write::create_tool(),
         alerts::write::update_tool(),
         alerts::write::delete_tool(),
+        // Thermal printers (listed only with `PRINTERS_ENABLED` — `tool_list_for`).
+        printers::list_tool(),
+        printers::print_tool(),
     ]
+}
+
+/// The tools a deployment serves: [`tool_list`] without the feature-gated ones it runs
+/// without (the printer tools need `PRINTERS_ENABLED`) — so a disabled feature's tool is
+/// neither listed nor callable (an unknown tool, `-32602`).
+pub fn tool_list_for(config: &crate::config::Config) -> Vec<Tool> {
+    tool_list()
+        .into_iter()
+        .filter(|tool| {
+            config.printers_enabled
+                || !matches!(
+                    tool.name.as_ref(),
+                    printers::LIST_NAME | printers::PRINT_NAME
+                )
+        })
+        .collect()
 }
 
 /// Whether a tool writes — the one list the dispatch's scope check reads.
@@ -311,6 +332,7 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
             | alerts::write::CREATE_NAME
             | alerts::write::UPDATE_NAME
             | alerts::write::DELETE_NAME
+            | printers::PRINT_NAME
     )
 }
 
@@ -683,6 +705,9 @@ impl TcgLenseMcp {
             alerts::write::DELETE_NAME => {
                 finish(alerts::write::delete(&ctx, parse(arguments)?).await)
             }
+            // Thermal printers.
+            printers::LIST_NAME => finish(printers::list(&ctx, parse(arguments)?).await),
+            printers::PRINT_NAME => finish(printers::print(&ctx, parse(arguments)?).await),
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -816,6 +841,7 @@ mod tests {
         PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
     };
     use crate::mcp::tools::play::PLAY_CARVE_OUT;
+    use crate::mcp::tools::printers::PRINT_CONFIRMATION;
     use crate::mcp::tools::sharing::SHARING_CONFIRMATION;
     use crate::mcp::tools::transfer::{COLLECTION_IMPORT_CONFIRMATION, DECK_IMPORT_CONFIRMATION};
     use crate::mcp::tools::{
@@ -942,6 +968,8 @@ mod tests {
                 "create_price_alert",
                 "update_price_alert",
                 "delete_price_alert",
+                "list_printers",
+                "print_card",
             ]
         );
         let writes: Vec<String> = tool_list()
@@ -1007,6 +1035,7 @@ mod tests {
                 "create_price_alert",
                 "update_price_alert",
                 "delete_price_alert",
+                "print_card",
             ]
         );
         for tool in tool_list() {
@@ -1076,7 +1105,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            55
+            56
         );
     }
 
@@ -1143,6 +1172,7 @@ mod tests {
             "create_price_alert" | "update_price_alert" | "delete_price_alert" => {
                 ALERT_CONFIRMATION
             }
+            "print_card" => PRINT_CONFIRMATION,
             "change_life" | "undo_life_change" => STATED_CHANGE,
             "join_play_room" | "load_play_deck" | "play_action" | "leave_play_room" => {
                 PLAY_CARVE_OUT
@@ -1318,6 +1348,7 @@ mod tests {
             LEAGUE_PLAYER_CONFIRMATION,
             LEAGUE_MATCH_CONFIRMATION,
             ALERT_CONFIRMATION,
+            PRINT_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }
@@ -1334,7 +1365,7 @@ mod tests {
             exempt.push(name);
         }
         // The write tools that confirm first: every write but the six carved out.
-        assert_eq!(confirming, 49);
+        assert_eq!(confirming, 50);
         // Pinned so a new write tool cannot silently join either carve-out.
         let carved_out: Vec<&str> = STATED_CHANGE_TOOLS
             .iter()
@@ -2052,7 +2083,10 @@ mod tests {
     /// sale days and the table's counter and token caps were described — rounded up then to
     /// the next whole KiB (157 KiB). Raised deliberately to 169 KiB for the twelve league tools
     /// (172,267 bytes with them, after trimming their confirmation sentences and `get_league`).
-    const TOOL_LIST_BUDGET_BYTES: usize = 169 * 1024;
+    /// Raised deliberately to 170 KiB for the two printer tools (173,734 bytes with them; their
+    /// descriptions already trimmed to the confirmation rule and the rate sentence — the full
+    /// list is measured, though a deployment without printers serves 1,320 bytes less).
+    const TOOL_LIST_BUDGET_BYTES: usize = 170 * 1024;
 
     #[test]
     fn the_tool_list_stays_under_its_byte_budget() {

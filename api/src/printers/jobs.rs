@@ -29,6 +29,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[derive(utoipa::ToSchema)]
 pub enum PrintJobStatus {
     Queued,
     Sent,
@@ -381,6 +382,16 @@ pub async fn cancel(
     } else {
         Cancel::NotFound
     })
+}
+
+/// How many live jobs are waiting on the printer (queued and inside the TTL).
+pub async fn queued_count(db: &DatabaseConnection, printer_id: i32) -> Result<u64, AppError> {
+    Ok(PrintJob::find()
+        .filter(print_job::Column::PrinterId.eq(printer_id))
+        .filter(print_job::Column::Status.eq(PrintJobStatus::Queued.as_str()))
+        .filter(print_job::Column::CreatedAt.gt(live_cutoff(Utc::now())))
+        .count(db)
+        .await?)
 }
 
 /// The printer's most recent jobs, newest first (never the raster).
