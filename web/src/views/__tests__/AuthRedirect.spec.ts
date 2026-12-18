@@ -72,6 +72,7 @@ beforeEach(() => {
     oauth_enabled: false,
     mcp_enabled: false,
     mcp_url: null,
+    printers_enabled: false,
   })
   mocks.register.mockReset()
 })

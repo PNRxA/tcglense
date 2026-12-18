@@ -68,4 +68,11 @@ mcp_enabled: boolean,
  * The SPA shows this rather than composing one from the origin it was loaded from,
  * which differs when the site answers on more than one host.
  */
-mcp_url: string | null, };
+mcp_url: string | null, 
+/**
+ * Whether this deployment supports pairing thermal token printers
+ * (`PRINTERS_ENABLED`). The SPA uses this only for display — to show or hide the
+ * printers page and the "print" actions; the `/api/printers…` routes themselves (404
+ * when off) are the source of truth.
+ */
+printers_enabled: boolean, };

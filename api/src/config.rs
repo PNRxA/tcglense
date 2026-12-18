@@ -208,6 +208,12 @@ pub struct Config {
     /// `false`: when off **none** of those routes are registered (they 404). **Not** a
     /// secret.
     pub mcp_enabled: bool,
+    /// Master switch for **thermal token printers** (`PRINTERS_ENABLED`, see
+    /// [`crate::printers`]): pairing a small receipt printer (an ESP32 + 58 mm head) to an
+    /// account with a pairing code, and the print queue it polls. Default `false`: when off
+    /// **none** of the `/api/printers…` routes are registered (they 404) and a `tcgp_`
+    /// printer token is a plain `401` everywhere. **Not** a secret.
+    pub printers_enabled: bool,
     /// Version tag stamped on built fingerprints and used to load the match index.
     /// Bump it to invalidate every stored fingerprint and force a rebuild when the hash
     /// algorithm changes (it also cache-busts the client). Default `1`.
@@ -353,6 +359,7 @@ impl std::fmt::Debug for Config {
             .field("fingerprint_build_enabled", &self.fingerprint_build_enabled)
             .field("oauth_explicitly_enabled", &self.oauth_explicitly_enabled)
             .field("mcp_enabled", &self.mcp_enabled)
+            .field("printers_enabled", &self.printers_enabled)
             .field("fingerprint_algo_version", &self.fingerprint_algo_version)
             .field("fingerprint_top_k", &self.fingerprint_top_k)
             .field("fingerprint_max_distance", &self.fingerprint_max_distance)
@@ -1044,6 +1051,8 @@ impl Config {
         // `Config::oauth_enabled`).
         let oauth_explicitly_enabled = env_bool("OAUTH_ENABLED", false);
         let mcp_enabled = env_bool("MCP_ENABLED", false);
+        // Thermal token printers: opt-in like OAuth/MCP — off, none of their routes exist.
+        let printers_enabled = env_bool("PRINTERS_ENABLED", false);
         let fingerprint_algo_version = env_parse::<i32>("FINGERPRINT_ALGO_VERSION").unwrap_or(1);
         let fingerprint_top_k = env_parse::<u32>("FINGERPRINT_TOP_K")
             .filter(|k| *k > 0)
@@ -1136,6 +1145,7 @@ impl Config {
             fingerprint_build_enabled,
             oauth_explicitly_enabled,
             mcp_enabled,
+            printers_enabled,
             fingerprint_algo_version,
             fingerprint_top_k,
             fingerprint_max_distance,

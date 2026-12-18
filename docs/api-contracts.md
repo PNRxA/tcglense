@@ -3211,6 +3211,132 @@ The Discord webhook + Telegram/email dispatch rides a dedicated HTTP client
 webhook URL cannot bounce to an internal host and a hung endpoint cannot stall a send. Both
 credentials are redacted in the entity's `Debug` so they never reach logs.
 
+## Thermal printers API contract
+
+Pairing a **thermal token printer** — a 58 mm receipt printer on an ESP32 (the reference
+device is the M5Stack ATOM Printer, 384 dots across) — to an account, and the print queue
+it polls. Opt-in: with `PRINTERS_ENABLED` unset (the default) **none** of these routes exist
+(`404`) and `/api/config`'s `printers_enabled` is `false`. Every route is `no-store` and
+**intentionally undocumented in the OpenAPI spec**: the user routes are SPA session flow
+(`SessionUser` — an API key or OAuth token is `403` `session_required`), the device routes
+are the firmware's own protocol, specified below. Rules and rationale:
+[`invariants.md`](./invariants.md#thermal-printers), [`tradeoffs.md`](./tradeoffs.md#thermal-printers).
+
+### User routes (`/api/printers`, session only)
+
+A foreign or unknown printer or job id is `404` on every route. Per-user General bucket;
+the two pairing routes also have a per-IP class (`printer_claim`, 30/min).
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/printers` | — | `PrinterList { printers: PrinterInfo[] }`, oldest first. `PrinterInfo = { id, name, model, firmware, created_at, last_seen_at, online }` — `model`/`firmware` as the device reported them (nullable), `last_seen_at` its last job poll (`null` before the first), `online` = seen in the last 60 s. Never a token or hash |
+| `POST /api/printers/pairing/preview` | `PairingPreviewRequest { code }` | `PairingPreview { model, firmware, created_at, expires_at }`. The code matches case-insensitively, ignoring `-` and whitespace. Unknown, expired, already approved or malformed → one generic `404` |
+| `POST /api/printers/pairing/approve` | `ApprovePairingRequest { code, name }` | `201 PrinterInfo` (`online: false` until the device polls). `name` 1–40 characters after control/bidi characters are dropped (`422`, checked **before** the code, so a bad name never spends it). Same lookup and `404` as the preview; single use. `422` when the account already has **5** printers |
+| `PATCH /api/printers/{id}` | `RenamePrinterRequest { name }` | `PrinterInfo` — rename (same name rule) |
+| `DELETE /api/printers/{id}` | — | `204` — unpair: the token stops working at once, the printer's jobs are deleted, a waiting long poll ends (`401`) |
+| `GET /api/printers/{id}/jobs` | — | `PrintJobList { jobs: PrintJobInfo[] }`, newest first, ≤ 50. `PrintJobInfo = { id, title, card_id, status, copies, height, created_at, finished_at, detail }`, `status` ∈ `queued`/`sent`/`printed`/`failed`/`expired`/`canceled` (a queued job past its 10-minute TTL reads `expired` even before the prune rewrites it). Never the raster |
+| `POST /api/printers/{id}/jobs` | `EnqueuePrintJobRequest { title, card_id?, width, height, copies?, raster }` | `201 PrintJobInfo` (`status: "queued"`). `title` 1–100 characters (control/bidi dropped); `card_id` an optional external card id ≤ 64; `width` exactly `384`; `height` 1–1600; `copies` 1–10 (default 1); `raster` **standard base64** of the packed bytes (format below), exactly `48 × height` bytes. Any violation, or **20** live jobs already queued on the printer, is `422`. The only printer route with a large body: 128 KiB (every other is 4 KiB; a body over the cap is `400`) |
+| `DELETE /api/printers/{id}/jobs/{job_id}` | — | `204` — cancel a job still queued. `409` once it was claimed, finished, canceled or expired |
+
+Rows are deleted 24 h after creation; a `sent` job the device never acknowledges stays
+`sent` until then.
+
+### Thermal printer device protocol
+
+The contract the printer firmware implements. Base: `{server}/api/printers/device`. JSON
+bodies need `Content-Type: application/json` and are at most 4 KiB. Errors are
+`{ "error": "<message>" }`; a `429` (per-IP limit) carries `Retry-After` (whole seconds).
+Nothing here is cacheable (`Cache-Control: no-store`).
+
+**Credentials.** Two, never mixed:
+
+- During pairing, the device's `device_secret` (64 hex characters) in the body of
+  `/token`.
+- After pairing, the printer token `tcgp_<64 hex>` as `Authorization: Bearer tcgp_…` on
+  the job routes. It is the printer's whole authority — it reaches only this printer's own
+  jobs — and is accepted by no other route (a plain `401` there). The job routes accept
+  nothing but it: a session, an API key or an OAuth token is a `401`. **A `401` on any job
+  route means the token is dead** (the user unpaired the printer, or reset their password):
+  wipe it and start pairing again.
+
+**1. `POST /pair`** — open a pairing. Unauthenticated; per-IP class `printer_pair`,
+10/min.
+
+```json
+{ "model": "atom-printer", "firmware": "0.1.0" }
+```
+
+Both optional (`{}` is fine); each ≤ 40 characters after control characters are dropped
+(longer → `422`). `200`:
+
+```json
+{
+  "device_secret": "<64 hex>",
+  "user_code": "ABCD-EFGH",
+  "verification_url": "https://tcglense.example/printers/pair?code=ABCD-EFGH",
+  "expires_in": 600,
+  "interval": 5
+}
+```
+
+Print `user_code` (and, if you like, `verification_url` as a QR code) for the user, keep
+`device_secret` in RAM. The code is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`
+shown as `XXXX-XXXX`; the user types it on the signed-in `/printers/pair` page.
+`expires_in` is seconds; `interval` the poll period for step 2, in seconds.
+
+**2. `POST /token`** — poll every `interval` seconds until approved. Unauthenticated;
+per-IP class `printer_token`, 120/min.
+
+```json
+{ "device_secret": "<64 hex>" }
+```
+
+- `200 { "status": "pending" }` — not approved yet; poll again.
+- `200 { "status": "approved", "token": "tcgp_…", "printer_id": 12, "name": "Desk printer" }`
+  — **exactly once**. The pairing is spent by this response and the token is never shown
+  again: persist it (e.g. NVS) before anything else. If this response is lost, the device
+  cannot recover the token; the user unpairs the stranded printer and pairs again.
+- `401` — unknown, expired (10 minutes after `/pair`, or after approval), or already
+  exchanged: start over at step 1.
+
+**3. `GET /jobs/next?wait=<0..25>`** — Bearer `tcgp_…`; per-IP class `printer_device`,
+300/min (shared with steps 4–5). Claims the printer's oldest live queued job, waiting up to
+`wait` seconds (default `0`, values above 25 clamped) for one to arrive; also stamps the
+printer's `last_seen_at` (the SPA's "online" = a poll in the last 60 s, so poll at least
+every ~30 s). `200`:
+
+```json
+{ "job": null }
+{ "job": { "id": 7, "width": 384, "height": 620, "size": 29760, "copies": 1 } }
+```
+
+Returning a job **claims** it (queued → sent) atomically: a job is delivered **at most
+once** and never re-delivered — if the device fails after this, report `failed` (step 5) or
+the job simply stays `sent`. A job not claimed within 10 minutes of being queued expires
+and is never delivered. Recommended loop: `wait=25` back to back (the server holds no
+connection to its database while waiting); after a network error back off a few seconds.
+
+**4. `GET /jobs/{id}/raster?offset=<n>&limit=<m>`** — Bearer `tcgp_…`.
+`Content-Type: application/octet-stream`, `Content-Length` always set: the raw raster bytes.
+With neither parameter, the whole raster (`size` bytes, ≤ 76,800). With either, a chunk:
+`offset` defaults to 0 and `limit` defaults to — and is capped at — 16,384 bytes; the
+response may be shorter than `limit` at the end. An `offset` **at or past the end is
+`416`** with `Content-Range: bytes */<size>` (so read while `offset < size`). `404` unless
+the job is this printer's and in state `sent` (claimed and not yet acknowledged), or once
+its bytes were dropped (10 minutes after the claim).
+
+**5. `POST /jobs/{id}/ack`** — Bearer `tcgp_…`. Body
+`{ "status": "printed" | "failed", "detail": "optional, ≤ 200 characters" }` → `204`. Only
+for this printer's `sent` job (else `404`); repeating the same status on a job already in
+it is `204` again (safe to retry after a lost response). The raster is dropped on ack.
+Any other `status` value, or a longer `detail`, is `422`.
+
+**Raster format.** 1 bit per pixel, row-major, the most significant bit of each byte the
+leftmost pixel, `1` = black (burn), `0` = white. `width` is always 384, so a row is exactly
+**48 bytes**; `1 ≤ height ≤ 1600`; `size == 48 × height`. This is byte for byte the payload
+of ESC/POS `GS v 0` (`1D 76 30 00 30 00 <height lo> <height hi>` followed by the bytes),
+which the device may stream straight to the print head; print it `copies` times.
+
 ## Tools API contract — life counter
 
 `/api/tools/{game}/...` is the **tools** namespace: play aids backed by the caller's own rows,

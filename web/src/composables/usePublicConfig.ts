@@ -44,3 +44,14 @@ export function useOAuthEnabled() {
   const query = usePublicConfigQuery()
   return computed(() => query.data.value?.oauth_enabled === true)
 }
+
+/**
+ * Whether this deployment serves the thermal-printer routes (`printers_enabled`). Same
+ * semantics as `useMcpEnabled`: `false` until the config answers, and on a failed or older
+ * (field-less) config — so no printer query fires, and no printer link or print button shows,
+ * on a server that would 404 them.
+ */
+export function usePrintersEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.printers_enabled === true)
+}

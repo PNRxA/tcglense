@@ -100,6 +100,8 @@ mod play_sideboard;
 mod play_ws;
 mod precon_stats;
 mod precons;
+mod printer_jobs;
+mod printers;
 mod products;
 mod public_collection;
 mod public_wishlist;

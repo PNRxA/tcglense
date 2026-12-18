@@ -2587,6 +2587,93 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   alert settings' release section carries; the router scrolls a hash on a new page to its
   element).
 
+## Thermal printers
+
+Pairing a 58 mm thermal token printer (an ESP32 board; the reference device is the M5Stack
+ATOM Printer, 384 dots) to an account and the print queue it polls (`PRINTERS_ENABLED`, off
+by default; domain `api/src/printers/`, handlers `api/src/handlers/printers/`, the device
+protocol in [`api-contracts.md`](./api-contracts.md#thermal-printer-device-protocol), the
+why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
+
+- **Off means absent.** `Config::printers_enabled` gates every `/api/printers…` route
+  (none registered → 404, the OAuth/mirror precedent) and the short-period prune; the
+  routes still need their `INTENTIONALLY_UNDOCUMENTED` rows (all eleven are out of
+  OpenAPI: the user routes are SPA session flow, the device routes the firmware's own
+  protocol). `/api/config`'s `printers_enabled` is display-only.
+- **The `tcgp_` token is the device routes' only credential, and they accept nothing else.**
+  `printers::extractor::PrinterDevice` resolves `Authorization: Bearer tcgp_…` (through the
+  one `auth::bearer::bearer_token` parse) to its printer row by SHA-256; a session JWT, a
+  `tcgl_` key, a `tcgo_` token, a missing header or an unknown/unpaired token are the same
+  **401** (the firmware wipes its token and re-pairs on it). Everywhere else a `tcgp_`
+  bearer is a plain **401**: `resolve_principal` refuses the label before any JWT decode or
+  lookup (so `AuthUser`, `WritableUser`, `SessionUser` and `MaybeUser` all 401 it, flag on
+  or off), the MCP auth treats it as an unknown credential, and the per-user limiter never
+  resolves it (it is neither a JWT nor a delegated label — no bucket, no lookup; the device
+  routes sit outside that limiter anyway). A printer token reaches its own printer's jobs
+  and nothing else: every job query filters on the token's `printer_id`, and a foreign or
+  unknown job is the generic **404**. The prefix must never start with `tcgl_`/`tcgo_`.
+- **Every user route is `SessionUser`.** Pairing preview/approve, list, rename, unpair,
+  the job list, enqueue and cancel: an API key or OAuth token is the usual **403**
+  `session_required`. Because none of them is `AuthUser`/`WritableUser` and no MCP tool
+  reaches printers, the OAuth consent wording (`web/src/lib/oauthConsent.ts`) is
+  deliberately untouched — a printer route or tool that a delegated credential could reach
+  would have to revisit it. A foreign/unknown printer or job is **404** on every route.
+- **Pairing is a device code flow; the token is delivered exactly once.** The device opens a
+  pairing (`/device/pair`: a 256-bit `device_secret` + an 8-character, 40-bit `user_code`
+  from `printers::codes::ALPHABET`, both SHA-256 at rest, 10-minute TTL). Preview and
+  approve share **one** lookup (`pairing::find_live`); unknown, expired, already approved
+  and malformed codes are one generic **404**. Approval (`pairing::approve`) takes the
+  password reset's per-user lock (`auth::refresh::lock_user_session_state`) and re-checks
+  the session generation under it (the API-key creation pattern), counts the cap
+  (`MAX_PRINTERS_PER_USER` = 5, the sixth → **422**) and claims the code by a conditional
+  `UPDATE … approved_at IS NULL` in the same transaction, creating the printer row
+  token-less and re-arming the pairing's expiry as the device's exchange window. The name
+  is validated (1–40 characters after `text::is_stripped_from_display`) **before** the
+  code is touched, so a bad name never spends it. `/device/token` answers `pending` until
+  then and the token in exactly one response: one transaction spends the pairing
+  (`exchanged_at IS NULL`) and stamps the token's hash on the printer
+  (`token_hash IS NULL`) — a second poll, an expired pairing or an unpaired printer is the
+  generic **401**. The plaintext exists only in that response; a lost response leaves a
+  paired printer nobody holds a token for, which the user unpairs (`tradeoffs.md`).
+- **Password reset unpairs every printer.** `printers::devices::revoke_all_for_user` runs in
+  the reset transaction beside the refresh-token, API-key and OAuth-grant sweeps: it deletes
+  the account's jobs, printers (killing their tokens) and every pairing it approved —
+  including one approved but not yet collected, so the device's next poll is a 401.
+  Unpairing one printer (`DELETE /api/printers/{id}`) is the same delete scoped to it; both
+  wake a waiting long poll, which re-checks the printer and answers **401**. Account
+  deletion is the `ON DELETE CASCADE` from `users`.
+- **Delivery is at most once; the TTL is enforced where jobs are read.** The claim
+  (`jobs::claim_next`) is a conditional `UPDATE … SET status = 'sent' WHERE status =
+  'queued' AND created_at > now − JOB_TTL` — oldest first, one winner per job, never
+  re-delivered (a device that dies mid-print leaves the job `sent`; the user re-queues).
+  A queued job past `JOB_TTL` (10 min) is never delivered whether or not the prune has run
+  (the predicate is in the claim, the cancel and the queue-cap count; the list shows it
+  `expired`). The raster is readable only by its own printer while the job is `sent`, and
+  its bytes are set to NULL on every terminal transition (ack, cancel, expiry) and
+  `SENT_RASTER_TTL` after a claim; rows are deleted 24 h after creation. `prune` (in the
+  6-hourly maintenance, and every 5 minutes while enabled) only bounds storage.
+- **The raster is validated, never interpreted.** The SPA composes the 1-bit, 384-dot
+  raster; the server checks `width == 384`, `1 ≤ height ≤ 1600`, standard base64, and
+  `len == 48 × height` exactly (`printers::raster::decode`, all **422**), stores it as a
+  BLOB, and streams it back byte for byte — it never decodes an image or renders text, so
+  this adds no image path. The enqueue route alone carries a raster-sized body
+  (`MAX_PRINT_JOB_REQUEST_BYTES`, 128 KiB, a `const` assert ties it to the tallest raster);
+  every other printer route is capped at 4 KiB. ≤ 20 live queued jobs per printer (the
+  21st → **422**), counted under a lock on the printer row.
+- **The long poll holds no DB connection and is bounded.** `jobs/next?wait=` is clamped to
+  25 s; it arms the per-printer `Notify` (`printers::signals`) **before** each claim
+  attempt, then sleeps on it or a 5 s re-check (the re-check is what makes a job queued on
+  another instance of a multi-instance deploy arrive), each check its own pooled query. An
+  enqueue or unpair on this instance wakes it at once.
+- **Rate limiting.** Four per-IP classes, all failing open like every limiter:
+  `IpRoute::PrinterPair` (`/device/pair`, 10/min — a row per call), `PrinterToken`
+  (`/device/token`, 120/min), `PrinterDevice` (the job routes, 300/min — a NAT of printers)
+  and `PrinterClaim` (`/api/printers/pairing/{preview,approve}`, 30/min) on top of the
+  per-user General bucket every session route rides. Guessing a live code is bounded by the
+  40-bit space, the 10-minute TTL and those two limiters (≤ 30 guesses a minute per address,
+  ≤ 300 per account). The device routes are in their own `no-store` group outside the
+  per-user limiter; a `429` carries `Retry-After`.
+
 ## Tools: the life counter
 
 - **Tools** (`/api/tools/{game}/...`) is a *namespace*, not a surface: play aids backed by the

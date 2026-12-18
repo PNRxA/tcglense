@@ -56,11 +56,16 @@ pub struct PublicConfig {
     /// The SPA shows this rather than composing one from the origin it was loaded from,
     /// which differs when the site answers on more than one host.
     pub mcp_url: Option<String>,
+    /// Whether this deployment supports pairing thermal token printers
+    /// (`PRINTERS_ENABLED`). The SPA uses this only for display — to show or hide the
+    /// printers page and the "print" actions; the `/api/printers…` routes themselves (404
+    /// when off) are the source of truth.
+    pub printers_enabled: bool,
 }
 
 /// `GET /api/config` -> `200 { "maintenance_mode": …, "turnstile_site_key": … ,
 /// "signups_enabled": …, "signups_disabled_message": …, "alerts_email_enabled": …,
-/// "oauth_enabled": …, "mcp_enabled": …, "mcp_url": … }`.
+/// "oauth_enabled": …, "mcp_enabled": …, "mcp_url": …, "printers_enabled": … }`.
 ///
 /// Registered in the private (no-store) router group: the value only changes on a
 /// redeploy and the payload is tiny, so there is nothing to cache. Panic-free.
@@ -88,5 +93,6 @@ pub async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
             .config
             .mcp_enabled
             .then(|| state.config.mcp_resource_url()),
+        printers_enabled: state.config.printers_enabled,
     })
 }

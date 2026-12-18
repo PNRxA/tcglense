@@ -735,6 +735,53 @@ mod coverage_drift {
             "/api/auth/oauth-grants/{id}",
             "revoke one approved OAuth client; SPA session flow",
         ),
+        // --- Thermal token printers (`PRINTERS_ENABLED`, opt-in). The user routes are
+        //     `SessionUser` (SPA session flow); the device routes are the printer firmware's
+        //     own protocol (`tcgp_` tokens only), specified in docs/api-contracts.md. ---
+        (
+            "/api/printers",
+            "the SPA's list of paired printers; SPA session flow, opt-in",
+        ),
+        (
+            "/api/printers/pairing/preview",
+            "the SPA's printer-pairing code preview; SPA session flow, opt-in",
+        ),
+        (
+            "/api/printers/pairing/approve",
+            "the SPA's printer-pairing approval; SPA session flow, opt-in",
+        ),
+        (
+            "/api/printers/{id}",
+            "rename / unpair a printer; SPA session flow, opt-in",
+        ),
+        (
+            "/api/printers/{id}/jobs",
+            "a printer's print queue (list / enqueue a raster); SPA session flow, opt-in",
+        ),
+        (
+            "/api/printers/{id}/jobs/{job_id}",
+            "cancel a queued print job; SPA session flow, opt-in",
+        ),
+        (
+            "/api/printers/device/pair",
+            "printer firmware protocol: open a pairing; device-only, opt-in",
+        ),
+        (
+            "/api/printers/device/token",
+            "printer firmware protocol: collect the printer token; device-only, opt-in",
+        ),
+        (
+            "/api/printers/device/jobs/next",
+            "printer firmware protocol: long-poll for a job; device-only, opt-in",
+        ),
+        (
+            "/api/printers/device/jobs/{job_id}/raster",
+            "printer firmware protocol: a job's raw raster bytes; device-only, opt-in",
+        ),
+        (
+            "/api/printers/device/jobs/{job_id}/ack",
+            "printer firmware protocol: acknowledge a job; device-only, opt-in",
+        ),
         // --- The WEB_ROOT catch-all turning an unmatched `/api/*` into a JSON 404. ---
         (
             "/api/{*rest}",

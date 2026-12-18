@@ -7,6 +7,7 @@ import ManaSymbols from '@/components/cards/ManaSymbols.vue'
 import CardPriceSummary from '@/components/cards/CardPriceSummary.vue'
 import CollectionControls from '@/components/collection/CollectionControls.vue'
 import SetPriceAlertButton from '@/components/alerts/SetPriceAlertButton.vue'
+import PrintCardButton from '@/components/printers/PrintCardButton.vue'
 import CardLegalities from '@/components/cards/CardLegalities.vue'
 import CardTags from '@/components/cards/CardTags.vue'
 import CardPrints from '@/components/cards/CardPrints.vue'
@@ -23,6 +24,7 @@ import { useCardQuery } from '@/composables/useCatalog'
 import { getPriceHistory, type AlertFinish } from '@/lib/api'
 import { cardAlertFinishes } from '@/lib/alertFinishes'
 import { formatReleaseLabel } from '@/lib/releaseDate'
+import { hasFaceImages } from '@/lib/cardFaces'
 
 // The body of a card's detail — image(s), rules text, prices + history, collection and
 // wish-list count controls, other printings — shared verbatim by the full page
@@ -54,17 +56,6 @@ const notFound = computed(
   () => cardQuery.isError.value || (!card.value && !cardQuery.isPending.value),
 )
 
-// Layouts whose faces carry their OWN images (so we render one image per face).
-// Split / flip / adventure / aftermath also have two faces, but only a single
-// top-level image — those use the one-image path so we don't 404 per face.
-const SEPARATE_FACE_IMAGE_LAYOUTS = [
-  'transform',
-  'modal_dfc',
-  'double_faced_token',
-  'reversible_card',
-  'battle',
-  'art_series',
-]
 const isMultiFace = computed(() => (card.value?.faces.length ?? 0) >= 2)
 // A multi-faced card's flavour text arrives as the faces' texts joined by the ingest's
 // "\n//\n" separator (api `scryfall::map`); split it back into paragraphs for display.
@@ -72,9 +63,8 @@ const FLAVOR_FACE_SEPARATOR = '\n//\n'
 const flavorParts = computed(() =>
   (card.value?.flavor_text ?? '').split(FLAVOR_FACE_SEPARATOR).filter((part) => part.trim()),
 )
-const hasSeparateFaceImages = computed(
-  () => isMultiFace.value && SEPARATE_FACE_IMAGE_LAYOUTS.includes(card.value?.layout ?? ''),
-)
+// Layouts whose faces carry their own images render one image per face (`lib/cardFaces.ts`).
+const hasSeparateFaceImages = computed(() => (card.value ? hasFaceImages(card.value) : false))
 
 // Rarity chip tint over the design system's rarity tokens, echoing the familiar TCG
 // rarity metals (uncommon silver, rare gold, mythic ember); anything unrecognised
@@ -204,6 +194,10 @@ const alertFinishes = computed<AlertFinish[]>(() => cardAlertFinishes(card.value
               :name="card.name"
               :finishes="alertFinishes"
             />
+
+            <!-- Print this card on a paired thermal printer. Renders nothing unless the
+                 signed-in user has at least one printer (and the server has printers on). -->
+            <PrintCardButton :game="game" :card="card" />
 
             <!-- Track how many copies you own (signed-in users). -->
             <CollectionControls :game="game" :card="card" />

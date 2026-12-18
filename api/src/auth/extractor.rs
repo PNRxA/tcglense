@@ -63,6 +63,15 @@ pub(crate) async fn resolve_principal(
     let token = bearer_token(&parts.headers)
         .ok_or_else(|| AppError::Unauthorized("malformed authorization header".to_string()))?;
 
+    // A printer's `tcgp_` token is accepted by the printer device routes alone
+    // (`printers::extractor::PrinterDevice`): here it is a plain 401 before any lookup or
+    // JWT decode, whether printers are enabled or not.
+    if token.starts_with(crate::printers::PRINTER_TOKEN_PREFIX) {
+        return Err(AppError::Unauthorized(
+            "invalid or expired token".to_string(),
+        ));
+    }
+
     // A delegated credential: the shared seam consumes the per-user limiter's stash for
     // this exact credential (a live resolution, or the marker of a miss) and falls back to
     // a fresh lookup only on paths the limiter doesn't run on. An OAuth token is accepted

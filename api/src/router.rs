@@ -95,6 +95,16 @@ use crate::{
             precon_facets, precon_goldfish, precon_legality, precon_mana, precon_odds,
             precon_roles, precon_stats, precon_tokens,
         },
+        printers::{
+            MAX_PRINT_JOB_REQUEST_BYTES, MAX_PRINTER_REQUEST_BYTES,
+            device::{
+                ack_job as printer_ack_job, job_raster as printer_job_raster,
+                next_job as printer_next_job, pair as printer_pair, token as printer_token,
+            },
+            jobs::{cancel_print_job, enqueue_print_job, list_print_jobs},
+            manage::{list_printers, rename_printer, unpair_printer},
+            pairing::{approve_pairing, preview_pairing},
+        },
         search::universal_search,
         sharing::{
             get_collection_visibility, get_wishlist_visibility, public_binder, public_binders,
@@ -822,6 +832,40 @@ pub fn build_router(state: AppState) -> Router {
         private
     };
 
+    // The signed-in user's half of the thermal printers (`PRINTERS_ENABLED`, see
+    // `handlers::printers`): pairing preview/approve, the printer list, rename/unpair, and
+    // the print queue. `SessionUser` throughout (an API key or OAuth token can neither pair
+    // nor print), so they join this group for the per-user limiter and `no-store`; the
+    // pairing pair also has its own per-IP class (`IpRoute::PrinterClaim`) bounding code
+    // guessing. The enqueue route alone takes a raster-sized body; the rest are small. Not
+    // registered at all when printers are off.
+    let private = if state.config.printers_enabled {
+        let small = || DefaultBodyLimit::max(MAX_PRINTER_REQUEST_BYTES);
+        private
+            .route("/api/printers", get(list_printers))
+            .route(
+                "/api/printers/pairing/preview",
+                post(preview_pairing).layer(small()),
+            )
+            .route(
+                "/api/printers/pairing/approve",
+                post(approve_pairing).layer(small()),
+            )
+            .route(
+                "/api/printers/{id}",
+                patch(rename_printer).layer(small()).delete(unpair_printer),
+            )
+            .route(
+                "/api/printers/{id}/jobs",
+                get(list_print_jobs)
+                    .post(enqueue_print_job)
+                    .layer(DefaultBodyLimit::max(MAX_PRINT_JOB_REQUEST_BYTES)),
+            )
+            .route("/api/printers/{id}/jobs/{job_id}", delete(cancel_print_job))
+    } else {
+        private
+    };
+
     let private = private
         // Rate limiting, two complementary middlewares (each picks a quota by path
         // and no-ops for the rest): per-IP for the unauthenticated auth endpoints,
@@ -1339,6 +1383,41 @@ pub fn build_router(state: AppState) -> Router {
             ))
             .layer(map_response(no_store_layer));
         app = app.merge(oauth_discovery).merge(oauth_endpoints);
+    }
+
+    // The thermal printers' device protocol (`PRINTERS_ENABLED`, off by default — see
+    // `handlers::printers::device` and `docs/api-contracts.md`): opening a pairing and
+    // polling for its token (unauthenticated), then the job long-poll, raster read and ack
+    // (`PrinterDevice` — a `tcgp_` bearer and nothing else). Per-IP limited by their own
+    // classes (`IpRoute::PrinterPair` / `PrinterToken` / `PrinterDevice`) and deliberately
+    // outside the per-user limiter: a printer token has no user bucket, and every other
+    // credential is a 401 here anyway. `no-store`; small bodies.
+    if state.config.printers_enabled {
+        let small = || DefaultBodyLimit::max(MAX_PRINTER_REQUEST_BYTES);
+        let printer_device = Router::new()
+            .route(
+                "/api/printers/device/pair",
+                post(printer_pair).layer(small()),
+            )
+            .route(
+                "/api/printers/device/token",
+                post(printer_token).layer(small()),
+            )
+            .route("/api/printers/device/jobs/next", get(printer_next_job))
+            .route(
+                "/api/printers/device/jobs/{job_id}/raster",
+                get(printer_job_raster),
+            )
+            .route(
+                "/api/printers/device/jobs/{job_id}/ack",
+                post(printer_ack_job).layer(small()),
+            )
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::rate_limit,
+            ))
+            .layer(map_response(no_store_layer));
+        app = app.merge(printer_device);
     }
 
     // The remote MCP server (`MCP_ENABLED`, off by default — `crate::mcp`): one route, the

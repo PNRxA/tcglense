@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 
 import { mount } from '@vue/test-utils'
+import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import UserMenu from '../UserMenu.vue'
@@ -16,19 +17,50 @@ function makeRouter() {
       { path: '/integrations', component: { template: '<div />' } },
       { path: '/alerts', component: { template: '<div />' } },
       { path: '/settings', component: { template: '<div />' } },
+      { path: '/printers', component: { template: '<div />' } },
     ],
   })
 }
 
-async function mountMenu() {
+// The public config the menu reads `printers_enabled` from, seeded so no request is made.
+function publicConfig(printersEnabled: boolean) {
+  return {
+    maintenance_mode: false,
+    turnstile_site_key: null,
+    signups_enabled: true,
+    signups_disabled_message: null,
+    alerts_email_enabled: false,
+    oauth_enabled: false,
+    mcp_enabled: false,
+    mcp_url: null,
+    printers_enabled: printersEnabled,
+  }
+}
+
+async function mountMenu(opts: { printersEnabled?: boolean } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const router = makeRouter()
   router.push('/')
   await router.isReady()
-  const wrapper = mount(UserMenu, { global: { plugins: [pinia, router] } })
+  const queryClient = new QueryClient()
+  queryClient.setQueryData(['public-config'], publicConfig(opts.printersEnabled ?? false))
+  const wrapper = mount(UserMenu, {
+    global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+  })
   return { wrapper, store: useAuthStore() }
 }
+
+const SIGNED_IN_USER = {
+  id: 1,
+  email: 'ash@pallet.town',
+  created_at: '2026-01-01T00:00:00Z',
+  username: 'Ash',
+  discriminator: 7,
+  handle: 'Ash-0007',
+  currency: 'USD',
+  accent: 'pink',
+} as const
 
 describe('UserMenu', () => {
   it('shows a neutral placeholder while the session is unresolved', async () => {
@@ -94,6 +126,24 @@ describe('UserMenu', () => {
       ['/profile', 'Profile'],
       ['/integrations', 'API & apps'],
       ['/alerts', 'Alerts'],
+      ['/settings', 'Settings'],
+    ])
+  })
+
+  it('links the printers page only when the server has printers enabled', async () => {
+    const { wrapper, store } = await mountMenu({ printersEnabled: true })
+    store.accessToken = 'token'
+    store.user = { ...SIGNED_IN_USER }
+    await wrapper.vm.$nextTick()
+    await wrapper.find('button').trigger('click')
+    await wrapper.vm.$nextTick()
+
+    const links = wrapper.findAll('a').map((a) => [a.attributes('href'), a.text()])
+    expect(links).toEqual([
+      ['/profile', 'Profile'],
+      ['/integrations', 'API & apps'],
+      ['/alerts', 'Alerts'],
+      ['/printers', 'Printers'],
       ['/settings', 'Settings'],
     ])
   })

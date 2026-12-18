@@ -648,6 +648,15 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   endpoint itself at `PUBLIC_SITE_URL/api/mcp` (stateless JSON; accepts an MCP-audience OAuth
   token or a `tcgl_` API key; `Host`/`Origin` checked against `PUBLIC_SITE_URL`). How to
   connect claude.ai, ChatGPT and Claude Code: § *Connecting an assistant (MCP)* above),
+  `PRINTERS_ENABLED` (`false`; turn on **thermal token printers** — a 58 mm ESP32 receipt
+  printer such as the M5Stack ATOM Printer, paired to an account with a code it prints, then
+  sent card tokens from the SPA's `/printers` page. Adds the session-only `/api/printers…`
+  routes and the device protocol under `/api/printers/device/…` (the printer's `tcgp_`
+  token is accepted there and nowhere else); the pairing link the device prints is
+  `PUBLIC_SITE_URL/printers/pair?code=…`, so set that to the real public origin. Off = none
+  of those routes exist and a `tcgp_` bearer is a plain 401. Wire contract:
+  `docs/api-contracts.md` § *Thermal printers API contract*; rules: `docs/invariants.md`
+  § Thermal printers),
   `FINGERPRINT_IMPORT_ENABLED` (`true`; a self-host imports the prebuilt fingerprint index
   from the mirror at `DATASET_MIRROR_URL` (which must have `MIRROR_ENABLED=true`) so its
   scanner works with **zero** image fetches. On by default; ignored when

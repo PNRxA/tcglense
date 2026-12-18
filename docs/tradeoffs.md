@@ -1076,6 +1076,57 @@ page of its own). Two choices to keep:
   endpoint from a small shared pool of egress addresses on behalf of all their users, so a
   per-IP number sized for one person would throttle unrelated users together.
 
+## Thermal printers
+
+`PRINTERS_ENABLED` pairs a small ESP32 receipt printer (58 mm, 384 dots — the reference is
+the M5Stack ATOM Printer) to an account so a card's token can be printed from the SPA. The
+shape of it (`api/src/printers/`, rules in `invariants.md` § Thermal printers):
+
+- **The SPA renders the raster; the server only validates and relays bytes.** The browser
+  already has the card art, the fonts and a canvas, so it composes the 384-dot image,
+  dithers it and packs it to 1 bit a pixel — the ESC/POS `GS v 0` payload — and uploads it
+  as base64. The two alternatives are both worse: the ESP32 can't sensibly fetch, decode,
+  scale and dither a JPEG and lay out text in its few hundred KB of RAM, and server-side
+  rendering would mean shipping fonts and a rasteriser and adding a new image path (fetch
+  art, decode, compose) on the API — exactly the kind of bulk image work `invariants.md` §
+  Images forbids. The cost: a raster is device-specific (fixed 384 wide), the request body
+  is up to ~100 KiB (so the enqueue route alone gets a 128 KiB cap), and the server can't
+  re-render a job for another printer — the SPA re-queues instead.
+- **Device code flow, not a password or an API key on the device.** The printer has no
+  keyboard; typing account credentials onto it is out of the question and a pasted API key
+  would be a full-account credential sitting in a cheap device's flash. Instead it shows a
+  short code the user approves while signed in (RFC 8628's shape), and gets a token that can
+  only read and acknowledge **its own** jobs. A stolen printer leaks nothing but that queue;
+  unpairing (or a password reset) kills it at once.
+- **The token is delivered exactly once — a lost response strands the printer.** The token
+  is minted in the one `/token` response that spends the pairing, and only its hash is
+  kept. Re-serving it on a retry would mean storing the plaintext (or a recoverable form)
+  for a window, which is the thing every credential store here refuses to do. So if that
+  response is lost in transit the device never learns its token; the user sees a printer
+  that never comes online, unpairs it and pairs again. Rare (one small response over a
+  LAN/Wi-Fi link) and recoverable by the user, which beat a plaintext-at-rest window.
+- **Delivery is at most once, never at least once.** The claim marks a job `sent` in the
+  same statement that hands it out, and nothing ever re-queues it. A printer that crashes
+  mid-print leaves the job `sent` (or reports `failed`), and the user presses print again.
+  At-least-once (a lease that re-delivers an unacknowledged job) would double-print tokens
+  whenever an ack is lost, and paper waste is worse than a missing print the user can see.
+- **Jobs expire after 10 minutes in the queue.** A print is an interactive action ("print
+  this now"); a token appearing an hour later, when the printer comes back on, is a
+  surprise. So the claim itself refuses stale jobs, independent of the prune.
+- **A long poll on an in-process `Notify`, plus a 5 s re-check.** The device long-polls
+  `jobs/next?wait=25` instead of hammering a short poll, so a print starts within a moment
+  of the click without a socket (a WebSocket client on the ESP32 would be more firmware for
+  no gain at this volume). The wake-up is per process; rather than add a cross-instance
+  pub/sub, every waiter re-checks the database every 5 s, which bounds the delay on a
+  multi-instance deploy at a few seconds and costs one indexed query per waiting printer.
+  No DB connection is held while waiting.
+- **Pairing and job routes are per-IP limited, not per-user.** A device has no user bucket
+  (its token is not a delegated credential and the per-user limiter never resolves it), and
+  pairing happens before there is an account to key on. The pair route writes a row per call
+  and gets a tight class; the token poll and job routes are sized for several printers
+  behind one NAT. Code guessing on the signed-in approve is bounded by the 40-bit code, the
+  10-minute life and both limiters.
+
 ## Rate limiting & anti-abuse
 
 - **Auth anti-abuse (CAPTCHA + rate limiting):** the auth mutation endpoints are

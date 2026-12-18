@@ -83,6 +83,25 @@ pub(super) enum IpRoute {
     /// small shared pool of egress addresses on behalf of *all* their users, so a per-IP number
     /// sized for one person would throttle unrelated users together.
     Mcp,
+    /// A thermal printer opening a pairing (`/api/printers/device/pair`, `PRINTERS_ENABLED`):
+    /// unauthenticated and a row per call, so tight — a device pairs once, and retries only
+    /// after a 10-minute code lapses. The maintenance prune reaps the expired rows.
+    PrinterPair,
+    /// A printer polling for its token while the user approves (`/api/printers/device/token`,
+    /// every ~5 s for at most 10 minutes). Unauthenticated, but every secret it accepts is
+    /// 256-bit, so the quota caps cost, not guessing; sized for several printers pairing
+    /// behind one NAT at once.
+    PrinterToken,
+    /// A paired printer's job routes (`/api/printers/device/jobs/…`: the long poll, raster
+    /// chunks, acks). Each call is one indexed token lookup; a printer long-polls ≤ 25 s at a
+    /// time and fetches a raster in a few 16 KiB chunks, so a handful of calls a minute each
+    /// — sized for a shop's worth of printers behind one address while capping a junk-token
+    /// flood.
+    PrinterDevice,
+    /// The signed-in pairing preview/approve (`/api/printers/pairing/…`): already per-user
+    /// limited (session-only), this class bounds code guessing across accounts from one
+    /// address.
+    PrinterClaim,
 }
 
 impl IpRoute {
@@ -103,7 +122,16 @@ impl IpRoute {
             "/api/oauth/register" => return Some(Self::OAuthRegister),
             "/api/oauth/token" | "/api/oauth/revoke" => return Some(Self::OAuthToken),
             "/api/mcp" => return Some(Self::Mcp),
+            "/api/printers/device/pair" => return Some(Self::PrinterPair),
+            "/api/printers/device/token" => return Some(Self::PrinterToken),
+            "/api/printers/pairing/preview" | "/api/printers/pairing/approve" => {
+                return Some(Self::PrinterClaim);
+            }
             _ => {}
+        }
+        // Every other device route (the job long poll, raster, ack): one class.
+        if path.starts_with("/api/printers/device/") {
+            return Some(Self::PrinterDevice);
         }
 
         if let Some(rest) = path.strip_prefix("/api/games/") {
@@ -188,6 +216,15 @@ impl IpRoute {
             // ~600/min per IP: a shared hosted-assistant egress carrying many users' tool
             // calls (each user is also capped at 300/min by the per-user General bucket).
             Self::Mcp => Quota::per_minute(nonzero!(600u32)),
+            // ~10/min, burst 10: a device opens one pairing per 10-minute code.
+            Self::PrinterPair => Quota::per_minute(nonzero!(10u32)),
+            // ~120/min: twelve polls a minute per pairing device, ten devices at once.
+            Self::PrinterToken => Quota::per_minute(nonzero!(120u32)),
+            // ~300/min: a long-polling printer makes a few calls a minute (a wait=0 poller
+            // every 2 s, 30); room for ten busy printers behind one NAT.
+            Self::PrinterDevice => Quota::per_minute(nonzero!(300u32)),
+            // ~30/min: a person types a code a few times at most.
+            Self::PrinterClaim => Quota::per_minute(nonzero!(30u32)),
         }
     }
 
@@ -206,6 +243,10 @@ impl IpRoute {
             Self::OAuthRegister => "oauth_register",
             Self::OAuthToken => "oauth_token",
             Self::Mcp => "mcp",
+            Self::PrinterPair => "printer_pair",
+            Self::PrinterToken => "printer_token",
+            Self::PrinterDevice => "printer_device",
+            Self::PrinterClaim => "printer_claim",
         }
     }
 }
@@ -225,6 +266,10 @@ pub struct RateLimiters {
     oauth_register: KeyedLimiter,
     oauth_token: KeyedLimiter,
     mcp: KeyedLimiter,
+    printer_pair: KeyedLimiter,
+    printer_token: KeyedLimiter,
+    printer_device: KeyedLimiter,
+    printer_claim: KeyedLimiter,
     clock: DefaultClock,
 }
 
@@ -245,6 +290,10 @@ impl Default for RateLimiters {
             oauth_register: RateLimiter::keyed(IpRoute::OAuthRegister.quota()),
             oauth_token: RateLimiter::keyed(IpRoute::OAuthToken.quota()),
             mcp: RateLimiter::keyed(IpRoute::Mcp.quota()),
+            printer_pair: RateLimiter::keyed(IpRoute::PrinterPair.quota()),
+            printer_token: RateLimiter::keyed(IpRoute::PrinterToken.quota()),
+            printer_device: RateLimiter::keyed(IpRoute::PrinterDevice.quota()),
+            printer_claim: RateLimiter::keyed(IpRoute::PrinterClaim.quota()),
             clock: DefaultClock::default(),
         }
     }
@@ -264,6 +313,10 @@ impl RateLimiters {
             IpRoute::OAuthRegister => &self.oauth_register,
             IpRoute::OAuthToken => &self.oauth_token,
             IpRoute::Mcp => &self.mcp,
+            IpRoute::PrinterPair => &self.printer_pair,
+            IpRoute::PrinterToken => &self.printer_token,
+            IpRoute::PrinterDevice => &self.printer_device,
+            IpRoute::PrinterClaim => &self.printer_claim,
         }
     }
 
@@ -293,6 +346,10 @@ impl RateLimiters {
         self.oauth_register.retain_recent();
         self.oauth_token.retain_recent();
         self.mcp.retain_recent();
+        self.printer_pair.retain_recent();
+        self.printer_token.retain_recent();
+        self.printer_device.retain_recent();
+        self.printer_claim.retain_recent();
     }
 }
 
@@ -435,6 +492,37 @@ mod tests {
         // The MCP endpoint has its own generous backstop class; only the exact path.
         assert_eq!(IpRoute::from_path("/api/mcp"), Some(IpRoute::Mcp));
         assert_eq!(IpRoute::from_path("/api/mcp/x"), None);
+
+        // The printer device protocol and the signed-in pairing claim have their own
+        // classes; the rest of the printer surface is per-user limited only.
+        assert_eq!(
+            IpRoute::from_path("/api/printers/device/pair"),
+            Some(IpRoute::PrinterPair)
+        );
+        assert_eq!(
+            IpRoute::from_path("/api/printers/device/token"),
+            Some(IpRoute::PrinterToken)
+        );
+        for device in [
+            "/api/printers/device/jobs/next",
+            "/api/printers/device/jobs/7/raster",
+            "/api/printers/device/jobs/7/ack",
+        ] {
+            assert_eq!(
+                IpRoute::from_path(device),
+                Some(IpRoute::PrinterDevice),
+                "{device}"
+            );
+        }
+        for claim in [
+            "/api/printers/pairing/preview",
+            "/api/printers/pairing/approve",
+        ] {
+            assert_eq!(IpRoute::from_path(claim), Some(IpRoute::PrinterClaim));
+        }
+        for per_user_only in ["/api/printers", "/api/printers/3", "/api/printers/3/jobs"] {
+            assert_eq!(IpRoute::from_path(per_user_only), None, "{per_user_only}");
+        }
 
         // Session ops we deliberately don't per-IP limit fall through to `None`.
         assert_eq!(IpRoute::from_path("/api/auth/refresh"), None);
