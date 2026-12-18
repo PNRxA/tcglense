@@ -96,7 +96,9 @@ export type OAuthAccessDescriptions = {
  * OAuth authorization server):
  *
  * - `mcp`: the MCP server's one hundred tools (`api/src/mcp/server.rs` `tool_list()`), of
- *   which `is_write_tool` flags fifty-five. Read, by item:
+ *   which `is_write_tool` flags fifty-five — plus, on a deployment with printers on, the two
+ *   printer tools (`list_printers`, `print_card` — a write), worded by {@link PRINTER_ACCESS}
+ *   (one hundred and two, fifty-six writes). Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
@@ -187,7 +189,10 @@ export type OAuthAccessDescriptions = {
  *   also on create — clearing reserved slots, binder visibility, and placing or importing
  *   cards into a linked binder with `add_to_collection`, which adds them to the collection), the
  *   life counter and leagues (rosters, rounds, matches — starting a match records a
- *   life-counter game), and catalog search / photo scan.
+ *   life-counter game), and catalog search / photo scan. With printers on, the printer
+ *   routes an API key reaches ({@link PRINTER_ACCESS}): the printer and job lists (read);
+ *   printing a card, a test print or a raw image, and cancelling a queued job (write) —
+ *   never pairing, renaming or unpairing (session only).
  *   A new delegated-credential route means revisiting these lists.
  */
 export const OAUTH_ACCESS_DESCRIPTIONS = {
@@ -263,9 +268,45 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
   },
 } as const satisfies Record<OAuthResourceKind, OAuthAccessDescriptions>
 
-/** The access-level wording for a grant of this resource kind. */
-export function accessDescriptions(kind: OAuthResourceKind): OAuthAccessDescriptions {
-  return OAUTH_ACCESS_DESCRIPTIONS[kind]
+/**
+ * The thermal-printer powers a grant gets — only on a deployment that runs printers
+ * (`printers` on the consent preview itself, never the separately fetched `/api/config`),
+ * so they are worded only there. Turning printers on
+ * later extends existing grants, as every release that adds a delegated route or tool does.
+ */
+export const PRINTER_ACCESS = {
+  mcp: {
+    read: 'Your paired thermal printers and whether they are online',
+    write:
+      'Print cards on your paired thermal printers — paper comes out; it can never pair or ' +
+      'unpair a printer',
+  },
+  api: {
+    read: 'Your paired thermal printers and their print queues',
+    write:
+      'Print cards and images on your paired thermal printers and cancel waiting prints — ' +
+      'never pair or unpair a printer',
+  },
+} as const satisfies Record<OAuthResourceKind, { read: string; write: string }>
+
+/** Deployment features that add powers to a grant (from the consent preview). */
+export interface ConsentFeatures {
+  printers?: boolean
+}
+
+/** The access-level wording for a grant of this resource kind on this deployment. */
+export function accessDescriptions(
+  kind: OAuthResourceKind,
+  features: ConsentFeatures = {},
+): OAuthAccessDescriptions {
+  const base = OAUTH_ACCESS_DESCRIPTIONS[kind]
+  if (!features.printers) return base
+  const printers = PRINTER_ACCESS[kind]
+  return {
+    ...base,
+    read: { ...base.read, items: [...base.read.items, printers.read] },
+    write: { ...base.write, items: [...base.write.items, printers.write] },
+  }
 }
 
 /** One line on the consent page saying how the app will connect. */

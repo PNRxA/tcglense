@@ -55,7 +55,13 @@ const kindLine = computed(() =>
 )
 // What the app can see is granted either way, so it is shown once, above the choice; the
 // choice is only whether it may also change things (each level a lead + compact list).
-const descriptions = computed(() => accessDescriptions(consent.value?.resource_kind ?? 'mcp'))
+// A deployment with printers on also grants printing (and says so). The flag rides the
+// preview itself, so the wording can never render without it.
+const descriptions = computed(() =>
+  accessDescriptions(consent.value?.resource_kind ?? 'mcp', {
+    printers: consent.value?.printers ?? false,
+  }),
+)
 const choices = computed(
   () =>
     [

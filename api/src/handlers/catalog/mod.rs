@@ -82,6 +82,7 @@ pub(crate) use cards::{filter_cards, other_printings_page, search_cards};
 pub use combos::card_combos;
 pub use commander_stats::commander_stats;
 pub use export::{export_cards, export_set_cards};
+pub(crate) use image::card_art_crop;
 pub use image::card_image;
 pub use keywords::list_keywords;
 // The oracle-tag cores (issue #760) for in-process callers — the MCP tools' twins of

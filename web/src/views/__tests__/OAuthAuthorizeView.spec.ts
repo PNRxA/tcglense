@@ -55,6 +55,7 @@ function consent(over: Partial<Extract<OAuthAuthorizePreview, { kind: 'consent' 
     scopes: ['read', 'write'],
     resource: 'https://tcglense.com/api/mcp',
     resource_kind: 'mcp' as const,
+    printers: false,
     ...over,
   }
 }
@@ -188,6 +189,20 @@ describe('OAuthAuthorizeView', () => {
     expect(write.text()).toContain('Make your collection, wish list, decks or binders public')
     expect(write.text()).toContain('It can view, but not change anything.')
     expect(mocks.decide).not.toHaveBeenCalled()
+  })
+
+  it('words the printer powers from the preview itself, for either resource', async () => {
+    for (const resource_kind of ['mcp', 'api'] as const) {
+      mocks.preview.mockResolvedValue(consent({ resource_kind, printers: true }))
+      const wrapper = await mountView()
+      expect(wrapper.find('[data-test="access-read"]').text()).toContain('thermal printers')
+      expect(wrapper.find('[data-test="access-write"]').text()).toContain('thermal printers')
+      wrapper.unmount()
+    }
+    // Off: never mentioned (and no other request decides it).
+    mocks.preview.mockResolvedValue(consent())
+    const wrapper = await mountView()
+    expect(wrapper.text().toLowerCase()).not.toContain('printer')
   })
 
   it('renders an untrusted app name as text, never markup', async () => {

@@ -139,6 +139,19 @@ impl UserRoute {
             return Self::Analytics;
         }
 
+        // Thermal printers: a card print renders the card server-side — an art fetch through
+        // the image cache plus a few milliseconds of CPU — and queues paper, so it takes the
+        // expensive-write bucket the imports use; its preview is the same render as a read
+        // (memoised per card), so the analytics bucket. The printer id is a path segment.
+        if let Some(rest) = path.strip_prefix("/api/printers/") {
+            if rest == "preview" {
+                return Self::Analytics;
+            }
+            if let Some((_id, "print")) = rest.split_once('/') {
+                return Self::Import;
+            }
+        }
+
         if let Some(rest) = path.strip_prefix("/api/decks/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
@@ -625,6 +638,28 @@ mod tests {
             UserRoute::from_path("/api/u/alice-0001/decks/7/collection"),
             UserRoute::Import
         );
+        // A server-rendered card print is an expensive write; its preview the same render
+        // as a read; the rest of the printer surface (raw raster, test print, lists) General.
+        assert_eq!(
+            UserRoute::from_path("/api/printers/3/print"),
+            UserRoute::Import
+        );
+        assert_eq!(
+            UserRoute::from_path("/api/printers/preview"),
+            UserRoute::Analytics
+        );
+        for general in [
+            "/api/printers",
+            "/api/printers/3/jobs",
+            "/api/printers/3/test-print",
+            "/api/printers/3/print/x",
+        ] {
+            assert_eq!(
+                UserRoute::from_path(general),
+                UserRoute::General,
+                "{general}"
+            );
+        }
         // A binder import lays a whole set into one transaction; its dry run plans it
         // against the collection without writing. Every other binder route stays General.
         assert_eq!(

@@ -207,7 +207,7 @@ swap in these cards", "import my Archidekt collection", "what does my deck still
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter, run a
 pod or league night over it — or sit down at the online table and play a game against it. Its
-one hundred tools cover nearly everything the REST API does for the user's own library; what
+one hundred tools (one hundred and two on a deployment with printers on) cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -613,7 +613,7 @@ page of its own). Two choices to keep:
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for one hundred tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for one hundred (with printers, one hundred and two) tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -1075,6 +1075,81 @@ page of its own). Two choices to keep:
   limiter stashes the miss for the auth middleware). Hosted assistants (claude.ai, ChatGPT) reach the
   endpoint from a small shared pool of egress addresses on behalf of all their users, so a
   per-IP number sized for one person would throttle unrelated users together.
+
+## Thermal printers
+
+`PRINTERS_ENABLED` pairs a small ESP32 receipt printer (58 mm, 384 dots — the reference is
+the M5Stack ATOM Printer) to an account so a card's token can be printed — from the SPA, the
+REST API or an AI assistant over MCP. The shape of it (`api/src/printers/`, rules in `invariants.md` § Thermal printers):
+
+- **One renderer, on the server.** A card print is the card re-set for the strip (name and
+  cost, the art dithered, type line, rules text, P/T, a set line) — not a shrunken card image,
+  which turns rules text to mush at 384 dots. That layout is rendered in exactly one place,
+  `api/src/printers/render/`, and every door uses it: the SPA's print dialog (its preview is a
+  `GET /api/printers/preview` of the exact raster), `POST /api/printers/{id}/print` for API
+  keys and OAuth apps, and the MCP `print_card` tool. The browser only paints the bytes it is
+  sent. Why one renderer and why there: an API client or an assistant cannot compose a raster,
+  so the server had to render anyway; keeping a second (canvas) renderer for the SPA would mean
+  two implementations of one layout drifting apart in fonts, wrapping and dithering, and a card
+  printing differently depending on who asked — so the browser one was removed. The ESP32 can't
+  do it either (fetch, decode, scale and dither a JPEG and lay out text in a few hundred KB of
+  RAM). The costs: the preview is a network round-trip (memoised per card version, so the
+  print right after it does not render again), the API binary carries ~390 KB of fonts
+  (static Inter instances and a Mana symbol subset, OFL, `api/assets/fonts/`) and a rasteriser
+  (`ab_glyph`), and every print spends server CPU (a few milliseconds of layout and dithering,
+  on the blocking pool, at most four at once) and one art fetch — which is why the card print
+  rides the per-user Import class and its preview the Analytics class. The art comes through
+  the image cache's own lazy per-card path (`card_art_crop`, the image proxy's fetch) — one
+  card on demand, exactly what a card page view does, never a bulk image path (`invariants.md`
+  § Images); an art fetch that fails prints the card text-only rather than failing the print.
+  Text is measured without kerning (the embedded instances carry no GPOS) — a print's spacing
+  is a touch looser than a browser's, invisible at 203 dpi.
+- **The raw-raster upload stays, for API clients.** `POST /api/printers/{id}/jobs` takes an
+  already-packed 1-bit raster (an API client's own artwork or label) and the server validates
+  and relays it byte for byte, never interpreting it. The cost: the request body is up to
+  ~100 KiB (that route alone gets a 128 KiB cap), and a raster is device-specific (fixed 384
+  wide).
+- **Delegated credentials print, but never pair.** Printing is ordinary account use, so an API
+  key or an OAuth app (and the MCP tool) may list printers and print — the consent page says
+  so, only on a deployment that runs printers. Pairing, renaming and unpairing stay
+  session-only: they decide which physical device holds a credential for the account, which is
+  not something an app acting for the user should change. `print_card` has no preview and no
+  carve-out: the preview the SPA shows is the REST preview, and an assistant must show the user
+  the card, printer and copies and get a yes, because paper cannot be un-printed.
+- **Device code flow, not a password or an API key on the device.** The printer has no
+  keyboard; typing account credentials onto it is out of the question and a pasted API key
+  would be a full-account credential sitting in a cheap device's flash. Instead it shows a
+  short code the user approves while signed in (RFC 8628's shape), and gets a token that can
+  only read and acknowledge **its own** jobs. A stolen printer leaks nothing but that queue;
+  unpairing (or a password reset) kills it at once.
+- **The token is delivered exactly once — a lost response strands the printer.** The token
+  is minted in the one `/token` response that spends the pairing, and only its hash is
+  kept. Re-serving it on a retry would mean storing the plaintext (or a recoverable form)
+  for a window, which is the thing every credential store here refuses to do. So if that
+  response is lost in transit the device never learns its token; the user sees a printer
+  that never comes online, unpairs it and pairs again. Rare (one small response over a
+  LAN/Wi-Fi link) and recoverable by the user, which beat a plaintext-at-rest window.
+- **Delivery is at most once, never at least once.** The claim marks a job `sent` in the
+  same statement that hands it out, and nothing ever re-queues it. A printer that crashes
+  mid-print leaves the job `sent` (or reports `failed`), and the user presses print again.
+  At-least-once (a lease that re-delivers an unacknowledged job) would double-print tokens
+  whenever an ack is lost, and paper waste is worse than a missing print the user can see.
+- **Jobs expire after 10 minutes in the queue.** A print is an interactive action ("print
+  this now"); a token appearing an hour later, when the printer comes back on, is a
+  surprise. So the claim itself refuses stale jobs, independent of the prune.
+- **A long poll on an in-process `Notify`, plus a 5 s re-check.** The device long-polls
+  `jobs/next?wait=25` instead of hammering a short poll, so a print starts within a moment
+  of the click without a socket (a WebSocket client on the ESP32 would be more firmware for
+  no gain at this volume). The wake-up is per process; rather than add a cross-instance
+  pub/sub, every waiter re-checks the database every 5 s, which bounds the delay on a
+  multi-instance deploy at a few seconds and costs one indexed query per waiting printer.
+  No DB connection is held while waiting.
+- **Pairing and job routes are per-IP limited, not per-user.** A device has no user bucket
+  (its token is not a delegated credential and the per-user limiter never resolves it), and
+  pairing happens before there is an account to key on. The pair route writes a row per call
+  and gets a tight class; the token poll and job routes are sized for several printers
+  behind one NAT. Code guessing on the signed-in approve is bounded by the 40-bit code, the
+  10-minute life and both limiters.
 
 ## Rate limiting & anti-abuse
 

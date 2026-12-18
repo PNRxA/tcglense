@@ -20,7 +20,14 @@ resource: string,
  * Which resource that is: `"mcp"` (an assistant talking to the MCP endpoint) or
  * `"api"` (an app calling the REST API, e.g. the command-line client).
  */
-resource_kind: OAuthResourceKind, } | { "kind": "redirect", 
+resource_kind: OAuthResourceKind, 
+/**
+ * Whether this deployment runs thermal printers (`PRINTERS_ENABLED`), so the grant
+ * also covers the printer routes and tools. Sent with the consent data itself —
+ * never read from a separate config call — so the consent wording that must cover
+ * every power the grant gets can never render without it.
+ */
+printers: boolean, } | { "kind": "redirect", 
 /**
  * Who asked and where the error would be delivered — the same summary the
  * consent variant carries (`name` self-reported and sanitised, possibly null).

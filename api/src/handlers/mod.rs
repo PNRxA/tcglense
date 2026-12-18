@@ -14,6 +14,7 @@ pub mod mirror;
 pub mod oauth;
 pub mod openapi;
 pub mod precons;
+pub mod printers;
 pub mod search;
 pub mod shared;
 pub mod sharing;

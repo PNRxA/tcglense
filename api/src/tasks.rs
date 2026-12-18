@@ -149,6 +149,7 @@ fn spawn_maintenance(
                 }
             }
             prune_oauth(&db).await;
+            prune_printers(&db).await;
             match prune_stale_pending_users(&db).await {
                 Ok(n) if n > 0 => {
                     tracing::info!("pruned {n} stale pending (never-completed) accounts")
@@ -160,6 +161,37 @@ fn spawn_maintenance(
             }
             rate_limiters.retain_recent();
             user_rate_limiters.retain_recent();
+        }
+    });
+}
+
+/// Bound the thermal-printer tables (`printers::prune`): dead pairings, token-less
+/// printers nobody can collect any more, expired queued jobs' rasters, day-old job rows.
+/// A no-op on empty tables, so the 6-hourly maintenance runs it whatever the flag; while
+/// `PRINTERS_ENABLED` [`spawn_printer_maintenance`] also runs it every few minutes so
+/// queued rasters don't sit in the database for hours.
+async fn prune_printers(db: &DatabaseConnection) {
+    match crate::printers::prune::run(db).await {
+        Ok(pruned) => {
+            if pruned != crate::printers::prune::Pruned::default() {
+                tracing::info!(?pruned, "pruned printer pairings and jobs");
+            }
+        }
+        Err(err) => tracing::warn!(error = %err, "failed to prune printer pairings and jobs"),
+    }
+}
+
+/// The printers' own short-period housekeeping (`PRINTERS_ENABLED` only); see
+/// [`prune_printers`]. Every rule it applies is also enforced where the rows are read, so
+/// its period only bounds storage.
+fn spawn_printer_maintenance(db: DatabaseConnection) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(5 * 60));
+        // The first tick is immediate; the 6-hourly maintenance already covers boot.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            prune_printers(&db).await;
         }
     });
 }
@@ -749,6 +781,10 @@ pub async fn start(state: &AppState, http: &Client) {
         state.rate_limiters.clone(),
         state.user_rate_limiters.clone(),
     );
+
+    if state.config.printers_enabled {
+        spawn_printer_maintenance(state.db.clone());
+    }
 
     // The play tool's persistence + eviction sweeper: the live tables are in memory (see
     // `handlers::tools::play::registry`), and this is what writes the dirty ones back and

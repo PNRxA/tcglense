@@ -421,7 +421,8 @@ Validation order (RFC 6749 §4.1.2.1):
   "client": { "name": "Claude", "redirect_host": "claude.ai", "loopback": false },
   "scopes": ["read", "write"],
   "resource": "https://tcglense.com/api/mcp",
-  "resource_kind": "mcp"
+  "resource_kind": "mcp",
+  "printers": false
 }
 ```
 
@@ -430,6 +431,9 @@ Validation order (RFC 6749 §4.1.2.1):
 to; `loopback` flags a loopback URI (an app on the user's machine). `scopes` is the
 normalised requested set. `resource` is the canonical URL the token will be bound to and
 `resource_kind` (TS `OAuthResourceKind`) says which it is: `"mcp"` or `"api"`.
+`printers` is `Config::printers_enabled`: whether the grant also covers the printer routes
+and tools, so the page words printing. It rides the preview — never `/api/config`, fetched
+separately and possibly late or failed — so the wording can't render without it.
 
 A client error (validation step 2):
 
@@ -723,7 +727,7 @@ Show the user the link and the mode instead, or paste the collection's export as
 preview it."; `import_deck`: "preview is not available for a link import: nothing was fetched
 or created. Show the user the link and the provider instead, or paste the deck's export as
 content to preview it". **An undeclared argument on a write tool is refused, never ignored:**
-`preview` (any value) on one of the other forty-one write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
+`preview` (any value) on one of the other forty-two write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
 preview (it does not take `preview`), so nothing was changed. Show the user exactly what the
 call will change, get their explicit confirmation, then call <tool> again without `preview`."
 — any other key a write tool's input schema does not list (a misspelled `previw`) is `isError`
@@ -774,8 +778,10 @@ analysed (`list_decks`, `get_deck`, `get_deck_analysis`, `compare_decks`, `get_n
 `add_league_player`, `update_league_player`, `remove_league_player`, `pair_league_round`,
 `add_league_match`, `delete_league_match`, `start_league_match`), the online play table
 (`join_play_room`, `load_play_deck`, `get_play_table`, `play_action`, `leave_play_room`), and
-last price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
-`delete_price_alert`) — one hundred tools, forty-five read and fifty-five write. The
+price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
+`delete_price_alert`), and last — listed only with `PRINTERS_ENABLED` — the thermal printers
+(`list_printers`, `print_card`) — one hundred and two tools (one hundred without printers),
+forty-six read and fifty-six write (`print_card` is a write, not destructive). The
 thirty **destructive** writes
 are `remove_cards`, `change_card_printings` (it removes copies and can delete a row), `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
@@ -1091,7 +1097,7 @@ import will be removed from the collection, the preview's `removed_cards`), `imp
 `DECK_IMPORT_CONFIRMATION` (for pasted content a preview first and the deck it returned — name,
 card count, the cards left out; for a link the source and that the deck keeps the provider's
 name — and that calling it again creates a second deck). The two imports are
-the only tools of the one hundred marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the one hundred and two marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).
@@ -1318,6 +1324,8 @@ applies; email also needs `ALERTS_EMAIL_ENABLED` and a provider), `checked_every
 | `create_price_alert` | not read-only, not destructive, not idempotent | exactly one of `card_id` (from `search_cards` / `list_printings`) or `product_id` (from `search_products`), each ≤ 200 (blank = absent); `direction: "below" \| "above"`; `threshold_usd` (a decimal string — a leading `$` dropped — or a JSON number); `finish?: "nonfoil" \| "foil" \| "etched"` (default `nonfoil`; etched cards only) | `{ alert: AlertSummary, delivery: Delivery }` — `handlers::alerts::create_alert_for` (the `POST /api/alerts` core: the field validators, a threshold above 0 and at most 1,000,000 USD, the target by external id — unknown = "card not found" / "product not found" — and the per-user cap of 500). A repeat makes a second alert |
 | `update_price_alert` | not read-only, **destructive**, not idempotent | `alert_id`, at least one of `threshold_usd?`, `direction?`, `finish?`, `enabled?: bool` (none = `isError` before any read) | `{ alert: AlertSummary, previous: { finish, direction, threshold_usd, enabled }, rearmed }` — `load_alert` first (someone else's, another game's or unknown = the one "alert not found"), then `handlers::alerts::update_alert_for` (the `PUT /api/alerts/{id}` core): a new finish, direction or threshold re-arms the alert (`rearmed`), `enabled` alone does not. The target cannot be changed (delete and create) |
 | `delete_price_alert` | not read-only, **destructive**, not idempotent | `alert_id` | `{ deleted: AlertSummary }` (dressed before the delete) — `load_alert`, then `handlers::alerts::delete_alert_for`. Cannot be undone |
+| `list_printers` | read-only (only with `PRINTERS_ENABLED`) | — | `{ printers: [{ printer_id, name, model, online, last_seen_at, queued_jobs }], note? }` — `printers::devices::list_for_user` + `jobs::queued_count`; never a token; `note` (with the app's `/printers` link) when none is paired |
+| `print_card` | not read-only, not destructive, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id` (from `list_printers`), `card_id` (≤ 64), `copies?: 1–10`, `game?` — no `preview` | `{ job_id, status, printer_id, copies, card { card_id, name, set_code, collector_number, url }, layout, length_mm, missing_art }` — shape checks, then the Import charge (`tools::rate::PRINT`, shared with `POST /api/printers/{id}/print`), then `printers::print::print_card_for` (the REST print's core: render server-side, queue). Ends with `PRINT_CONFIRMATION` (card, printer, copies; a print cannot be undone) |
 
 ## Card catalog API contract
 
@@ -3210,6 +3218,158 @@ The Discord webhook + Telegram/email dispatch rides a dedicated HTTP client
 (`AppState::notify_http`) with **redirects disabled** and a request timeout, so a validated
 webhook URL cannot bounce to an internal host and a hung endpoint cannot stall a send. Both
 credentials are redacted in the entity's `Debug` so they never reach logs.
+
+## Thermal printers API contract
+
+Pairing a **thermal token printer** — a 58 mm receipt printer on an ESP32 (the reference
+device is the M5Stack ATOM Printer, 384 dots across) — to an account, printing cards on it,
+and the print queue it polls. Opt-in: with `PRINTERS_ENABLED` unset (the default) **none** of
+these routes exist (`404`), the MCP printer tools are not listed, and `/api/config`'s
+`printers_enabled` is `false`. Every route is `no-store`. The **server renders every print**
+(`api/src/printers/render/` — the SPA, the REST API and MCP print a card identically; the SPA
+only paints the raster it is sent). Rules and rationale:
+[`invariants.md`](./invariants.md#thermal-printers), [`tradeoffs.md`](./tradeoffs.md#thermal-printers).
+
+### Session-only routes (pairing and device management)
+
+Out of the OpenAPI spec (SPA session flow): an API key or OAuth token is `403`
+`session_required` — a delegated credential never pairs, renames or unpairs a device. A foreign
+or unknown printer is `404`. Per-user General bucket; the two pairing routes also have a
+per-IP class (`printer_claim`, 30/min).
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `POST /api/printers/pairing/preview` | `PairingPreviewRequest { code }` | `PairingPreview { model, firmware, created_at, expires_at }`. The code matches case-insensitively, ignoring `-` and whitespace. Unknown, expired, already approved or malformed → one generic `404` |
+| `POST /api/printers/pairing/approve` | `ApprovePairingRequest { code, name }` | `201 PrinterInfo` (`online: false` until the device polls). `name` 1–40 characters after control/bidi characters are dropped (`422`, checked **before** the code, so a bad name never spends it). Same lookup and `404` as the preview; single use. `422` when the account already has **5** printers |
+| `PATCH /api/printers/{id}` | `RenamePrinterRequest { name }` | `PrinterInfo` — rename (same name rule) |
+| `DELETE /api/printers/{id}` | — | `204` — unpair: the token stops working at once, the printer's jobs are deleted, a waiting long poll ends (`401`) |
+
+### Printing and the queue (API keys, OAuth apps, the SPA)
+
+In the OpenAPI spec under **Printers** (`security: api_key`; a session works too). Reads are
+`AuthUser`; writes are `WritableUser` (a read-only key or `read` grant is `403`
+`read_only_credential`). A foreign or unknown printer or job is `404` on every route, checked
+before any rendering. Per-user General bucket, except the card print (**Import**, 10/min —
+shared with imports and the MCP `print_card` tool) and its preview (**Analytics**, 30/min).
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/printers` | — | `PrinterList { printers: PrinterInfo[] }`, oldest first. `PrinterInfo = { id, name, model, firmware, created_at, last_seen_at, online }` — `model`/`firmware` as the device reported them (nullable), `last_seen_at` its last job poll (`null` before the first), `online` = seen in the last 60 s. Never a token or hash |
+| `POST /api/printers/{id}/print` (write) | `PrintCardRequest { game?, card_id, copies? }` | `201 PrintCardResponse { job: PrintJobInfo, render: PrintRenderInfo }`. The server renders the catalog card (`game` default `mtg`; `card_id` the external id, ≤ 64) for the 58 mm strip — name + mana cost, the art crop dithered (Atkinson, full width, ≤ 300 rows), type line, rules text (reminder text italic, symbols drawn), the P/T or loyalty box, `SET · #number · rarity`; every face of a multi-faced card, separated by a dashed rule — and queues it (`title` = the card name, `card_id` set). `PrintRenderInfo = { layout, height, art_slots, missing_art }`: `layout` is `regular`, or `compact` (smaller text, art ≤ 190 rows) when the card doesn't fit one strip at the regular size; `missing_art` counts art crops that couldn't be fetched (printed text-only there — never an error). `404` unknown game or card; `422` copies outside 1–10, a malformed card id, a card too long for one strip even compact (never truncated), or 20 jobs already waiting |
+| `GET /api/printers/preview?game=&card_id=` (read) | — | `PrintPreview { title, width, height, raster, render }`: exactly the raster the print route would queue for the card (`width` 384; `raster` standard base64 of `48 × height` bytes in the wire format below; `render` as above). Needs no printer. A render is memoised per card version, so a preview followed by its print renders once. `404`/`422` as the print route |
+| `POST /api/printers/{id}/test-print` (write) | — | `201 PrintJobInfo` — the calibration strip (a millimetre ruler across all 384 dots, a dithered grey ramp, 1/2/4-dot checkerboards, sample text at print size, the printer's name and a UTC timestamp), rendered and queued. `422` for a full queue |
+| `GET /api/printers/{id}/jobs` | — | `PrintJobList { jobs: PrintJobInfo[] }`, newest first, ≤ 50. `PrintJobInfo = { id, title, card_id, status, copies, height, created_at, finished_at, detail }`, `status` ∈ `queued`/`sent`/`printed`/`failed`/`expired`/`canceled` (a queued job past its 10-minute TTL reads `expired` even before the prune rewrites it). Never the raster |
+| `POST /api/printers/{id}/jobs` (write) | `EnqueuePrintJobRequest { title, card_id?, width, height, copies?, raster }` | `201 PrintJobInfo` (`status: "queued"`). `title` 1–100 characters (control/bidi dropped); `card_id` an optional external card id ≤ 64; `width` exactly `384`; `height` 1–1600; `copies` 1–10 (default 1); `raster` **standard base64** of the packed bytes (format below), exactly `48 × height` bytes. Any violation, or **20** live jobs already queued on the printer, is `422`. The only printer route with a large body: 128 KiB (every other is 4 KiB; a body over the cap is `400`) For an API client's **own** artwork or label; card prints go through `…/print` |
+| `DELETE /api/printers/{id}/jobs/{job_id}` (write) | — | `204` — cancel a job still queued. `409` once it was claimed, finished, canceled or expired |
+
+**MCP.** With `MCP_ENABLED` too, two tools over the same core: `list_printers` (read: each
+printer's `printer_id`, name, model, `online`, `last_seen_at`, `queued_jobs`; a `note` with the
+app's `/printers` link when none is paired) and `print_card` (write: `printer_id`, `card_id`,
+`copies?` 1–10, `game?` → `{ job_id, status, printer_id, copies, card { card_id, name,
+set_code, collector_number, url }, layout, length_mm, missing_art }`). `print_card` has no
+`preview`, is refused for a read-only credential, charges the Import class, and its
+description requires the user's explicit confirmation of the card, printer and copies (a print
+cannot be undone).
+
+Rows are deleted 24 h after creation; a `sent` job the device never acknowledges stays
+`sent` until then.
+
+### Thermal printer device protocol
+
+The contract the printer firmware implements. Base: `{server}/api/printers/device`. JSON
+bodies need `Content-Type: application/json` and are at most 4 KiB. Errors are
+`{ "error": "<message>" }`; a `429` (per-IP limit) carries `Retry-After` (whole seconds).
+Nothing here is cacheable (`Cache-Control: no-store`).
+
+**Credentials.** Two, never mixed:
+
+- During pairing, the device's `device_secret` (64 hex characters) in the body of
+  `/token`.
+- After pairing, the printer token `tcgp_<64 hex>` as `Authorization: Bearer tcgp_…` on
+  the job routes. It is the printer's whole authority — it reaches only this printer's own
+  jobs — and is accepted by no other route (a plain `401` there). The job routes accept
+  nothing but it: a session, an API key or an OAuth token is a `401`. **A `401` on any job
+  route means the token is dead** (the user unpaired the printer, or reset their password):
+  wipe it and start pairing again.
+
+**1. `POST /pair`** — open a pairing. Unauthenticated; per-IP class `printer_pair`,
+10/min.
+
+```json
+{ "model": "atom-printer", "firmware": "0.1.0" }
+```
+
+Both optional (`{}` is fine); each ≤ 40 characters after control characters are dropped
+(longer → `422`). `200`:
+
+```json
+{
+  "device_secret": "<64 hex>",
+  "user_code": "ABCD-EFGH",
+  "verification_url": "https://tcglense.example/printers/pair?code=ABCD-EFGH",
+  "expires_in": 600,
+  "interval": 5
+}
+```
+
+Print `user_code` (and, if you like, `verification_url` as a QR code) for the user, keep
+`device_secret` in RAM. The code is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`
+shown as `XXXX-XXXX`; the user types it on the signed-in `/printers/pair` page.
+`expires_in` is seconds; `interval` the poll period for step 2, in seconds.
+
+**2. `POST /token`** — poll every `interval` seconds until approved. Unauthenticated;
+per-IP class `printer_token`, 120/min.
+
+```json
+{ "device_secret": "<64 hex>" }
+```
+
+- `200 { "status": "pending" }` — not approved yet; poll again.
+- `200 { "status": "approved", "token": "tcgp_…", "printer_id": 12, "name": "Desk printer" }`
+  — **exactly once**. The pairing is spent by this response and the token is never shown
+  again: persist it (e.g. NVS) before anything else. If this response is lost, the device
+  cannot recover the token; the user unpairs the stranded printer and pairs again.
+- `401` — unknown, expired (10 minutes after `/pair`, or after approval), or already
+  exchanged: start over at step 1.
+
+**3. `GET /jobs/next?wait=<0..25>`** — Bearer `tcgp_…`; per-IP class `printer_device`,
+300/min (shared with steps 4–5). Claims the printer's oldest live queued job, waiting up to
+`wait` seconds (default `0`, values above 25 clamped) for one to arrive; also stamps the
+printer's `last_seen_at` (the SPA's "online" = a poll in the last 60 s, so poll at least
+every ~30 s). `200`:
+
+```json
+{ "job": null }
+{ "job": { "id": 7, "width": 384, "height": 620, "size": 29760, "copies": 1 } }
+```
+
+Returning a job **claims** it (queued → sent) atomically: a job is delivered **at most
+once** and never re-delivered — if the device fails after this, report `failed` (step 5) or
+the job simply stays `sent`. A job not claimed within 10 minutes of being queued expires
+and is never delivered. Recommended loop: `wait=25` back to back (the server holds no
+connection to its database while waiting); after a network error back off a few seconds.
+
+**4. `GET /jobs/{id}/raster?offset=<n>&limit=<m>`** — Bearer `tcgp_…`.
+`Content-Type: application/octet-stream`, `Content-Length` always set: the raw raster bytes.
+With neither parameter, the whole raster (`size` bytes, ≤ 76,800). With either, a chunk:
+`offset` defaults to 0 and `limit` defaults to — and is capped at — 16,384 bytes; the
+response may be shorter than `limit` at the end. An `offset` **at or past the end is
+`416`** with `Content-Range: bytes */<size>` (so read while `offset < size`). `404` unless
+the job is this printer's and in state `sent` (claimed and not yet acknowledged) — and
+`404` from 10 minutes after the claim, enforced in the read itself whether or not the prune
+has dropped the bytes yet.
+
+**5. `POST /jobs/{id}/ack`** — Bearer `tcgp_…`. Body
+`{ "status": "printed" | "failed", "detail": "optional, ≤ 200 characters" }` → `204`. Only
+for this printer's `sent` job (else `404`); repeating the same status on a job already in
+it is `204` again (safe to retry after a lost response). The raster is dropped on ack.
+Any other `status` value, or a longer `detail`, is `422`.
+
+**Raster format.** 1 bit per pixel, row-major, the most significant bit of each byte the
+leftmost pixel, `1` = black (burn), `0` = white. `width` is always 384, so a row is exactly
+**48 bytes**; `1 ≤ height ≤ 1600`; `size == 48 × height`. This is byte for byte the payload
+of ESC/POS `GS v 0` (`1D 76 30 00 30 00 <height lo> <height hi>` followed by the bytes),
+which the device may stream straight to the print head; print it `copies` times.
 
 ## Tools API contract — life counter
 

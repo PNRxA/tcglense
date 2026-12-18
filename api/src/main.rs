@@ -25,6 +25,7 @@ mod oauth;
 mod openapi;
 mod phash;
 mod play;
+mod printers;
 mod ratelimit;
 mod release_alerts;
 mod router;

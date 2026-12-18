@@ -109,6 +109,10 @@ pub struct AppState {
     /// `play_rooms.state` by a background sweeper rather than read per action. See
     /// [`crate::handlers::tools::play::registry`].
     pub play: Arc<PlayRegistry>,
+    /// The thermal printers' long-poll wake-ups (`crate::printers::signals`): an enqueue on
+    /// this instance ends the target printer's `jobs/next?wait=` at once. Empty unless
+    /// `PRINTERS_ENABLED`.
+    pub printer_signals: Arc<crate::printers::signals::PrinterSignals>,
     /// The visual scanner's in-memory perceptual-hash match index. Empty until loaded
     /// from the `card_fingerprint` table at startup (and rebuilt after each build /
     /// sync pass) by [`crate::tasks`]. Read behind the lock — each scan clones the
@@ -230,6 +234,7 @@ impl AppState {
             reprint_stats: Arc::new(ReprintStatsCache::default()),
             commander_stats: Arc::new(CommanderStatsCache::default()),
             play: Arc::new(PlayRegistry::default()),
+            printer_signals: Arc::new(crate::printers::signals::PrinterSignals::default()),
             fingerprint_index: Arc::new(RwLock::new(Arc::new(FingerprintIndex::default()))),
             artist_stats: Arc::new(ArtistStatsCache::default()),
             // Gate open by default (harnesses build over a migrated DB); `main.rs`

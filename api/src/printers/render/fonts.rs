@@ -1,0 +1,227 @@
+//! The fonts the server-side print is set in, embedded in the binary (no runtime file, no
+//! system font): Inter — the SPA's own sans, at the weights the layout uses — and a subset of
+//! the Mana symbol font for `{…}` costs. Static instances of the SPA's variable fonts, built
+//! once with fontTools; the files and their SIL OFL 1.1 licences live in `api/assets/fonts/`.
+//!
+//! Text is measured from the fonts' own advances (no kerning: the instances carry no GPOS,
+//! and the layout only needs widths for wrapping), and rasterised with `ab_glyph`'s exact
+//! coverage — the same anti-aliased-then-thresholded path the SPA's canvas takes.
+
+use std::sync::LazyLock;
+
+use ab_glyph::{Font, FontRef, GlyphId, OutlinedGlyph, PxScale, point};
+
+use super::text::{FontSpec, Measurer};
+
+static INTER_500: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
+static INTER_600: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
+static INTER_700: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
+static INTER_800: &[u8] = include_bytes!("../../../assets/fonts/Inter-800.ttf");
+static INTER_ITALIC_500: &[u8] = include_bytes!("../../../assets/fonts/Inter-Italic-500.ttf");
+static MANA: &[u8] = include_bytes!("../../../assets/fonts/mana-subset.ttf");
+
+/// The parsed fonts. Parsing is a few header reads; done once.
+pub struct Fonts {
+    regular: [FontRef<'static>; 4],
+    italic: FontRef<'static>,
+    mana: FontRef<'static>,
+}
+
+/// The process-wide fonts. The files are compiled in, so a parse failure is a build defect
+/// (a test parses them).
+pub static FONTS: LazyLock<Fonts> = LazyLock::new(|| {
+    let parse = |bytes: &'static [u8]| FontRef::try_from_slice(bytes).expect("embedded font");
+    Fonts {
+        regular: [
+            parse(INTER_500),
+            parse(INTER_600),
+            parse(INTER_700),
+            parse(INTER_800),
+        ],
+        italic: parse(INTER_ITALIC_500),
+        mana: parse(MANA),
+    }
+});
+
+/// The Mana font's codepoint for a `{body}` symbol drawn as one glyph — the single-glyph
+/// subset of the SPA's `symbolGlyph` (read there off mana-font's CSS). `None` for a symbol
+/// printed as its text in a pill instead (a hybrid such as `W/U` — two glyphs on screen — or
+/// an unknown symbol).
+pub fn symbol_glyph(body: &str) -> Option<char> {
+    let code = body.to_lowercase().replace('/', "");
+    let suffix = match code.as_str() {
+        "t" => "tap",
+        "q" => "untap",
+        "a" => "acorn",
+        "pw" => "planeswalker",
+        "∞" => "infinity",
+        other => other,
+    };
+    let codepoint: u32 = match suffix {
+        "w" => 0xE600,
+        "u" => 0xE601,
+        "b" => 0xE602,
+        "r" => 0xE603,
+        "g" => 0xE604,
+        "c" => 0xE904,
+        "s" => 0xE619,
+        "e" => 0xE907,
+        "p" | "wp" | "up" | "bp" | "rp" | "gp" => 0xE618,
+        "x" => 0xE615,
+        "y" => 0xE616,
+        "z" => 0xE617,
+        "tap" => 0xE61A,
+        "untap" => 0xE61B,
+        "chaos" => 0xE61D,
+        "acorn" => 0xE929,
+        "tk" => 0xE9C4,
+        "planeswalker" => 0xE623,
+        "infinity" => 0xE903,
+        "100" => 0xE900,
+        "1000000" => 0xE901,
+        number => match number.parse::<u32>() {
+            Ok(n @ 0..=15) => 0xE605 + n,
+            Ok(n @ 16..=20) => 0xE62A + (n - 16),
+            _ => return None,
+        },
+    };
+    char::from_u32(codepoint)
+}
+
+/// A symbol's text fallback label (`2/W`, `H`) font.
+pub fn symbol_text_font(size: f32) -> FontSpec {
+    FontSpec::new((size * 0.62).round(), 800)
+}
+
+/// The scale at which a font's em is `size` dots (CSS `font-size`), not its ascent-to-descent.
+fn em_scale(font: &FontRef<'static>, size: f32) -> PxScale {
+    let upem = font.units_per_em().unwrap_or(2048.0);
+    PxScale::from(size * font.height_unscaled() / upem)
+}
+
+impl Fonts {
+    /// The face for a spec: the italic (one weight) or the nearest regular weight.
+    pub fn face(&self, font: FontSpec) -> &FontRef<'static> {
+        if font.italic {
+            return &self.italic;
+        }
+        &self.regular[match font.weight {
+            0..=550 => 0,
+            551..=650 => 1,
+            651..=750 => 2,
+            _ => 3,
+        }]
+    }
+
+    pub fn mana(&self) -> &FontRef<'static> {
+        &self.mana
+    }
+
+    /// Advance width of `text` in `face` at an em of `size`.
+    pub fn advance(face: &FontRef<'static>, text: &str, size: f32) -> f32 {
+        let scale = em_scale(face, size);
+        let scaled = ab_glyph::Font::as_scaled(face, scale);
+        text.chars()
+            .map(|c| ab_glyph::ScaleFont::h_advance(&scaled, glyph_for(face, c)))
+            .sum()
+    }
+
+    /// The outlined glyphs of `text` set from (`x`, `baseline`) in `face` at an em of `size`.
+    pub fn outline(
+        face: &FontRef<'static>,
+        text: &str,
+        size: f32,
+        x: f32,
+        baseline: f32,
+    ) -> Vec<OutlinedGlyph> {
+        let scale = em_scale(face, size);
+        let scaled = ab_glyph::Font::as_scaled(face, scale);
+        let mut pen = x;
+        let mut out = Vec::new();
+        for c in text.chars() {
+            let id = glyph_for(face, c);
+            let glyph = id.with_scale_and_position(scale, point(pen, baseline));
+            pen += ab_glyph::ScaleFont::h_advance(&scaled, id);
+            if let Some(outlined) = face.outline_glyph(glyph) {
+                out.push(outlined);
+            }
+        }
+        out
+    }
+
+    /// How far below a `middle` y the alphabetic baseline sits (the canvas' `textBaseline =
+    /// 'middle'`: the middle of the font's ascent-to-descent box).
+    pub fn middle_offset(face: &FontRef<'static>, size: f32) -> f32 {
+        let upem = face.units_per_em().unwrap_or(2048.0);
+        (face.ascent_unscaled() + face.descent_unscaled()) / 2.0 * size / upem
+    }
+}
+
+/// The glyph for `c`, falling back to a plain look-alike for the few typographic characters a
+/// subset may lack, then to the font's `.notdef`.
+fn glyph_for(face: &FontRef<'static>, c: char) -> GlyphId {
+    let id = face.glyph_id(c);
+    if id.0 != 0 || c.is_whitespace() {
+        return id;
+    }
+    let fallback = match c {
+        '−' | '–' | '—' => '-',
+        '’' | '‘' => '\'',
+        '“' | '”' => '"',
+        _ => return id,
+    };
+    face.glyph_id(fallback)
+}
+
+impl Measurer for Fonts {
+    fn text(&self, text: &str, font: FontSpec) -> f32 {
+        Self::advance(self.face(font), text, font.size)
+    }
+
+    fn symbol(&self, body: &str, size: f32) -> f32 {
+        if symbol_glyph(body).is_some() {
+            return size + 2.0;
+        }
+        let label = self.text(body, symbol_text_font(size)).ceil() + 8.0;
+        label.max(size) + 2.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_embedded_font_parses_and_covers_what_cards_print() {
+        let fonts = &*FONTS;
+        for face in fonts.regular.iter().chain([&fonts.italic]) {
+            for c in "Aa0—−•’éûÆ{}/+".chars() {
+                assert_ne!(face.glyph_id(c).0, 0, "{c}");
+            }
+        }
+        for body in [
+            "W", "U", "B", "R", "G", "C", "T", "Q", "X", "0", "15", "16", "20", "S", "E",
+        ] {
+            let glyph = symbol_glyph(body).expect(body);
+            assert_ne!(fonts.mana.glyph_id(glyph).0, 0, "{body}");
+        }
+        assert_eq!(symbol_glyph("W/U"), None);
+        assert_eq!(symbol_glyph("2/W"), None);
+        assert_eq!(symbol_glyph("H"), None);
+        assert_eq!(symbol_glyph("G/P"), Some('\u{E618}'));
+    }
+
+    #[test]
+    fn heavier_text_is_wider_and_width_scales_with_size() {
+        let fonts = &*FONTS;
+        let regular = fonts.text("Grizzly Bears", FontSpec::new(20.0, 500));
+        let bold = fonts.text("Grizzly Bears", FontSpec::new(20.0, 800));
+        let big = fonts.text("Grizzly Bears", FontSpec::new(40.0, 500));
+        assert!(bold > regular, "{bold} > {regular}");
+        assert!((big - 2.0 * regular).abs() < 0.01, "{big} vs {regular}");
+        // Inter at a 20-dot em: "Grizzly Bears" is about 6.5 em wide.
+        assert!(regular > 110.0 && regular < 150.0, "{regular}");
+        assert_eq!(fonts.symbol("G", 22.0), 24.0);
+        assert!(fonts.symbol("W/U", 22.0) > 24.0);
+    }
+}

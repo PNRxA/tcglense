@@ -85,6 +85,21 @@ enum FetchFailure {
     Image(ImageError),
 }
 
+/// One card's (or one face's) art crop through the same lazy cache a live image view uses —
+/// the thermal print's art (`printers::print`), one on-demand card at a time, never a bulk
+/// path. `None` on any failure (no source, not allow-listed, upstream refused or unreachable):
+/// the print goes text-only there.
+pub(crate) async fn card_art_crop(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+    face: Option<usize>,
+) -> Option<CachedImage> {
+    fetch_card_image(state, game, card, &card.external_id, face, "art_crop")
+        .await
+        .ok()
+}
+
 /// Resolve the upstream URL (and a stable cache key) for the requested face/size and serve
 /// it through the image cache.
 async fn fetch_card_image(

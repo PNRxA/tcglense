@@ -101,7 +101,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the one hundred MCP tools can read and write (read — the collection and wish list, cards and
+  the one hundred (or, with printers on, one hundred and two) MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history and how much of each precon the
   collection already holds, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
@@ -127,7 +127,11 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   and reordering their players, creating, editing (finishing / reopening), running and deleting
   leagues — their players, server-drawn pairings, tables (attaching a tracked game links its
   seats to the roster) and starting a table's life-counter game — **taking an assistant seat of its own at the user's online play
-  tables and playing it against them**, and creating, changing and deleting price alerts); for `api`, **every `AuthUser` route** (read — the
+  tables and playing it against them**, and creating, changing and deleting price alerts — and,
+  on a deployment with printers on, listing the user's thermal printers and **printing cards on
+  them** (`list_printers`, `print_card`; `PRINTER_ACCESS`, appended only when the consent
+  preview's own `printers` field — `Config::printers_enabled`, never the separately fetched
+  `/api/config` — is true)); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
   products, decks, binders, the life counter, catalog search) and **every `WritableUser` route**
   (write — including importing into or replacing the collection, creating and deleting
@@ -289,7 +293,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  one hundred tools, forty-five read and fifty-five write: `add_cards`, `remove_cards`,
+  one hundred and two tools (one hundred when printers are off — `tool_list_for` drops
+  `list_printers` and `print_card`), forty-six read and fifty-six write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -301,10 +306,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `delete_league`, `add_league_player`, `update_league_player`, `remove_league_player`,
   `pair_league_round`, `add_league_match`, `delete_league_match`, `start_league_match`,
   `join_play_room`, `load_play_deck`,
-  `play_action`, `leave_play_room`, `create_price_alert`, `update_price_alert` and
-  `delete_price_alert`; a new write tool must be added to `is_write_tool` (a test pins every
+  `play_action`, `leave_play_room`, `create_price_alert`, `update_price_alert`,
+  `delete_price_alert` and `print_card`; a new write tool must be added to `is_write_tool` (a test pins every
   tool's `readOnlyHint` to that predicate, the write list and its count — a deliberate
-  tripwire at 55 — and which thirty writes are destructive, i.e. delete, overwrite or clear
+  tripwire at 56 — and which thirty writes are destructive, i.e. delete, overwrite or clear
   something stored: `remove_cards`, `change_card_printings` (it removes copies of one printing
   and can delete its row), `remove_products`, `import_collection` (replace mode
   deletes every card the import lacks), `update_deck`, `delete_deck`, `remove_deck_cards`,
@@ -325,7 +330,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`server.rs` `refuse_undeclared_arguments`, the allowed keys read once off `tool_list()`'s
   schemas into `WRITE_TOOL_ARGUMENTS` — never a hand-kept list); the deck seal's argument check
   runs after it. Serde alone ignores an unknown
-  key and reads `null` as absent, so `preview: true` on one of the forty-one write tools that
+  key and reads `null` as absent, so `preview: true` on one of the forty-two write tools that
   have no preview (the four play-table writes among them), a misspelled `previw`, or
   `preview: null` would otherwise run as the **real**
   write the assistant meant to dry-run before asking for confirmation; `preview` on a tool
@@ -433,7 +438,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   exactly the six carved out, the instructions must hold the generic rule, the preview rule and
   both carve-outs' scope sentences in that order before anything else, within
   `INSTRUCTIONS_MAX_CHARS` (3,000 — clients truncate instructions; `tradeoffs.md`), exactly
-  forty-nine write tools' descriptions must ask for explicit confirmation, and every write tool's
+  fifty write tools' descriptions must ask for explicit confirmation, and every write tool's
   description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` and `PLAY_CARVE_OUT` contains "explicit
@@ -969,6 +974,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   charges `/import`, `/import/csv` and `/import/text` alike), `import_deck` (`DECK_IMPORT`) and
   `create_deck` **with `from_opening`** (`OPENING_DECK` — the REST `…/from-opening` save is
   Import; `create_deck` otherwise, `from_precon` included, matches General routes and charges
+  nothing) and `print_card` (`PRINT` — the REST card print is Import; `list_printers` charges
   nothing).
   `get_import_job`, `export_deck`, `copy_deck` and the deck reads match General routes and
   charge nothing. The charge comes after the
@@ -2586,6 +2592,137 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `/alerts#release-headsups` (`RELEASE_HEADS_UP_ANCHOR` in `lib/releases.ts`, the id the
   alert settings' release section carries; the router scrolls a hash on a new page to its
   element).
+
+## Thermal printers
+
+Pairing a 58 mm thermal token printer (an ESP32 board; the reference device is the M5Stack
+ATOM Printer, 384 dots) to an account and the print queue it polls (`PRINTERS_ENABLED`, off
+by default; domain `api/src/printers/`, handlers `api/src/handlers/printers/`, the device
+protocol in [`api-contracts.md`](./api-contracts.md#thermal-printer-device-protocol), the
+why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
+
+- **Off means absent.** `Config::printers_enabled` gates every `/api/printers…` route
+  (none registered → 404, the OAuth/mirror precedent), the short-period prune and the two MCP
+  printer tools (`mcp::server::tool_list_for` drops them: neither listed nor callable — an
+  unknown tool). The delegated-credential routes (list, print, preview, test print, raw
+  raster, the job list, cancel) are in OpenAPI under "Printers" (documented as opt-in, 404
+  when off); the session-only routes (pairing preview/approve, rename/unpair) and the device
+  routes keep their `INTENTIONALLY_UNDOCUMENTED` rows. `/api/config`'s `printers_enabled` is
+  display-only.
+- **The `tcgp_` token is the device routes' only credential, and they accept nothing else.**
+  `printers::extractor::PrinterDevice` resolves `Authorization: Bearer tcgp_…` (through the
+  one `auth::bearer::bearer_token` parse) to its printer row by SHA-256; a session JWT, a
+  `tcgl_` key, a `tcgo_` token, a missing header or an unknown/unpaired token are the same
+  **401** (the firmware wipes its token and re-pairs on it). Everywhere else a `tcgp_`
+  bearer is a plain **401**: `resolve_principal` refuses the label before any JWT decode or
+  lookup (so `AuthUser`, `WritableUser`, `SessionUser` and `MaybeUser` all 401 it, flag on
+  or off), the MCP auth treats it as an unknown credential, and the per-user limiter never
+  resolves it (it is neither a JWT nor a delegated label — no bucket, no lookup; the device
+  routes sit outside that limiter anyway). A printer token reaches its own printer's jobs
+  and nothing else: every job query filters on the token's `printer_id`, and a foreign or
+  unknown job is the generic **404**. The prefix must never start with `tcgl_`/`tcgo_`.
+- **A delegated credential prints; only a session pairs.** Pairing preview/approve, rename
+  and unpair are `SessionUser` (an API key or OAuth token is the usual **403**
+  `session_required` — a delegated credential never pairs, renames or unpairs a device). The
+  printer list, the job list and the print preview are `AuthUser`; printing a card, the test
+  print, the raw-raster enqueue and cancel are `WritableUser` (a read-only key or `read` grant
+  is **403** `read_only_credential`). Because those reach delegated credentials, the OAuth
+  consent wording covers them — `oauthConsent.ts` `PRINTER_ACCESS`, appended by
+  `accessDescriptions(kind, { printers })` only when the consent preview's `printers` field
+  (`Config::printers_enabled`, sent with the consent data itself, never read from `/api/config`)
+  is true (§ OAuth authorization server). A foreign/unknown printer or job is **404** on every route, checked
+  before any rendering.
+- **One renderer, on the server.** Every card print — the SPA's dialog, its preview, the REST
+  `POST /api/printers/{id}/print`, the MCP `print_card` tool — goes through one core,
+  `printers::print::print_card_for` / `render_card_for`, over `printers::render` (the test
+  print too, `render::test_print`); the browser composes nothing and only paints the raster
+  the server returns (`web/src/lib/printer/raster.ts`). The core holds no DB connection across
+  slow work: the ownership check and the card lookup are single queries, the art crops come
+  through the image cache's own lazy path, one card at a time
+  (`handlers::catalog::card_art_crop` — the image proxy's `fetch_card_image`, never a bulk
+  path), and the render runs on the blocking pool under `RENDER_LIMIT` (4 at once). An art crop
+  that cannot be fetched or decoded prints text-only there and is counted (`missing_art`),
+  never an error. A card too long for one strip steps down once (regular → compact) and is
+  then a **422**, never truncated. A finished render is memoised per (game, card id,
+  `updated_at`, `RENDER_VERSION`) — only when every art crop was present, so a transient
+  failure is retried — so a preview followed by its print renders once; bump
+  `render::RENDER_VERSION` with any change that alters the output for the same card. The
+  queued raster goes through the same `jobs::enqueue` as a raw upload (cap, TTL, wake).
+- **Fonts are embedded and licensed.** `render::fonts` `include_bytes!`es static instances of
+  Inter (500/600/700/800, italic 500) and a subset of the Mana symbol font from
+  `api/assets/fonts/`, each beside its SIL OFL 1.1 text; a font change rebuilds those files
+  (their headers say how) and bumps `RENDER_VERSION`.
+- **Pairing is a device code flow; the token is delivered exactly once.** The device opens a
+  pairing (`/device/pair`: a 256-bit `device_secret` + an 8-character, 40-bit `user_code`
+  from `printers::codes::ALPHABET`, both SHA-256 at rest, 10-minute TTL). Preview and
+  approve share **one** lookup (`pairing::find_live`); unknown, expired, already approved
+  and malformed codes are one generic **404**. Approval (`pairing::approve`) takes the
+  password reset's per-user lock (`auth::refresh::lock_user_session_state`) and re-checks
+  the session generation under it (the API-key creation pattern), counts the cap
+  (`MAX_PRINTERS_PER_USER` = 5, the sixth → **422**) and claims the code by a conditional
+  `UPDATE … approved_at IS NULL` in the same transaction, creating the printer row
+  token-less and re-arming the pairing's expiry as the device's exchange window. The name
+  is validated (1–40 characters after `text::is_stripped_from_display`) **before** the
+  code is touched, so a bad name never spends it. `/device/token` answers `pending` until
+  then and the token in exactly one response: one transaction spends the pairing
+  (`exchanged_at IS NULL`) and stamps the token's hash on the printer
+  (`token_hash IS NULL`) — a second poll, an expired pairing or an unpaired printer is the
+  generic **401**. The plaintext exists only in that response; a lost response leaves a
+  paired printer nobody holds a token for, which the user unpairs (`tradeoffs.md`).
+- **Password reset unpairs every printer.** `printers::devices::revoke_all_for_user` runs in
+  the reset transaction beside the refresh-token, API-key and OAuth-grant sweeps: it deletes
+  the account's jobs, printers (killing their tokens) and every pairing it approved —
+  including one approved but not yet collected, so the device's next poll is a 401.
+  Unpairing one printer (`DELETE /api/printers/{id}`) is the same delete scoped to it; both
+  wake a waiting long poll (the sweep returns the removed printer ids, which the reset
+  handler wakes once its transaction commits), which re-checks the printer and answers
+  **401**. Account
+  deletion is the `ON DELETE CASCADE` from `users`.
+- **Delivery is at most once; the TTL is enforced where jobs are read.** The claim
+  (`jobs::claim_next`) is a conditional `UPDATE … SET status = 'sent' WHERE status =
+  'queued' AND created_at > now − JOB_TTL` — oldest first, one winner per job, never
+  re-delivered (a device that dies mid-print leaves the job `sent`; the user re-queues).
+  A queued job past `JOB_TTL` (10 min) is never delivered whether or not the prune has run
+  (the predicate is in the claim, the cancel and the queue-cap count; the list shows it
+  `expired`). The raster is readable only by its own printer while the job is `sent` and
+  for less than `SENT_RASTER_TTL` (10 min) after the claim — that bound is in the read's own
+  predicate (`jobs::sent_raster`), so it holds before the prune drops the bytes — and its
+  bytes are set to NULL on every terminal transition (ack, cancel, expiry) and by the prune
+  `SENT_RASTER_TTL` after a claim; rows are deleted 24 h after creation. `prune` (in the
+  6-hourly maintenance, and every 5 minutes while enabled) only bounds storage.
+- **An uploaded raster is validated, never interpreted.** The raw-raster enqueue (an API
+  client's own artwork) checks `width == 384`, `1 ≤ height ≤ 1600`, standard base64, and
+  `len == 48 × height` exactly (`printers::raster::decode`, all **422**), stores it as a
+  BLOB, and streams it back byte for byte — it never decodes it. The enqueue route alone carries a raster-sized body
+  (`MAX_PRINT_JOB_REQUEST_BYTES`, 128 KiB, a `const` assert ties it to the tallest raster);
+  every other printer route is capped at 4 KiB. ≤ 20 live queued jobs per printer (the
+  21st → **422**), counted under a lock on the printer row.
+- **The long poll holds no DB connection and is bounded.** `jobs/next?wait=` is clamped to
+  25 s; it arms the per-printer `Notify` (`printers::signals`) **before** each claim
+  attempt, then sleeps on it or a 5 s re-check (the re-check is what makes a job queued on
+  another instance of a multi-instance deploy arrive), each check its own pooled query. An
+  enqueue, unpair or password reset on this instance wakes it at once.
+- **Rate limiting.** Four per-IP classes, all failing open like every limiter:
+  `IpRoute::PrinterPair` (`/device/pair`, 10/min — a row per call), `PrinterToken`
+  (`/device/token`, 120/min), `PrinterDevice` (the job routes, 300/min — a NAT of printers)
+  and `PrinterClaim` (`/api/printers/pairing/{preview,approve}`, 30/min) on top of the
+  per-user General bucket every user route rides — except the card print
+  (`/api/printers/{id}/print`, per-user **Import**: an art fetch plus render CPU, and paper —
+  the expensive-write bucket the imports use) and its preview (`/api/printers/preview`,
+  **Analytics**: the same render as a memoised read). The MCP `print_card` charges the same
+  Import class in-tool (`tools::rate::PRINT`) after its shape checks, before any DB work. Guessing a live code is bounded by the
+  40-bit space, the 10-minute TTL and those two limiters (≤ 30 guesses a minute per address,
+  ≤ 300 per account). The device routes are in their own `no-store` group outside the
+  per-user limiter; a `429` carries `Retry-After`.
+- **The MCP printer tools** (`mcp/tools/printers.rs`, listed only with `PRINTERS_ENABLED`):
+  `list_printers` (read — name, model, online, last seen, queued jobs; never a token) and
+  `print_card` (write — `is_write_tool`, so a read-only credential is refused in the dispatch
+  seam, and `refuse_undeclared_arguments` refuses a stray key or `preview`). `print_card` has
+  **no `preview` and no carve-out**: a print cannot be undone (paper comes out), so its
+  description ends with `PRINT_CONFIRMATION` — show the card (name, set, collector number), the
+  printer (its name) and the copies, then the user's explicit confirmation. It calls
+  `print_card_for` (the REST print's core) after its shape checks and the Import charge.
+  Pairing, renaming and unpairing are never tools.
 
 ## Tools: the life counter
 

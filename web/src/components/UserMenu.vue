@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Bell, KeyRound, LogIn, LogOut, Settings, User } from '@lucide/vue'
+import { Bell, KeyRound, LogIn, LogOut, Printer, Settings, User } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -12,11 +12,14 @@ import {
   NavigationMenuTrigger,
 } from '@/components/ui/navigation-menu'
 import { Skeleton } from '@/components/ui/skeleton'
+import { usePrintersEnabled } from '@/composables/usePublicConfig'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+// Thermal printers are opt-in per deployment: link the page only where the server serves it.
+const printersEnabled = usePrintersEnabled()
 
 // Sign-in returns the user to wherever they were (via ?redirect=). On an auth page
 // itself, link plainly so the redirect never loops back to the login/register form —
@@ -96,6 +99,14 @@ async function onSignOut() {
                 <RouterLink to="/alerts">
                   <Bell aria-hidden="true" />
                   Alerts
+                </RouterLink>
+              </NavigationMenuLink>
+            </li>
+            <li v-if="printersEnabled">
+              <NavigationMenuLink as-child class="flex-row items-center gap-2 font-medium">
+                <RouterLink to="/printers">
+                  <Printer aria-hidden="true" />
+                  Printers
                 </RouterLink>
               </NavigationMenuLink>
             </li>

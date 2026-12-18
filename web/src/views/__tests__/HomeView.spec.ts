@@ -27,6 +27,7 @@ function config(over: Partial<PublicConfig> = {}): PublicConfig {
     oauth_enabled: false,
     mcp_enabled: false,
     mcp_url: null,
+    printers_enabled: false,
     ...over,
   }
 }

@@ -803,7 +803,7 @@ async fn the_2026_07_28_era_discovers_lists_and_calls_statelessly() {
     assert_eq!(body["result"]["resultType"], "complete");
     assert_eq!(
         body["result"]["tools"].as_array().unwrap().len(),
-        crate::mcp::server::tool_list().len()
+        crate::mcp::server::tool_list_for(&app.state.config).len()
     );
 
     let (status, _, body) = send(
@@ -1694,6 +1694,10 @@ async fn read_only_credentials_can_read_but_never_write() {
         // `get_league` needs a league, so its read-only call is in `mcp_leagues`' own suite
         // (`a_read_only_credential_reads_leagues_but_every_league_write_is_refused`).
         covered.push("get_league");
+        // The printer tools are listed only with `PRINTERS_ENABLED` (off here), so their
+        // read-only calls — `list_printers` answering, `print_card` refused — are in
+        // `printer_print`'s own suite (`mcp_print_card_needs_write_scope_and_its_declared_arguments`).
+        covered.extend(["list_printers", "print_card"]);
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

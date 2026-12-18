@@ -108,6 +108,15 @@ pub const HOLDINGS_EXPORT: Budget = Budget {
     untouched: "nothing was exported",
 };
 
+/// `print_card`: the REST card print route's (`printers/{id}/print`) Import class — a
+/// server-side render (an art fetch and CPU) that queues paper.
+pub const PRINT: Budget = Budget {
+    class: StricterClass::Import,
+    work: "printing cards",
+    shared_with: "printing and imports in the TCGLense app",
+    untouched: "nothing was printed",
+};
+
 impl Budget {
     /// The sentence a tool's description states the budget with.
     pub fn sentence(&self) -> String {

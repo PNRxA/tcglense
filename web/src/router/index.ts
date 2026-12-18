@@ -686,6 +686,22 @@ const router = createRouter({
       component: () => import('@/views/AlertsView.vue'),
       meta: { requiresAuth: true },
     },
+    // Thermal printers: list/rename/unpair/test print, and approving a printer's pairing code.
+    // A printer's QR opens /printers/pair?code=…; requiresAuth carries the full path + query
+    // through sign-in (`loginRedirectQuery(to.fullPath)`). Both pages show a "not enabled"
+    // state when the server runs without PRINTERS_ENABLED.
+    {
+      path: '/printers',
+      name: 'printers',
+      component: () => import('@/views/PrintersView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/printers/pair',
+      name: 'printer-pair',
+      component: () => import('@/views/PrinterPairView.vue'),
+      meta: { requiresAuth: true },
+    },
     {
       path: '/login',
       name: 'login',

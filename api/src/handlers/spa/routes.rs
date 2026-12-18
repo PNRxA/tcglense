@@ -136,6 +136,8 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/integrations", Page::ShellOnly),
     ("/settings", Page::ShellOnly),
     ("/alerts", Page::ShellOnly),
+    ("/printers", Page::ShellOnly),
+    ("/printers/pair", Page::ShellOnly),
     ("/login", Page::ShellOnly),
     ("/cli-login", Page::ShellOnly),
     ("/oauth/authorize", Page::ShellOnly),
