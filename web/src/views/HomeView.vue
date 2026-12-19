@@ -89,8 +89,8 @@ const headlineFeatures: FeatureLink[] = [
     icon: Bell,
     title: 'Price alerts',
     description:
-      'A Discord, Telegram, or email ping when a card or sealed product crosses your target ' +
-      '— plus day-before release heads-ups.',
+      'A Discord, Telegram, or email ping when a card or sealed product crosses your target, ' +
+      'or a card you own jumps by a percentage you pick — plus day-before release heads-ups.',
     to: '/alerts',
   },
   {

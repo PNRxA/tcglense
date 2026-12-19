@@ -21,6 +21,7 @@ import {
 } from '@/composables/useAlerts'
 import { ApiError, type AlertTestChannel, type AlertTestResult } from '@/lib/api'
 import { RELEASE_HEADS_UP_ANCHOR } from '@/lib/releases'
+import { onlyBigMoveChanged } from '@/lib/bigMoveAlerts'
 
 // The notification-channels settings card on the Alerts page. Free, self-service channels —
 // a Discord incoming-webhook URL and a Telegram bot token + chat id — plus an optional email
@@ -52,8 +53,10 @@ const emailAvailable = computed(() => serverChannels.value?.email_available ?? f
 
 watch(
   () => channelsQuery.data.value,
-  (data) => {
+  (data, previous) => {
     if (!data) return
+    // A big-move save (BigMoveAlertsCard) rewrites this row too; keep this form's unsaved edits.
+    if (previous && onlyBigMoveChanged(previous, data)) return
     discordWebhookUrl.value = data.discord_webhook_url ?? ''
     discordEnabled.value = data.discord_enabled
     telegramBotToken.value = data.telegram_bot_token ?? ''
