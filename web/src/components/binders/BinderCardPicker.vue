@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { Info, LoaderCircle, Search, TriangleAlert } from '@lucide/vue'
 import { Input } from '@/components/ui/input'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogCloseButton,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.vue'
 import CardImage from '@/components/cards/CardImage.vue'
 import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
@@ -65,6 +71,16 @@ const targetLabel = computed(() => {
   return `Next card goes in slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1}).`
 })
 
+// Opening lands in the search box, not on the first focusable control (the header's X):
+// the dialog's focus trap ignores the input's `autofocus`, so aim it ourselves.
+const searchInput = useTemplateRef<{ $el: HTMLInputElement }>('searchInput')
+function focusSearch(event: Event) {
+  const input = searchInput.value?.$el
+  if (!input) return
+  event.preventDefault()
+  input.focus()
+}
+
 async function pick(card: Card) {
   if (placement.pending.value || placement.confirm.value) return
   await placement.place(card, finishFor(card))
@@ -74,11 +90,20 @@ async function pick(card: Card) {
 <template>
   <Dialog v-model:open="open">
     <DialogContent
-      class="bg-background flex max-h-[92vh] w-[min(96vw,48rem)] flex-col gap-3 overflow-hidden rounded-xl border p-5 shadow-xl"
+      class="bg-background flex max-h-[92svh] w-[min(96vw,48rem)] flex-col gap-3 overflow-hidden rounded-xl border p-5 shadow-xl"
+      @open-auto-focus="focusSearch"
     >
-      <div>
-        <DialogTitle>Add cards to {{ binder.name }}</DialogTitle>
-        <DialogDescription class="mt-0.5">{{ targetLabel }}</DialogDescription>
+      <!-- The X lives in the header, outside the scrolling results, so it is always on screen:
+           near full-screen on a phone or a folded foldable, the panel leaves almost no overlay
+           to tap and there's no Escape key. -->
+      <div class="flex items-start gap-2">
+        <div class="min-w-0 flex-1">
+          <DialogTitle class="leading-tight break-words"
+            >Add cards to {{ binder.name }}</DialogTitle
+          >
+          <DialogDescription class="mt-0.5">{{ targetLabel }}</DialogDescription>
+        </div>
+        <DialogCloseButton class="-mt-2 -mr-2 size-10 shrink-0" icon-class="size-5" />
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -97,6 +122,7 @@ async function pick(card: Card) {
           aria-hidden="true"
         />
         <Input
+          ref="searchInput"
           v-model="term"
           class="pl-8"
           :placeholder="source === 'collection' ? 'Search your collection…' : 'Search every card…'"
