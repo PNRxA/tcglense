@@ -74,8 +74,8 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
     </div>
 
     <template v-else-if="binder">
-      <header class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div class="min-w-0 space-y-2">
+      <header class="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div class="min-w-0 flex-1 basis-96 space-y-2">
           <h1 class="text-2xl font-semibold tracking-tight break-words">{{ binder.name }}</h1>
           <p
             v-if="binder.description"
@@ -85,7 +85,7 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
           </p>
           <BinderSummaryLine :binder="binder" />
         </div>
-        <div class="flex shrink-0 flex-wrap gap-2">
+        <div class="flex flex-wrap gap-2">
           <Button size="sm" @click="openPicker()"><Plus class="size-4" /> Add cards</Button>
           <Button variant="outline" size="sm" @click="importOpen = true">
             <Import class="size-4" /> Import set or product
