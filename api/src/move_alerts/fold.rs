@@ -248,10 +248,10 @@ fn verb(direction: MoveDirection) -> &'static str {
 }
 
 /// The one message a pass sends a subscriber for one game. `movers` is [`pick`]'s order
-/// (non-empty); `labels` names the ones a message shows. One mover → about that card, linked to
-/// its page; several → a count title and up to [`DIGEST_LINES`] lines (biggest `|%|` first,
-/// cut sooner if the body would pass [`BODY_BUDGET`]) then "…and N more", linked to the
-/// collection.
+/// (non-empty); `labels` names the ones a message shows. One **card** (one row, or both of its
+/// finishes) → about that card, a line per finish, linked to its page; several cards → a title
+/// counting distinct cards and up to [`DIGEST_LINES`] finish lines (biggest `|%|` first, cut
+/// sooner if the body would pass [`BODY_BUDGET`]) then "…and N more", linked to the collection.
 pub(crate) fn digest(
     game: &str,
     movers: &[MoveRow],
@@ -263,31 +263,51 @@ pub(crate) fn digest(
     let window = window_label(settings.window_days);
     let collection_url = format!("{base}/collection/{game}");
 
-    if let [only] = movers {
-        let label = labels.get(&only.card_id);
-        let arrow = if only.change() > 0 { "📈" } else { "📉" };
-        let moved = if only.change() > 0 { "rose" } else { "fell" };
+    let first = &movers[0];
+    if movers.iter().all(|row| row.card_id == first.card_id) {
+        // One card — a single finish, or both of its finishes (biggest first, which the title
+        // quotes).
+        let label = labels.get(&first.card_id);
+        let (arrow, moved) = if movers.iter().all(|row| row.change() > 0) {
+            ("📈", "rose")
+        } else if movers.iter().all(|row| row.change() < 0) {
+            ("📉", "fell")
+        } else {
+            ("📊", "moved")
+        };
         let name = label.map_or("A card you own", |label| label.name.as_str());
+        let lines: Vec<String> = movers.iter().map(|row| line(row, label)).collect();
+        let body = if let [only] = lines.as_slice() {
+            format!("{arrow} A card you own {moved} over {window}: {only}")
+        } else {
+            format!(
+                "{arrow} A card you own {moved} over {window}:\n{}",
+                lines.join("\n")
+            )
+        };
         return AlertNotification {
-            title: format!("{name} {moved} {:.0}% ({window})", only.pct().abs()),
-            body: format!(
-                "{arrow} A card you own {moved} over {window}: {}",
-                line(only, label)
-            ),
+            title: format!("{name} {moved} {:.0}% ({window})", first.pct().abs()),
+            body,
             url: Some(label.map_or(collection_url, |label| {
                 format!("{base}/cards/{game}/cards/{}", label.external_id)
             })),
         };
     }
 
+    // The headline counts cards; the lines (and "…and N more") are per finish.
+    let cards = movers
+        .iter()
+        .map(|row| row.card_id)
+        .collect::<HashSet<_>>()
+        .len();
     let total = movers.len();
     let title = format!(
-        "{total} cards you own {} {}%+ ({window})",
+        "{cards} cards you own {} {}%+ ({window})",
         verb(settings.direction),
         settings.percent
     );
     let mut body = format!(
-        "📊 {total} cards you own {} {}% or more over {window}:",
+        "📊 {cards} cards you own {} {}% or more over {window}:",
         verb(settings.direction),
         settings.percent
     );
@@ -510,6 +530,72 @@ mod tests {
             note.url.as_deref(),
             Some("https://x.test/cards/mtg/cards/ext-7")
         );
+    }
+
+    #[test]
+    fn one_card_in_both_finishes_is_still_about_that_card() {
+        let labels = HashMap::from([label(7, "Sol Ring")]);
+        // `pick`'s order: the foil's +200% before the regular's +30%.
+        let rows = [row(7, true, 1_000, 3_000), row(7, false, 100, 130)];
+        let note = digest(
+            "mtg",
+            &rows,
+            &labels,
+            &settings(25, MoveDirection::Up, 100),
+            "https://x.test",
+        );
+        assert_eq!(note.title, "Sol Ring rose 200% (7 days)");
+        assert!(!note.body.contains("2 cards"), "{}", note.body);
+        let lines: Vec<&str> = note.body.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "a heading and a line per finish: {}",
+            note.body
+        );
+        assert_eq!(lines[0], "📈 A card you own rose over 7 days:");
+        assert_eq!(lines[1], "Sol Ring (ABC #7, foil) $10.00 → $30.00 (+200%)");
+        assert_eq!(lines[2], "Sol Ring (ABC #7) $1.00 → $1.30 (+30%)");
+        assert_eq!(
+            note.url.as_deref(),
+            Some("https://x.test/cards/mtg/cards/ext-7")
+        );
+
+        // Its finishes going opposite ways "moved".
+        let mixed = [row(7, true, 1_000, 3_000), row(7, false, 200, 100)];
+        let note = digest(
+            "mtg",
+            &mixed,
+            &labels,
+            &settings(25, MoveDirection::Both, 100),
+            "https://x.test",
+        );
+        assert_eq!(note.title, "Sol Ring moved 200% (7 days)");
+    }
+
+    #[test]
+    fn the_headline_counts_cards_not_finishes() {
+        let labels = HashMap::from([label(7, "Sol Ring"), label(8, "Mox")]);
+        let rows = [
+            row(7, true, 1_000, 3_000),
+            row(8, false, 100, 150),
+            row(7, false, 100, 130),
+        ];
+        let note = digest(
+            "mtg",
+            &rows,
+            &labels,
+            &settings(25, MoveDirection::Up, 100),
+            "https://x.test",
+        );
+        assert_eq!(note.title, "2 cards you own rose 25%+ (7 days)");
+        assert!(note.body.starts_with("📊 2 cards you own rose 25% or more"));
+        assert_eq!(
+            note.body.lines().count(),
+            1 + 3,
+            "every finish still listed"
+        );
+        assert_eq!(note.url.as_deref(), Some("https://x.test/collection/mtg"));
     }
 
     #[test]

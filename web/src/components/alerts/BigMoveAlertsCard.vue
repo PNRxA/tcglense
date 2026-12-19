@@ -14,14 +14,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { useAlertChannelsQuery, useSetAlertChannelsMutation } from '@/composables/useAlerts'
+import {
+  useAlertChannelsQuery,
+  useAlertChannelsSaving,
+  useSetAlertChannelsMutation,
+} from '@/composables/useAlerts'
 import { ApiError } from '@/lib/api'
 import {
   BIG_MOVE_DIRECTIONS,
-  BIG_MOVE_MAX_PERCENT,
   BIG_MOVE_MIN_PERCENT,
   BIG_MOVE_WINDOWS,
   bigMoveFormFrom,
+  bigMoveMaxPercent,
   bigMoveRequest,
   bigMoveSettingsKey,
   hasDeliveryChannel,
@@ -37,6 +41,9 @@ import {
 
 const channelsQuery = useAlertChannelsQuery()
 const save = useSetAlertChannelsMutation()
+// Either card's save in flight: both resubmit the other's saved fields, so a second save
+// started now would be built from the pre-save row and undo the first.
+const anySaving = useAlertChannelsSaving()
 
 const saved = computed(() => channelsQuery.data.value)
 const form = ref<BigMoveForm | null>(null)
@@ -62,7 +69,7 @@ const saveError = ref<string | null>(null)
 const savedOk = ref(false)
 
 async function onSave() {
-  if (!form.value || !saved.value) return
+  if (!form.value || !saved.value || anySaving.value) return
   saveError.value = null
   savedOk.value = false
   if (Object.keys(errors.value).length) return
@@ -109,116 +116,125 @@ const dirty = computed(
         Could not load your alert settings. Please try again.
       </p>
       <form v-else class="grid gap-4" novalidate @submit.prevent="onSave">
-        <div class="space-y-2 rounded-lg border p-3">
-          <div class="flex items-center justify-between gap-4">
-            <div class="space-y-0.5">
-              <Label for="big-move-enabled" class="font-medium">Alert me about big moves</Label>
-              <p class="text-muted-foreground text-xs">Checks every card in your collection.</p>
-            </div>
-            <Switch
-              id="big-move-enabled"
-              :checked="form.enabled"
-              :aria-describedby="form.enabled && noChannel ? 'big-move-channel-warning' : undefined"
-              @update:checked="form.enabled = $event"
-            />
-          </div>
-          <p
-            v-if="form.enabled && noChannel"
-            id="big-move-channel-warning"
-            class="text-warning flex items-start gap-1.5 text-xs"
-            role="status"
-          >
-            <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
-            <span>
-              No delivery channel is set up, so these alerts can't reach you yet. Add and save
-              Discord, Telegram or email under Notification channels.
-            </span>
-          </p>
-        </div>
-
-        <div v-if="form.enabled" class="grid gap-4 sm:grid-cols-2">
-          <div class="space-y-1.5">
-            <Label for="big-move-percent">Moves by at least</Label>
-            <div class="relative">
-              <Input
-                id="big-move-percent"
-                v-model="form.percent"
-                inputmode="numeric"
-                autocomplete="off"
-                class="pr-8"
-                :aria-invalid="errors.percent ? 'true' : undefined"
-                :aria-describedby="errors.percent ? 'big-move-percent-error' : undefined"
-              />
-              <span
-                class="text-muted-foreground pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm"
-                aria-hidden="true"
-                >%</span
-              >
-            </div>
-            <p v-if="errors.percent" id="big-move-percent-error" class="text-destructive text-xs">
-              {{ errors.percent }}
-            </p>
-            <p v-else class="text-muted-foreground text-xs">
-              {{ BIG_MOVE_MIN_PERCENT }}–{{ BIG_MOVE_MAX_PERCENT }}%.
-            </p>
-          </div>
-          <div class="space-y-1.5">
-            <Label for="big-move-window">Over</Label>
-            <Select v-model="form.windowDays">
-              <SelectTrigger id="big-move-window" class="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="w in BIG_MOVE_WINDOWS" :key="w.value" :value="w.value">
-                  {{ w.label }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div class="space-y-1.5">
-            <Label for="big-move-direction">When the price</Label>
-            <Select v-model="form.direction">
-              <SelectTrigger id="big-move-direction" class="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="d in BIG_MOVE_DIRECTIONS" :key="d.value" :value="d.value">
-                  {{ d.label }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div class="space-y-1.5">
-            <Label for="big-move-min-price">Minimum price (USD)</Label>
-            <div class="relative">
-              <span
-                class="text-muted-foreground pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm"
-                aria-hidden="true"
-                >$</span
-              >
-              <Input
-                id="big-move-min-price"
-                v-model="form.minPrice"
-                inputmode="decimal"
-                placeholder="e.g. 1.00"
-                autocomplete="off"
-                class="pl-7"
-                :aria-invalid="errors.minPrice ? 'true' : undefined"
-                aria-describedby="big-move-min-price-hint"
+        <!-- Locked while this card saves: the save re-seeds the form, so an edit made meanwhile
+             would be lost. -->
+        <fieldset :disabled="save.isPending.value" class="grid min-w-0 gap-4">
+          <div class="space-y-2 rounded-lg border p-3">
+            <div class="flex items-center justify-between gap-4">
+              <div class="space-y-0.5">
+                <Label for="big-move-enabled" class="font-medium">Alert me about big moves</Label>
+                <p class="text-muted-foreground text-xs">Checks every card in your collection.</p>
+              </div>
+              <Switch
+                id="big-move-enabled"
+                :checked="form.enabled"
+                :aria-describedby="
+                  form.enabled && noChannel ? 'big-move-channel-warning' : undefined
+                "
+                @update:checked="form.enabled = $event"
               />
             </div>
             <p
-              id="big-move-min-price-hint"
-              :class="['text-xs', errors.minPrice ? 'text-destructive' : 'text-muted-foreground']"
+              v-if="form.enabled && noChannel"
+              id="big-move-channel-warning"
+              class="text-warning flex items-start gap-1.5 text-xs"
+              role="status"
             >
-              {{
-                errors.minPrice ?? 'Ignores a move unless the card is worth this, before or after.'
-              }}
+              <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                No delivery channel is set up, so these alerts can't reach you yet. Add and save
+                Discord, Telegram or email under Notification channels.
+              </span>
             </p>
           </div>
-        </div>
 
-        <p class="text-muted-foreground text-xs">
-          Several movers arrive as one digest per check, over your channels above. Each card and
-          finish alerts at most once per window. Only singles in your collection count — not your
-          wish list or sealed products.
-        </p>
+          <div v-if="form.enabled" class="grid gap-4 sm:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label for="big-move-percent">Moves by at least</Label>
+              <div class="relative">
+                <Input
+                  id="big-move-percent"
+                  v-model="form.percent"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  class="pr-8"
+                  :aria-invalid="errors.percent ? 'true' : undefined"
+                  :aria-describedby="errors.percent ? 'big-move-percent-error' : undefined"
+                />
+                <span
+                  class="text-muted-foreground pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm"
+                  aria-hidden="true"
+                  >%</span
+                >
+              </div>
+              <p v-if="errors.percent" id="big-move-percent-error" class="text-destructive text-xs">
+                {{ errors.percent }}
+              </p>
+              <p v-else class="text-muted-foreground text-xs">
+                {{ BIG_MOVE_MIN_PERCENT }}–{{ bigMoveMaxPercent(form.direction) }}%.
+              </p>
+            </div>
+            <div class="space-y-1.5">
+              <Label for="big-move-window">Over</Label>
+              <Select v-model="form.windowDays">
+                <SelectTrigger id="big-move-window" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="w in BIG_MOVE_WINDOWS" :key="w.value" :value="w.value">
+                    {{ w.label }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div class="space-y-1.5">
+              <Label for="big-move-direction">When the price</Label>
+              <Select v-model="form.direction">
+                <SelectTrigger id="big-move-direction" class="w-full"
+                  ><SelectValue
+                /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="d in BIG_MOVE_DIRECTIONS" :key="d.value" :value="d.value">
+                    {{ d.label }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div class="space-y-1.5">
+              <Label for="big-move-min-price">Minimum price (USD)</Label>
+              <div class="relative">
+                <span
+                  class="text-muted-foreground pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm"
+                  aria-hidden="true"
+                  >$</span
+                >
+                <Input
+                  id="big-move-min-price"
+                  v-model="form.minPrice"
+                  inputmode="decimal"
+                  placeholder="e.g. 1.00"
+                  autocomplete="off"
+                  class="pl-7"
+                  :aria-invalid="errors.minPrice ? 'true' : undefined"
+                  aria-describedby="big-move-min-price-hint"
+                />
+              </div>
+              <p
+                id="big-move-min-price-hint"
+                :class="['text-xs', errors.minPrice ? 'text-destructive' : 'text-muted-foreground']"
+              >
+                {{
+                  errors.minPrice ??
+                  'Ignores a move unless the card is worth this, before or after.'
+                }}
+              </p>
+            </div>
+          </div>
+
+          <p class="text-muted-foreground text-xs">
+            Several movers arrive as one digest per check, over your channels above. Each card and
+            finish alerts at most once per window. Only singles in your collection count — not your
+            wish list or sealed products.
+          </p>
+        </fieldset>
 
         <p v-if="saveError" class="text-destructive flex items-start gap-1.5 text-sm" role="alert">
           <TriangleAlert class="mt-0.5 size-4 shrink-0" />
@@ -233,7 +249,7 @@ const dirty = computed(
         </p>
 
         <div>
-          <Button type="submit" :disabled="save.isPending.value">
+          <Button type="submit" :disabled="anySaving">
             <LoaderCircle v-if="save.isPending.value" class="animate-spin" />
             Save big-move alerts
           </Button>

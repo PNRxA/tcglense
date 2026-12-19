@@ -84,6 +84,18 @@ describe('validateBigMove', () => {
     expect(validateBigMove(form({ minPrice })).minPrice).toMatch(/dollar amount/)
   })
 
+  it('caps a drop threshold at 99%, but not a rise or either way', () => {
+    expect(validateBigMove(form({ direction: 'down', percent: '99' }))).toEqual({})
+    for (const percent of ['100', '1000']) {
+      expect(validateBigMove(form({ direction: 'down', percent })).percent).toMatch(
+        /can't reach 100%/,
+      )
+    }
+    expect(validateBigMove(form({ direction: 'down', percent: '4' })).percent).toMatch(/5 to 99/)
+    expect(validateBigMove(form({ direction: 'up', percent: '1000' }))).toEqual({})
+    expect(validateBigMove(form({ direction: 'both', percent: '1000' }))).toEqual({})
+  })
+
   it('refuses a min price over the cap', () => {
     expect(validateBigMove(form({ minPrice: '1000000.01' })).minPrice).toMatch(/1,000,000/)
   })

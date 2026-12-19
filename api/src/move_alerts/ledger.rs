@@ -1,7 +1,7 @@
 //! The `price_move_notifications` ledger: the cooldown read, the latch-on-delivery write and
 //! the prune. Every read and write is scoped to one user and game (the unique
 //! `(user_id, game, card_id, finish)` index leads with both), except the prune, a range seek on
-//! `as_of_date`.
+//! `as_of_date` (filtered to one game).
 
 use std::collections::HashSet;
 
@@ -91,9 +91,11 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// Drop ledger rows measured before `before` (ISO date) — long past every window's cooldown.
-pub(crate) async fn prune(db: &DatabaseConnection, before: &str) -> Result<u64, DbErr> {
+/// Drop `game`'s ledger rows measured before `before` (ISO date, the game's latest capture
+/// date minus the prune margin) — long past every window's cooldown.
+pub(crate) async fn prune(db: &DatabaseConnection, game: &str, before: &str) -> Result<u64, DbErr> {
     Ok(PriceMoveNotification::delete_many()
+        .filter(price_move_notification::Column::Game.eq(game))
         .filter(price_move_notification::Column::AsOfDate.lt(before))
         .exec(db)
         .await?

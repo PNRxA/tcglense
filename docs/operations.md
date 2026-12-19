@@ -714,7 +714,7 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   percentage — per-user, opt-in, in their notification settings — over the same channels as
   price alerts. Its own switch, independent of `ALERTS_ENABLED` and `RELEASE_ALERTS_ENABLED`;
   it runs on `ALERTS_INTERVAL_MINUTES`, and a tick between two captures only evaluates users
-  whose settings changed. Set `false` to stop all big-move alerts). Reads history only — it
+  whose settings changed or whose last delivery failed. Set `false` to stop all big-move alerts). Reads history only — it
   never writes a price. See `api/.env.example`.
 - **Web:** `VITE_API_URL` (default empty → relative `/api`, via the dev proxy).
   (The Turnstile site key is no longer a web build var — it's the API's runtime

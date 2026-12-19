@@ -14,6 +14,12 @@ use crate::handlers::shared::valuation::{format_cents, price_cents};
 pub(crate) const MIN_PERCENT: i32 = 5;
 /// The largest threshold a user may pick (a 10× move).
 pub(crate) const MAX_PERCENT: i32 = 1_000;
+/// The largest threshold a `down` subscription may pick. A drop is `(prev − now) / prev` with
+/// `prev > 0`, and a pair whose latest price is zero never forms (the trends' implausible-pair
+/// guard drops a sub-dime low ≥ 500× apart, which `now = 0` always is), so every drop the
+/// evaluator sees is **under** 100% — a whole-percent threshold above 99 could never fire.
+/// `both` keeps [`MAX_PERCENT`]: a rise can exceed 100%.
+pub(crate) const MAX_DOWN_PERCENT: i32 = 99;
 /// The windows a user may pick, in days.
 pub(crate) const WINDOW_DAYS: [i32; 3] = [1, 7, 30];
 /// The longest window — how long a ledger row can still matter (the prune keeps a margin).
@@ -208,6 +214,14 @@ impl MoveColumns {
         if let Some(enabled) = enabled {
             self.enabled = enabled;
         }
+        // Judged on the merged values (patch semantics): saving `down` over a saved 200% — or
+        // 200% over a saved `down` — is the same impossible subscription.
+        if self.direction == MoveDirection::Down.as_str() && self.percent > MAX_DOWN_PERCENT {
+            return Err(AppError::Validation(format!(
+                "collection_move_percent must be at most {MAX_DOWN_PERCENT} when \
+                 collection_move_direction is 'down' (a drop can't reach 100%)"
+            )));
+        }
         Ok(self)
     }
 }
@@ -269,6 +283,49 @@ mod tests {
         assert_eq!(changed.min_price, "0.50");
         assert_eq!(changed.direction, "down");
         assert!(saved.apply(None, None, Some(14), None, None).is_err());
+    }
+
+    #[test]
+    fn a_drop_threshold_must_be_reachable_on_the_merged_values() {
+        let up = MoveColumns {
+            percent: 200,
+            direction: "up".into(),
+            ..MoveColumns::defaults()
+        };
+        // `down` over a saved 200% is refused, as is 200% over a saved `down`.
+        assert!(
+            up.clone()
+                .apply(None, None, None, None, Some("down"))
+                .is_err()
+        );
+        let down = MoveColumns {
+            percent: 50,
+            direction: "down".into(),
+            ..MoveColumns::defaults()
+        };
+        assert!(
+            down.clone()
+                .apply(None, Some(100), None, None, None)
+                .is_err()
+        );
+        assert_eq!(
+            down.clone()
+                .apply(None, Some(99), None, None, None)
+                .unwrap()
+                .percent,
+            99
+        );
+        // Changing both together is fine; `both` keeps the full range (a rise can pass 100%).
+        assert!(
+            up.clone()
+                .apply(None, Some(99), None, None, Some("down"))
+                .is_ok()
+        );
+        assert!(up.apply(None, None, None, None, Some("both")).is_ok());
+        assert!(
+            down.apply(None, Some(1000), None, None, Some("both"))
+                .is_ok()
+        );
     }
 
     #[test]

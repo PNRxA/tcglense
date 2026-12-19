@@ -2595,7 +2595,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **Big-move alerts** (`crate::move_alerts`, `MOVE_ALERTS_ENABLED`, reusing
   `ALERTS_INTERVAL_MINUTES`; leader-gated on its own `db_lock::MOVE_ALERTS`) are a third
   opt-in on the **same `alert_channels` row** — five `collection_move_*` columns (enabled,
-  default **off**; percent 5–1000, default 25; window exactly 1/7/30 days, default 7; min price
+  default **off**; percent 5–1000 — at most 99 when the **merged** direction is `down`
+  (`MAX_DOWN_PERCENT`: a drop to a price above zero is under 100%, and a zero latest price is
+  always an implausible pair), judged in `MoveColumns::apply` after the patch merges, `422`
+  otherwise, mirrored in `web/src/lib/bigMoveAlerts.ts` — default 25; window exactly 1/7/30 days, default 7; min price
   a normalised USD string 0–`MAX_THRESHOLD_CENTS`, default `1.00`; direction
   `up`/`down`/`both`, default `up`) whose vocabulary is written **once**
   (`move_alerts/settings.rs`, read by both the PUT and the evaluator). They ride `AlertChannels`
@@ -2617,20 +2620,33 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   history), not `catalog_cards`'. It **reads history, never the live column**, and writes no
   price and no `updated_at` (§ the evaluator narrowing above is untouched). Scale: one shared
   map per `(game, window)` — the pairs that moved ≥ `MIN_PERCENT` — computed lazily for windows
-  in use and cached in the task loop's `PassState` until the game's latest capture moves;
+  in use and cached in the task loop's `PassState` until the game's **capture key** changes —
+  the latest date **plus** the completed-capture stamp's `finished_at`
+  (`capture_state::completed_stamp`, read through `trends::slices::reference_capture`), never
+  the date alone: the sync tick stamps today complete *before* the provider refresh and
+  re-captures (re-stamps) the same date after it, so only `finished_at` shows the rewrite (the
+  in-process price epoch moves only on the replica that ran the sync); a changed key clears the
+  cached movers and is a full pass;
   subscribers keyset-paged by `alert_channels.id` (2,000 a page), per subscriber the narrow
   holdings columns intersected in Rust; nothing is transactional, so no connection is held
-  across a send. **Incremental:** a game gets a full pass when its latest capture differs from
+  across a send. **Incremental:** a game gets a full pass when its capture key differs from
   the last *completed* pass's; otherwise only rows with `updated_at ≥` the last completed
-  pass's start; a pass completes only with every read ok and no `Delivery::Failed`
-  (`notifications::deliver_to_user_outcome` — `NoChannel` is not a failure), else it re-runs
-  next tick (the cooldown keeps that idempotent); a restart or a lost lease starts empty = full.
+  pass's start **or** a user in the game's retry set; a pass completes when every read
+  succeeded — a `Delivery::Failed` (`notifications::deliver_to_user_outcome` — `NoChannel` is
+  not a failure) never holds the cursor back: that user alone goes in the retry set (≤
+  `MAX_RETRY_USERS`; past it the set is dropped and the game's next pass is one full pass,
+  logged), re-evaluated by the next pass; an incomplete pass re-runs next tick (the cooldown
+  keeps a re-run, and a re-evaluation of the same capture date, idempotent); a restart or a
+  lost lease starts empty = full.
   **Delivery:** one digest per subscriber per game per pass (`fold::digest`, ≤ 10 named lines,
   body ≤ 1,700 chars for Discord's 2,000), latched in `price_move_notifications` (one row per
   `(user, game, card_id, finish)`, `card_id` FK-less, user cascade) **only after a channel
   accepted it** — every mover it covers, the "…and N more" included. **Cooldown:** a row whose
-  `as_of_date > latest − window` suppresses that card + finish either way; rows older than 60
-  days are pruned each pass. Couplings: a new `alert_channels` writer of these columns goes
+  `as_of_date > latest − window` suppresses that card + finish either way; rows measured more
+  than 60 days before the game's `latest` **capture date** are pruned each pass (per game,
+  never relative to the clock — a stalled capture must not prune a row its cooldown reads).
+  **Digest wording:** the headline counts distinct cards; one card (a finish, or both) reads as
+  that card, a line per finish, linked to its page. Couplings: a new `alert_channels` writer of these columns goes
   through `MoveColumns::apply`; a change to what the trends compare changes the alerts too
   (intended); a new holdings surface is not a big-move candidate unless added here.
 

@@ -23,32 +23,48 @@
 //! **Scale.** One shared computation per `(game, window)` — two whole-day slices merged in Rust
 //! into the `(card, finish)` pairs that moved at least [`settings::MIN_PERCENT`] (the lowest
 //! threshold anyone may pick) — made lazily, only for a window some subscriber uses, and kept
-//! across passes until the game's latest capture moves ([`PassState`]). Subscribers are
+//! across passes until the game's **capture key** changes ([`PassState`]). Subscribers are
 //! keyset-paginated by `alert_channels.id` ([`USER_BATCH`] a page); per subscriber the pass
 //! reads only the narrow holdings columns, intersects in Rust, then the cooldown rows and the
 //! names of the cards a message shows. No per-row subplan, no DB connection held across a send
 //! (every read is its own statement; nothing is transactional), and with no subscriber the pass
 //! is one empty page read per game.
 //!
+//! **The capture key** ([`CaptureKey`]) is `latest` **plus** the completed-capture stamp's
+//! `finished_at` — never the date alone. The sync tick stamps today's capture complete
+//! *before* the provider refresh (from the last-known prices) and re-captures today's rows
+//! afterwards, re-stamping the same date; only `finished_at` shows that rewrite. (The price
+//! epoch the market-trends memo keys on is in-process and moves only on the replica that ran
+//! the sync — this task may run on another.) A changed key clears the cached movers and is a
+//! full pass, so a pass that ran in the gap against the stale slice is re-done against the
+//! fresh one; the ledger's cooldown (rows are stamped with the capture *date*) keeps anything
+//! it already delivered from going out twice.
+//!
 //! **Incremental passes** ([`PassState`], in-process, owned by the task loop; a restart or a
 //! leadership change starts empty = one full pass):
-//! - a game whose latest capture date differs from the one its last *completed* pass evaluated
-//!   gets a **full** pass — every subscriber;
+//! - a game whose capture key differs from the one its last *completed* pass evaluated gets a
+//!   **full** pass — every subscriber;
 //! - otherwise only subscribers whose `alert_channels.updated_at` is at or after the last
-//!   completed pass's **start** (a settings change, a channel just configured) are evaluated —
-//!   nothing else can change a verdict between two captures but the holdings, and a holdings
-//!   change is picked up by the next capture's full pass;
-//! - a pass is **completed** only when every read succeeded and no delivery failed to a user
-//!   with a usable channel (`Delivery::Failed`; `NoChannel` is not a failure — configuring one
-//!   bumps `updated_at`, which the narrowed pass picks up). An incomplete pass keeps the old
-//!   cursor, so the next tick re-runs it; the ledger's cooldown makes a re-run idempotent for
-//!   everyone already delivered to.
+//!   completed pass's **start** (a settings change, a channel just configured) **or** who are
+//!   in the game's retry set are evaluated — nothing else can change a verdict between two
+//!   captures but the holdings, and a holdings change is picked up by the next capture's full
+//!   pass;
+//! - a pass is **completed** when every read succeeded. A delivery that failed to a user with
+//!   a usable channel (`Delivery::Failed`; `NoChannel` is not a failure — configuring one
+//!   bumps `updated_at`, which the narrowed pass picks up) doesn't hold the cursor back: that
+//!   user goes in the game's retry set (at most [`MAX_RETRY_USERS`]; past it the set is
+//!   dropped and the game's next pass is one full pass, logged), re-evaluated by the next
+//!   pass, so one permanently broken channel costs one user's reads a tick, never a full
+//!   pass. An incomplete pass keeps the old cursor, so the next tick re-runs it; the ledger's
+//!   cooldown makes a re-run idempotent for everyone already delivered to.
 //!
 //! **Delivery is a digest** — one message per subscriber per game per pass ([`fold::digest`]);
 //! every mover it covers (those counted as "…and N more" included) is latched **only after** a
 //! channel accepted it. **Cooldown:** a `(card, finish)` whose ledger row was measured to a date
 //! after `latest − window days` isn't re-notified, whichever way it moves — at most one alert
-//! per card and finish per window. Rows older than [`PRUNE_AFTER_DAYS`] are pruned each pass.
+//! per card and finish per window. Rows measured more than [`PRUNE_AFTER_DAYS`] before the
+//! game's `latest` **capture date** are pruned each pass — relative to the capture, never the
+//! clock, so a stalled capture can't prune a row its own cooldown still reads.
 
 pub(crate) mod fold;
 mod ledger;
@@ -61,7 +77,9 @@ use std::sync::Arc;
 
 use chrono::{Duration, NaiveDate};
 use sea_orm::prelude::DateTimeUtc;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+};
 
 use crate::catalog::GAMES;
 use crate::email::Emailer;
@@ -69,7 +87,7 @@ use crate::entities::prelude::{AlertChannel, Card, CollectionItem};
 use crate::entities::{alert_channel, card, collection_item};
 use crate::error::AppError;
 use crate::handlers::catalog::trends::slices::{
-    History, ReleaseDays, SliceRow, load_card_releases, load_slice, parse_day, reference_date,
+    History, ReleaseDays, SliceRow, load_card_releases, load_slice, parse_day, reference_capture,
     snapshot_date,
 };
 use crate::notifications::{self, Delivery};
@@ -81,9 +99,27 @@ use settings::MoveSettings;
 /// Keyset page size when scanning subscribers (the release evaluator's bound).
 const USER_BATCH: u64 = 2_000;
 
-/// Ledger rows measured more than this many days ago are pruned — twice the longest window,
-/// so no row a cooldown could still read is ever dropped.
+/// Ledger rows measured more than this many days before the game's latest capture date are
+/// pruned — twice the longest window, so no row a cooldown could still read is ever dropped
+/// (a cooldown reads rows after `latest − window`, and `latest` never moves back).
 const PRUNE_AFTER_DAYS: i64 = 2 * settings::MAX_WINDOW_DAYS as i64;
+
+/// The most users a game's retry set holds; past it the set is dropped and the game's next
+/// pass is a full one (see the module docs).
+#[cfg(not(test))]
+const MAX_RETRY_USERS: usize = 1_000;
+#[cfg(test)]
+const MAX_RETRY_USERS: usize = 3;
+
+/// What a game's movers and completed pass were computed against: the latest completely
+/// captured date and the capture stamp's `finished_at`, which a same-day re-capture moves
+/// (see the module docs). `finished_at` is `None` when no capture has been stamped (`date` is
+/// then the raw newest date).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CaptureKey {
+    date: String,
+    finished_at: Option<DateTimeUtc>,
+}
 
 /// The evaluator's in-process cursor, owned by the task loop across ticks (see the module docs).
 #[derive(Debug, Default)]
@@ -96,13 +132,15 @@ pub(crate) struct PassState {
 
 #[derive(Debug, Default)]
 struct GameState {
-    /// The latest capture date the last completed pass of this game evaluated every subscriber
-    /// against.
-    completed_latest: Option<String>,
-    /// The latest capture date [`Self::movers`] were computed against.
-    cached_latest: Option<String>,
-    /// The shared movers map per window (days), for [`Self::cached_latest`].
+    /// The capture the last completed pass of this game evaluated every subscriber against.
+    completed: Option<CaptureKey>,
+    /// The capture [`Self::movers`] were computed against.
+    cached: Option<CaptureKey>,
+    /// The shared movers map per window (days), for [`Self::cached`].
     movers: HashMap<i32, Arc<Movers>>,
+    /// Users whose delivery failed (or whose evaluation errored) in the last pass: the next
+    /// narrowed pass evaluates them too. At most [`MAX_RETRY_USERS`].
+    retry: HashSet<i32>,
 }
 
 /// One pass's lazily read inputs for one game, shared by every window computed in it.
@@ -132,10 +170,6 @@ pub(crate) async fn evaluate_all(
     for game in GAMES {
         completed &= evaluate_game(db, delivering, state, game.id, now).await;
     }
-    let cutoff = format_date(now.date_naive() - Duration::days(PRUNE_AFTER_DAYS));
-    if let Err(err) = ledger::prune(db, &cutoff).await {
-        tracing::warn!(error = %err, "failed to prune the big-move ledger");
-    }
     if completed {
         state.since = Some(now);
     }
@@ -149,7 +183,14 @@ fn days_before(date: &str, days: i32) -> Result<String, AppError> {
     Ok(format_date(parsed - Duration::days(i64::from(days))))
 }
 
-/// One game's pass; `true` when it completed.
+/// The game's current [`CaptureKey`], or `None` with no card price history at all.
+async fn capture_key(db: &DatabaseConnection, game: &str) -> Result<Option<CaptureKey>, AppError> {
+    Ok(reference_capture(db, game)
+        .await?
+        .map(|(date, finished_at)| CaptureKey { date, finished_at }))
+}
+
+/// One game's pass; `true` when it completed (every read succeeded).
 async fn evaluate_game(
     db: &DatabaseConnection,
     delivering: &Delivering<'_>,
@@ -157,8 +198,8 @@ async fn evaluate_game(
     game: &'static str,
     now: DateTimeUtc,
 ) -> bool {
-    let latest = match reference_date(db, History::Cards, game).await {
-        Ok(Some(latest)) => latest,
+    let key = match capture_key(db, game).await {
+        Ok(Some(key)) => key,
         // No card price history at all: nothing can have moved.
         Ok(None) => return true,
         Err(err) => {
@@ -166,18 +207,28 @@ async fn evaluate_game(
             return false;
         }
     };
+    let latest = key.date.clone();
+    // Relative to the capture, never the clock (see the module docs).
+    match days_before(&latest, PRUNE_AFTER_DAYS as i32) {
+        Ok(cutoff) => {
+            if let Err(err) = ledger::prune(db, game, &cutoff).await {
+                tracing::warn!(error = %err, game, "failed to prune the big-move ledger");
+            }
+        }
+        Err(err) => tracing::warn!(error = %err, game, "failed to prune the big-move ledger"),
+    }
     let since = state.since;
     let game_state = state.games.entry(game).or_default();
-    if game_state.cached_latest.as_deref() != Some(latest.as_str()) {
+    if game_state.cached.as_ref() != Some(&key) {
         game_state.movers.clear();
-        game_state.cached_latest = Some(latest.clone());
+        game_state.cached = Some(key.clone());
     }
     let narrowed = match since {
-        Some(since) if game_state.completed_latest.as_deref() == Some(latest.as_str()) => {
-            Some(since)
-        }
+        Some(since) if game_state.completed.as_ref() == Some(&key) => Some(since),
         _ => None,
     };
+    let retrying = std::mem::take(&mut game_state.retry);
+    let mut failed: HashSet<i32> = HashSet::new();
 
     let mut inputs = Inputs::default();
     let mut completed = true;
@@ -195,7 +246,12 @@ async fn evaluate_game(
             .filter(alert_channel::Column::CollectionMoveEnabled.eq(true))
             .filter(alert_channel::Column::Id.gt(after));
         if let Some(since) = narrowed {
-            query = query.filter(alert_channel::Column::UpdatedAt.gte(since));
+            let mut changed = Condition::any().add(alert_channel::Column::UpdatedAt.gte(since));
+            if !retrying.is_empty() {
+                changed =
+                    changed.add(alert_channel::Column::UserId.is_in(retrying.iter().copied()));
+            }
+            query = query.filter(changed);
         }
         let page: Vec<Row> = match query
             .order_by_asc(alert_channel::Column::Id)
@@ -207,7 +263,7 @@ async fn evaluate_game(
             Ok(page) => page,
             Err(err) => {
                 tracing::warn!(error = %err, game, "big-move alerts: failed to load a subscriber page");
-                return false;
+                return abandon(game_state, retrying, failed);
             }
         };
         let Some(&(last_id, ..)) = page.last() else {
@@ -239,7 +295,7 @@ async fn evaluate_game(
                 Ok(movers) => movers,
                 Err(err) => {
                     tracing::warn!(error = %err, game, "big-move alerts: failed to compute movers");
-                    return false;
+                    return abandon(game_state, retrying, failed);
                 }
             };
             if movers.is_empty() {
@@ -251,9 +307,14 @@ async fn evaluate_game(
             .await
             {
                 Ok(true) => {}
-                Ok(false) => completed = false,
+                // A failed delivery: retried for this user alone, never a reason to hold the
+                // cursor (and with it every other subscriber) back.
+                Ok(false) => {
+                    failed.insert(user_id);
+                }
                 Err(err) => {
                     tracing::warn!(error = %err, user_id, game, "big-move alerts: failed to evaluate a subscriber");
+                    failed.insert(user_id);
                     completed = false;
                 }
             }
@@ -263,14 +324,43 @@ async fn evaluate_game(
             break;
         }
     }
+    if failed.len() > MAX_RETRY_USERS {
+        tracing::warn!(
+            game,
+            failed = failed.len(),
+            cap = MAX_RETRY_USERS,
+            "big-move alerts: too many failed deliveries to retry one by one; the next pass is a full pass"
+        );
+        game_state.completed = None;
+        return completed;
+    }
+    game_state.retry = failed;
     if completed {
-        game_state.completed_latest = Some(latest);
+        game_state.completed = Some(key);
     }
     completed
 }
 
+/// A pass abandoned part-way (a page or the movers failed to read): keep every user it owed a
+/// retry — the earlier set and this pass's failures — for the re-run, within the cap (past it,
+/// the game's next pass is a full one). Always `false`.
+fn abandon(game_state: &mut GameState, mut retrying: HashSet<i32>, failed: HashSet<i32>) -> bool {
+    retrying.extend(failed);
+    if retrying.len() > MAX_RETRY_USERS {
+        tracing::warn!(
+            failed = retrying.len(),
+            cap = MAX_RETRY_USERS,
+            "big-move alerts: too many failed deliveries to retry one by one; the next pass is a full pass"
+        );
+        game_state.completed = None;
+    } else {
+        game_state.retry = retrying;
+    }
+    false
+}
+
 /// The shared movers map for `(game, window_days)` against `latest`: cached across passes
-/// until `latest` moves, else computed from the baseline slice and the (once-per-pass) latest
+/// until the capture key changes, else computed from the baseline slice and the (once-per-pass) latest
 /// slice and release dates.
 async fn movers_for(
     db: &DatabaseConnection,
@@ -312,7 +402,7 @@ async fn movers_for(
 
 /// Evaluate one subscriber: pick their movers, drop the cooling ones, send one digest, and
 /// latch what it named once a channel accepted it. `Ok(false)` = a delivery to a usable channel
-/// failed (the pass must re-run); `Ok(true)` otherwise (sent, nothing to send, or no channel).
+/// failed (the user goes in the retry set); `Ok(true)` otherwise (sent, nothing to send, or no channel).
 #[allow(clippy::too_many_arguments)]
 async fn evaluate_user(
     db: &DatabaseConnection,

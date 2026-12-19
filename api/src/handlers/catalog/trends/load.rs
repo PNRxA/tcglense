@@ -22,6 +22,7 @@
 //!   its set's (`card_sets`, one small read of the game's sets per load). Both are read once
 //!   per epoch into the shared reference (`reference.rs`), never per window or per row.
 
+use sea_orm::prelude::DateTimeUtc;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use crate::catalog::capture_state;
@@ -63,6 +64,24 @@ pub(crate) async fn reference_date(
     };
     let stamp = capture_state::completed_date(db, game, dataset).await?;
     snapshot_date(db, table, game, stamp.as_deref()).await
+}
+
+/// The card-price reference date ([`reference_date`]) together with the capture stamp's
+/// `finished_at` (`None` with no stamp) — what changes when the stamped day's rows are
+/// rewritten by a same-day re-capture, which the date alone can't show
+/// ([`capture_state::completed_stamp`]). One stamp read, so the pair is consistent.
+pub(crate) async fn reference_capture(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<Option<(String, Option<DateTimeUtc>)>, AppError> {
+    let stamp = capture_state::completed_stamp(db, game, capture_state::CARD_CAPTURE).await?;
+    let (bound, finished_at) = match stamp {
+        Some((date, finished_at)) => (Some(date), finished_at),
+        None => (None, None),
+    };
+    Ok(snapshot_date(db, History::Cards, game, bound.as_deref())
+        .await?
+        .map(|date| (date, finished_at)))
 }
 
 /// The newest snapshot date of `game` in `table`, at or before `on_or_before` when given.

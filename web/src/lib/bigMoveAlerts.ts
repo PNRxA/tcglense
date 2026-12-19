@@ -7,6 +7,11 @@ import type { AlertChannels, SetAlertChannelsRequest } from '@/lib/api'
 
 export const BIG_MOVE_MIN_PERCENT = 5
 export const BIG_MOVE_MAX_PERCENT = 1000
+/**
+ * The largest threshold for drops (`MAX_DOWN_PERCENT`): a drop to a price above zero is under
+ * 100%, so a higher one could never fire. Rises (and "either way") keep the full range.
+ */
+export const BIG_MOVE_MAX_DOWN_PERCENT = 99
 /** The floor's cap in whole dollars (the price-alert threshold cap, `MAX_THRESHOLD_CENTS`). */
 export const BIG_MOVE_MAX_MIN_PRICE = 1_000_000
 
@@ -72,16 +77,23 @@ const WHOLE_NUMBER = /^\d+$/
 // Dollars with at most two decimals (`2`, `2.5`, `2.50`, `.75`).
 const DOLLARS = /^(\d+(\.\d{0,2})?|\.\d{1,2})$/
 
+/** The highest threshold `direction` can ever reach. */
+export function bigMoveMaxPercent(direction: BigMoveDirection): number {
+  return direction === 'down' ? BIG_MOVE_MAX_DOWN_PERCENT : BIG_MOVE_MAX_PERCENT
+}
+
 /** Inline validation mirroring the server's bounds; an empty object means it can be saved. */
 export function validateBigMove(form: BigMoveForm): BigMoveErrors {
   const errors: BigMoveErrors = {}
   const percent = form.percent.trim()
-  if (
-    !WHOLE_NUMBER.test(percent) ||
-    Number(percent) < BIG_MOVE_MIN_PERCENT ||
-    Number(percent) > BIG_MOVE_MAX_PERCENT
-  ) {
-    errors.percent = `Enter a whole number from ${BIG_MOVE_MIN_PERCENT} to ${BIG_MOVE_MAX_PERCENT}.`
+  const max = bigMoveMaxPercent(form.direction)
+  if (!WHOLE_NUMBER.test(percent) || Number(percent) < BIG_MOVE_MIN_PERCENT) {
+    errors.percent = `Enter a whole number from ${BIG_MOVE_MIN_PERCENT} to ${max}.`
+  } else if (Number(percent) > max) {
+    errors.percent =
+      form.direction === 'down'
+        ? `A drop can't reach 100% — enter ${BIG_MOVE_MAX_DOWN_PERCENT} or less for drops.`
+        : `Enter a whole number from ${BIG_MOVE_MIN_PERCENT} to ${max}.`
   }
   const minPrice = form.minPrice.trim().replace(/^\$/, '')
   if (!DOLLARS.test(minPrice)) {

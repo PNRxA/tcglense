@@ -3626,7 +3626,13 @@ heads-ups). The choices, and why:
   are the same for everyone, so the pass computes them once — cut at the lowest threshold anyone
   can pick (5%), which keeps the map small — and each user costs one narrow holdings read and an
   in-memory intersection. Only windows somebody uses are computed, and the maps are kept until
-  the capture moves, so a tick between captures re-reads no slice.
+  the capture moves, so a tick between captures re-reads no slice. "The capture moves" is the
+  date **and** the stamp's `finished_at`: the sync tick stamps today before the provider
+  refresh (insurance against a killed import) and re-captures today after it, so a pass in
+  that gap sees yesterday's prices under today's date. Keying on the date alone would cache
+  that stale slice all day and never measure the real move; the price epoch the trends memo
+  uses is in-process and moves only on the replica that ran the sync, so the shared stamp is
+  the signal. The cost is one extra full pass per sync tick, idempotent through the cooldown.
 - **Cooldown by window, keyed by card + finish, either direction.** A card that rose 30% on
   Monday is still 30% up on Tuesday against a baseline a day later; without a latch every
   capture would re-send it. One alert per card and finish per window is the simplest rule that
@@ -3646,6 +3652,20 @@ heads-ups). The choices, and why:
   capture — acceptable for a daily signal), so the task loop remembers the last completed
   capture per game and the last completed pass start. Losing that state (a restart, another
   replica taking the lease) only costs one full pass, which the ledger makes idempotent.
+- **A failed delivery is retried per user, not per pass.** A channel can fail forever (a
+  deleted webhook, a blocked bot) and the sender can't tell that from a blip. Letting a failure
+  mark the pass incomplete would turn every tick into a full pass over every subscriber for as
+  long as one user's channel stays broken; instead the failed users go in a bounded in-process
+  retry set the next narrowed pass re-evaluates, and the cursor advances. A broken channel costs
+  that one user's reads per tick. Past the cap (mass failure — a channel provider down) the set
+  is dropped for one full pass rather than grown without bound.
+- **Drops are capped at 99%.** The measure is `|change| / baseline`, so a drop to any positive
+  price is under 100% (a zero latest price is always an implausible pair). A `down` threshold
+  above 99 would save fine and never fire, so it is a `422`; `both` keeps the full range because
+  its rise half can pass 100%.
+- **Prune by capture date, not the clock.** The cooldown reads rows by capture date; pruning by
+  wall-clock age would, once captures stalled for two months, delete the very rows a full pass
+  needs to stay idempotent and re-send every digest.
 
 ## Set stats
 

@@ -481,6 +481,8 @@ async fn big_move_settings_reject_each_invalid_value_before_writing() {
         json!({ "collection_move_min_price": "lots" }),
         json!({ "collection_move_min_price": "1000000.01" }),
         json!({ "collection_move_direction": "sideways" }),
+        // A drop can't reach 100%, so a `down` threshold above 99 could never fire.
+        json!({ "collection_move_direction": "down", "collection_move_percent": 100 }),
     ] {
         let mut body = bad.clone();
         // Paired with a valid opt-in so a refusal provably writes nothing.
@@ -513,4 +515,28 @@ async fn big_move_settings_reject_each_invalid_value_before_writing() {
     )
     .await;
     assert!(status.is_client_error(), "{status}");
+}
+
+/// The `down` bound is judged on the merged settings: switching a saved 200% to `down` is
+/// refused (nothing written), while `both` keeps the full range.
+#[tokio::test]
+async fn a_drop_threshold_is_validated_against_the_saved_percent() {
+    let app = test_app_with_catalog().await;
+    let (access, _) = register(&app, "alerts-moves-down@example.com", PW).await;
+    let put = |body| json_with_bearer("PUT", "/api/alerts/channels", &access, body);
+    let (status, _, _) = send(
+        &app,
+        put(json!({ "collection_move_enabled": true, "collection_move_percent": 200 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&app, put(json!({ "collection_move_direction": "down" }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, _, channels) = send(&app, get_with_bearer("/api/alerts/channels", &access)).await;
+    assert_eq!(
+        channels["collection_move_direction"], "up",
+        "nothing was written"
+    );
+    let (status, _, _) = send(&app, put(json!({ "collection_move_direction": "both" }))).await;
+    assert_eq!(status, StatusCode::OK);
 }

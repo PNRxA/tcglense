@@ -76,7 +76,7 @@ pub use cache::MarketTrendsCache;
 /// change to what "comparable" means lands on both surfaces at once.
 pub(crate) mod slices {
     pub(crate) use super::load::{
-        History, load_card_releases, load_slice, reference_date, snapshot_date,
+        History, load_card_releases, load_slice, reference_capture, snapshot_date,
     };
     pub(crate) use super::rank::{
         Cents, Day, ReleaseDays, SliceRow, for_each_compared_finish, parse_day,

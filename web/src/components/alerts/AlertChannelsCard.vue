@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import {
   useAlertChannelsQuery,
+  useAlertChannelsSaving,
   useSetAlertChannelsMutation,
   useTestAlertChannelsMutation,
 } from '@/composables/useAlerts'
@@ -30,6 +31,8 @@ import { onlyBigMoveChanged } from '@/lib/bigMoveAlerts'
 
 const channelsQuery = useAlertChannelsQuery()
 const save = useSetAlertChannelsMutation()
+// Either card's save in flight (the big-move card writes this row too): one save at a time.
+const anySaving = useAlertChannelsSaving()
 const test = useTestAlertChannelsMutation()
 
 // Local form state, seeded from the server settings whenever they (re)load, so the form
@@ -173,6 +176,7 @@ function clearAllTestState() {
 }
 
 async function onSave() {
+  if (anySaving.value) return
   saveError.value = null
   saved.value = false
   clearAllTestState()
@@ -465,7 +469,7 @@ async function onTestAll() {
         <p v-if="testError" class="text-destructive text-sm" role="alert">{{ testError }}</p>
 
         <div class="flex flex-wrap gap-2">
-          <Button type="submit" :disabled="save.isPending.value">
+          <Button type="submit" :disabled="anySaving">
             <LoaderCircle v-if="save.isPending.value" class="animate-spin" />
             Save channels
           </Button>

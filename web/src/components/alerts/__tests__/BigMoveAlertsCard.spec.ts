@@ -10,10 +10,14 @@ import { ApiError } from '@/lib/api'
 const mocks = vi.hoisted(() => ({
   data: null as unknown as import('vue').Ref<AlertChannels | undefined>,
   mutateAsync: vi.fn<(body: unknown) => Promise<unknown>>(),
+  // This card's own save in flight, and any alert-channels save (either card) in flight.
+  pending: null as unknown as import('vue').Ref<boolean>,
+  saving: null as unknown as import('vue').Ref<boolean>,
 }))
 vi.mock('@/composables/useAlerts', () => ({
   useAlertChannelsQuery: () => ({ data: mocks.data, isPending: ref(false) }),
-  useSetAlertChannelsMutation: () => ({ mutateAsync: mocks.mutateAsync, isPending: ref(false) }),
+  useSetAlertChannelsMutation: () => ({ mutateAsync: mocks.mutateAsync, isPending: mocks.pending }),
+  useAlertChannelsSaving: () => mocks.saving,
 }))
 
 import BigMoveAlertsCard from '../BigMoveAlertsCard.vue'
@@ -61,6 +65,8 @@ const minPriceInput = (w: Awaited<ReturnType<typeof mountCard>>) => w.find('#big
 
 beforeEach(() => {
   mocks.mutateAsync.mockReset()
+  mocks.pending = ref(false)
+  mocks.saving = ref(false)
 })
 
 describe('BigMoveAlertsCard', () => {
@@ -166,5 +172,34 @@ describe('BigMoveAlertsCard', () => {
       channels({ discord_enabled: false, collection_move_enabled: true }),
     )
     expect(wrapper.find('#big-move-channel-warning').exists()).toBe(true)
+  })
+
+  it('refuses a drop threshold of 100% or more inline', async () => {
+    const wrapper = await mountCard(
+      channels({ collection_move_enabled: true, collection_move_direction: 'down' }),
+    )
+    expect(wrapper.text()).toContain('5–99%.')
+    await percentInput(wrapper).setValue('100')
+    expect(wrapper.text()).toContain("A drop can't reach 100%")
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.mutateAsync).not.toHaveBeenCalled()
+  })
+
+  it('cannot save while any alert-channels save is in flight', async () => {
+    mocks.saving.value = true
+    const wrapper = await mountCard(channels({ collection_move_enabled: true }))
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.mutateAsync).not.toHaveBeenCalled()
+  })
+
+  it('locks its fields while its own save is in flight', async () => {
+    const wrapper = await mountCard(channels({ collection_move_enabled: true }))
+    expect(wrapper.get('fieldset').attributes('disabled')).toBeUndefined()
+    mocks.pending.value = true
+    await flushPromises()
+    expect(wrapper.get('fieldset').attributes('disabled')).toBeDefined()
   })
 })
