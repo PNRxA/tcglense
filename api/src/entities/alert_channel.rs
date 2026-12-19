@@ -45,6 +45,19 @@ pub struct Model {
     /// (one notification per set/theme, not per product; a Secret Lair-coded set counts as a
     /// set here too, worded as one unless the flag above is also on). Off by default.
     pub set_release_enabled: bool,
+    /// Whether the user opted into **big-move alerts** — a digest when a card they hold moves
+    /// by at least [`Self::collection_move_percent`] over [`Self::collection_move_window_days`]
+    /// ([`crate::move_alerts`]). Off by default (a deliberate opt-in, like the release flags).
+    pub collection_move_enabled: bool,
+    /// The big-move threshold, in whole percent (5..=1000). Default 25.
+    pub collection_move_percent: i32,
+    /// The big-move window in days: exactly 1, 7 or 30. Default 7.
+    pub collection_move_window_days: i32,
+    /// The big-move price floor, a normalised USD decimal string: a move counts only when the
+    /// higher of its two prices is at least this. Default `"1.00"`.
+    pub collection_move_min_price: String,
+    /// Which way a big move must go: `"up"` (default), `"down"` or `"both"`.
+    pub collection_move_direction: String,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }
@@ -72,6 +85,14 @@ impl std::fmt::Debug for Model {
             .field("email_enabled", &self.email_enabled)
             .field("sld_release_enabled", &self.sld_release_enabled)
             .field("set_release_enabled", &self.set_release_enabled)
+            .field("collection_move_enabled", &self.collection_move_enabled)
+            .field("collection_move_percent", &self.collection_move_percent)
+            .field(
+                "collection_move_window_days",
+                &self.collection_move_window_days,
+            )
+            .field("collection_move_min_price", &self.collection_move_min_price)
+            .field("collection_move_direction", &self.collection_move_direction)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()

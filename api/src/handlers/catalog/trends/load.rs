@@ -22,12 +22,13 @@
 //!   its set's (`card_sets`, one small read of the game's sets per load). Both are read once
 //!   per epoch into the shared reference (`reference.rs`), never per window or per row.
 
+use sea_orm::prelude::DateTimeUtc;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use crate::catalog::capture_state;
 use std::collections::HashMap;
 
-use crate::entities::prelude::{CardPriceHistory, CardSet, Product, ProductPriceHistory};
+use crate::entities::prelude::{Card, CardPriceHistory, CardSet, Product, ProductPriceHistory};
 use crate::entities::{card, card_price_history, card_set, product, product_price_history};
 use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
@@ -40,7 +41,7 @@ const PAGE: u64 = 20_000;
 
 /// Which price-history twin a read targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum History {
+pub(crate) enum History {
     Cards,
     Products,
 }
@@ -52,7 +53,7 @@ fn cents(price: Option<&str>) -> Option<SliceCents> {
 
 /// The latest **completely captured** snapshot date of `game` in `table`: the newest date at or
 /// before the capture stamp, or the newest date at all when nothing is stamped yet.
-pub(super) async fn reference_date(
+pub(crate) async fn reference_date(
     db: &DatabaseConnection,
     table: History,
     game: &str,
@@ -65,8 +66,26 @@ pub(super) async fn reference_date(
     snapshot_date(db, table, game, stamp.as_deref()).await
 }
 
+/// The card-price reference date ([`reference_date`]) together with the capture stamp's
+/// `finished_at` (`None` with no stamp) — what changes when the stamped day's rows are
+/// rewritten by a same-day re-capture, which the date alone can't show
+/// ([`capture_state::completed_stamp`]). One stamp read, so the pair is consistent.
+pub(crate) async fn reference_capture(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<Option<(String, Option<DateTimeUtc>)>, AppError> {
+    let stamp = capture_state::completed_stamp(db, game, capture_state::CARD_CAPTURE).await?;
+    let (bound, finished_at) = match stamp {
+        Some((date, finished_at)) => (Some(date), finished_at),
+        None => (None, None),
+    };
+    Ok(snapshot_date(db, History::Cards, game, bound.as_deref())
+        .await?
+        .map(|date| (date, finished_at)))
+}
+
 /// The newest snapshot date of `game` in `table`, at or before `on_or_before` when given.
-pub(super) async fn snapshot_date(
+pub(crate) async fn snapshot_date(
     db: &DatabaseConnection,
     table: History,
     game: &str,
@@ -98,7 +117,7 @@ pub(super) async fn snapshot_date(
 }
 
 /// Every row of `game`'s snapshot on `date`, as compact cent rows sorted by id.
-pub(super) async fn load_slice(
+pub(crate) async fn load_slice(
     db: &DatabaseConnection,
     table: History,
     game: &str,
@@ -226,12 +245,8 @@ pub(super) async fn load_product_releases(
     db: &DatabaseConnection,
     game: &str,
 ) -> Result<ReleaseDays, AppError> {
-    type Raw = (i32, Option<String>, String);
-    let set_days = set_release_days(db, game).await?;
-    let mut rows: Vec<(i32, Day)> = Vec::new();
-    let mut after = i32::MIN;
-    loop {
-        let page: Vec<Raw> = Product::find()
+    release_days(db, game, |after| async move {
+        Product::find()
             .select_only()
             .column(product::Column::Id)
             .column(product::Column::ReleasedAt)
@@ -242,7 +257,54 @@ pub(super) async fn load_product_releases(
             .limit(PAGE)
             .into_tuple()
             .all(db)
-            .await?;
+            .await
+    })
+    .await
+}
+
+/// **Every** printing's release date in `game` (its own, else its set's) — folded foil-★
+/// variants included, unlike [`load_card_meta`]'s listed printings: the big-move alerts
+/// ([`crate::move_alerts`]) value what a user holds, and a held ★ is its own card id with its
+/// own price history, so its release guard must resolve too. A printing with no date is left
+/// out (compared as if released long ago).
+pub(crate) async fn load_card_releases(
+    db: &DatabaseConnection,
+    game: &str,
+) -> Result<ReleaseDays, AppError> {
+    release_days(db, game, |after| async move {
+        Card::find()
+            .select_only()
+            .column(card::Column::Id)
+            .column(card::Column::ReleasedAt)
+            .column(card::Column::SetCode)
+            .filter(card::Column::Game.eq(game))
+            .filter(card::Column::Id.gt(after))
+            .order_by_asc(card::Column::Id)
+            .limit(PAGE)
+            .into_tuple()
+            .all(db)
+            .await
+    })
+    .await
+}
+
+/// The keyset walk both release-date loaders share: `page(after)` reads the next
+/// `(id, released_at, set_code)` page in id order ([`PAGE`] rows); a missing date falls back to
+/// the set's.
+async fn release_days<F, Fut>(
+    db: &DatabaseConnection,
+    game: &str,
+    page: F,
+) -> Result<ReleaseDays, AppError>
+where
+    F: Fn(i32) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<(i32, Option<String>, String)>, sea_orm::DbErr>>,
+{
+    let set_days = set_release_days(db, game).await?;
+    let mut rows: Vec<(i32, Day)> = Vec::new();
+    let mut after = i32::MIN;
+    loop {
+        let page = page(after).await?;
         let full = page.len() as u64 == PAGE;
         if let Some(last) = page.last() {
             after = last.0;

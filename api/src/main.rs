@@ -19,6 +19,7 @@ mod extract;
 mod handlers;
 mod mcp;
 mod migrator;
+mod move_alerts;
 mod mtgjson;
 mod notifications;
 mod oauth;

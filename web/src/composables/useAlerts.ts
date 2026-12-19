@@ -1,4 +1,5 @@
-import { useQueryClient } from '@tanstack/vue-query'
+import { computed } from 'vue'
+import { useIsMutating, useQueryClient } from '@tanstack/vue-query'
 import {
   createAlert,
   deleteAlert,
@@ -93,9 +94,23 @@ export function useDeleteAlertMutation() {
   return useAuthedMutation<void, number>(options)
 }
 
+/**
+ * The key every alert-channels save shares. Two cards save this one row (the channels card and
+ * the big-move card, each resubmitting the other's saved fields), so a save must not start while
+ * another is in flight — see `useAlertChannelsSaving`.
+ */
+export const ALERT_CHANNELS_SAVE_KEY = ['alert-channels', 'save'] as const
+
+/** Whether any alert-channels save is in flight, from either card. */
+export function useAlertChannelsSaving() {
+  const saving = useIsMutating({ mutationKey: ALERT_CHANNELS_SAVE_KEY })
+  return computed(() => saving.value > 0)
+}
+
 export function useSetAlertChannelsMutation() {
   const qc = useQueryClient()
   const options = {
+    mutationKey: ALERT_CHANNELS_SAVE_KEY,
     mutationFn: (token: string, body: SetAlertChannelsRequest) => setAlertChannels(token, body),
     onSettled: (data: AlertChannels | undefined) => {
       // Seed the cache with the saved settings so the form doesn't flash the pre-save value.

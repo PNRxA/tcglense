@@ -4,6 +4,7 @@ import { Bell } from '@lucide/vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
 import AlertChannelsCard from '@/components/alerts/AlertChannelsCard.vue'
+import BigMoveAlertsCard from '@/components/alerts/BigMoveAlertsCard.vue'
 import AlertRow from '@/components/alerts/AlertRow.vue'
 import { useAlertsQuery } from '@/composables/useAlerts'
 import { usePageMeta } from '@/lib/seo'
@@ -22,13 +23,14 @@ const alerts = computed(() => alertsQuery.data.value?.data ?? [])
         <Bell class="size-7" /> Alerts
       </h1>
       <p class="text-muted-foreground mt-2">
-        Get notified when a card or sealed product crosses a price you set. Add an alert from any
-        card or sealed-product page.
+        Get notified when a card or sealed product crosses a price you set — add one from any card
+        or sealed-product page — or when a card you own moves by a percentage you choose.
       </p>
     </div>
 
     <div class="grid gap-6">
       <AlertChannelsCard />
+      <BigMoveAlertsCard />
 
       <!-- Alerts list -->
       <section>

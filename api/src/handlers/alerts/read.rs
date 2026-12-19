@@ -9,6 +9,7 @@ use crate::auth::extractor::SessionUser;
 use crate::entities::prelude::{AlertChannel, PriceAlert};
 use crate::entities::{alert_channel, price_alert};
 use crate::error::AppError;
+use crate::move_alerts::settings::MoveColumns;
 use crate::state::AppState;
 
 use super::{AlertChannels, build_alert_responses};
@@ -104,30 +105,46 @@ pub async fn get_alert_channels(
         .await?;
     let available = email_available(&state);
     let channels = match row {
-        Some(row) => AlertChannels {
-            discord_webhook_url: row.discord_webhook_url,
-            discord_enabled: row.discord_enabled,
-            telegram_bot_token: row.telegram_bot_token,
-            telegram_chat_id: row.telegram_chat_id,
-            telegram_enabled: row.telegram_enabled,
-            email_enabled: row.email_enabled,
-            email_available: available,
-            sld_release_enabled: row.sld_release_enabled,
-            set_release_enabled: row.set_release_enabled,
-        },
+        Some(row) => {
+            let moves = MoveColumns::of(&row);
+            AlertChannels {
+                discord_webhook_url: row.discord_webhook_url,
+                discord_enabled: row.discord_enabled,
+                telegram_bot_token: row.telegram_bot_token,
+                telegram_chat_id: row.telegram_chat_id,
+                telegram_enabled: row.telegram_enabled,
+                email_enabled: row.email_enabled,
+                email_available: available,
+                sld_release_enabled: row.sld_release_enabled,
+                set_release_enabled: row.set_release_enabled,
+                collection_move_enabled: moves.enabled,
+                collection_move_percent: moves.percent,
+                collection_move_window_days: moves.window_days,
+                collection_move_min_price: moves.min_price,
+                collection_move_direction: moves.direction,
+            }
+        }
         // No row yet: the free channels default to on, so filling a field just works. The
-        // release subscriptions default off — a deliberate opt-in.
-        None => AlertChannels {
-            discord_webhook_url: None,
-            discord_enabled: true,
-            telegram_bot_token: None,
-            telegram_chat_id: None,
-            telegram_enabled: true,
-            email_enabled: false,
-            email_available: available,
-            sld_release_enabled: false,
-            set_release_enabled: false,
-        },
+        // release and big-move subscriptions default off — a deliberate opt-in.
+        None => {
+            let moves = MoveColumns::defaults();
+            AlertChannels {
+                discord_webhook_url: None,
+                discord_enabled: true,
+                telegram_bot_token: None,
+                telegram_chat_id: None,
+                telegram_enabled: true,
+                email_enabled: false,
+                email_available: available,
+                sld_release_enabled: false,
+                set_release_enabled: false,
+                collection_move_enabled: moves.enabled,
+                collection_move_percent: moves.percent,
+                collection_move_window_days: moves.window_days,
+                collection_move_min_price: moves.min_price,
+                collection_move_direction: moves.direction,
+            }
+        }
     };
     Ok(Json(channels))
 }

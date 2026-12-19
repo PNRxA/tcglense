@@ -81,6 +81,10 @@ pub const RELEASE_ALERTS: i64 = KEY_NAMESPACE | 4;
 /// and racing their `ingest_state` bookkeeping writes.
 pub const PRICE_BACKFILL: i64 = KEY_NAMESPACE | 5;
 
+/// Elects the big-move-alert leader for one tick ([`crate::move_alerts`]), so a
+/// multi-replica deployment delivers each digest once, not once per replica.
+pub const MOVE_ALERTS: i64 = KEY_NAMESPACE | 6;
+
 /// Human-readable name for a known lock key. Stamped into the dedicated connection's
 /// `application_name` (so `pg_stat_activity` names a holder as e.g. `tcglense-lock:card_sync`
 /// instead of an anonymous session) and used in the held-elsewhere log line.
@@ -91,6 +95,7 @@ fn key_name(key: i64) -> &'static str {
         ALERTS => "alerts",
         RELEASE_ALERTS => "release_alerts",
         PRICE_BACKFILL => "price_backfill",
+        MOVE_ALERTS => "move_alerts",
         _ => "other",
     }
 }
@@ -293,6 +298,7 @@ mod tests {
         assert_eq!(key_parts(ALERTS), (31847, 1275068419));
         assert_eq!(key_parts(RELEASE_ALERTS), (31847, 1275068420));
         assert_eq!(key_parts(PRICE_BACKFILL), (31847, 1275068421));
+        assert_eq!(key_parts(MOVE_ALERTS), (31847, 1275068422));
     }
 
     /// SQLite: both acquisition forms are trivially held (single process — nothing
