@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute, useRouter, type LocationQuery } from 'vue-router'
-import { ChevronLeft, ChevronRight, Expand, X } from '@lucide/vue'
-import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { ChevronLeft, ChevronRight, Expand } from '@lucide/vue'
+import { Dialog, DialogCloseButton, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import DetailOriginCrumb from '@/components/shared/DetailOriginCrumb.vue'
 import { useHoldingListFreeze } from '@/composables/holdingListFreeze'
 import { DETAIL_ORIGIN_KEY, parseDetailOrigin, type DetailOriginKind } from '@/lib/detailOrigin'
@@ -265,12 +265,7 @@ function onOpenChange(value: boolean) {
             <Expand class="size-3.5" aria-hidden="true" />
             Open full page
           </RouterLink>
-          <DialogClose
-            class="text-muted-foreground hover:text-foreground hover:bg-accent inline-flex items-center justify-center rounded-md p-1.5"
-            aria-label="Close"
-          >
-            <X class="size-4" aria-hidden="true" />
-          </DialogClose>
+          <DialogCloseButton />
         </div>
       </div>
 
