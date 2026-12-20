@@ -43,6 +43,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
       unpriced_count: 0,
       missing_count: 0,
       reserved_count: 0,
+      fillable_count: 0,
     },
     slots: [],
     reserved: [],
@@ -66,7 +67,9 @@ beforeEach(() => {
 
 describe('useBinderGapReserve', () => {
   it('aims at the first slot neither filled nor reserved, or at the pocket given', () => {
-    const gaps = setup(detail({ slots: [slot(0)], reserved: [{ position: 1, card: drake }] }))
+    const gaps = setup(
+      detail({ slots: [slot(0)], reserved: [{ position: 1, card: drake, fill_copy: null }] }),
+    )
     gaps.aim()
     expect(gaps.target.value).toBe(2)
     gaps.aim(1)
@@ -78,7 +81,10 @@ describe('useBinderGapReserve', () => {
     gaps.aim()
     mocks.reserve.mockResolvedValue({
       positions: [1],
-      binder: detail({ slots: [slot(0), slot(3)], reserved: [{ position: 1, card: sol }] }),
+      binder: detail({
+        slots: [slot(0), slot(3)],
+        reserved: [{ position: 1, card: sol, fill_copy: null }],
+      }),
     })
     expect(await gaps.reserve(sol)).toBe(true)
     expect(mocks.reserve).toHaveBeenCalledWith({
@@ -91,11 +97,11 @@ describe('useBinderGapReserve', () => {
   })
 
   it('re-reserves a gap it is aimed at', async () => {
-    const gaps = setup(detail({ reserved: [{ position: 5, card: drake }] }))
+    const gaps = setup(detail({ reserved: [{ position: 5, card: drake, fill_copy: null }] }))
     gaps.aim(5)
     mocks.reserve.mockResolvedValue({
       positions: [5],
-      binder: detail({ reserved: [{ position: 5, card: sol }] }),
+      binder: detail({ reserved: [{ position: 5, card: sol, fill_copy: null }] }),
     })
     await gaps.reserve(sol)
     expect(mocks.reserve).toHaveBeenCalledWith(

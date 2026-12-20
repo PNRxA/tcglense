@@ -27,11 +27,12 @@ mod dto;
 mod plan;
 mod source;
 
-pub(crate) use apply::{ImportOptions, import_in, resolve_options};
+pub(crate) use apply::{ImportOptions, import_in, inventory, resolve_options};
 pub use dto::{
     BinderImportFill, BinderImportOrder, BinderImportPlan, BinderImportSource, BinderImportSpec,
     BinderImportStart, ImportBinderRequest, ImportBinderResponse, PreviewBinderImportRequest,
 };
+pub(crate) use plan::{Inventory, Want};
 
 use apply::{Target, compute_plan, plan_body};
 use plan::order_entries;

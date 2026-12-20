@@ -19,6 +19,7 @@ mod almanac;
 mod api_keys;
 mod art_tags;
 mod artist_stats;
+mod binder_fill;
 mod binder_import;
 mod binder_reserve;
 mod binders;

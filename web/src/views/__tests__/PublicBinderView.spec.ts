@@ -51,6 +51,7 @@ const binder: BinderDetail = {
     unpriced_count: 4,
     missing_count: null,
     reserved_count: null,
+    fillable_count: null,
   },
   slots: [slot(0, 'a'), slot(1, 'a'), slot(4, 'b', true), slot(9, 'c')],
   reserved: [],

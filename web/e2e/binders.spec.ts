@@ -4,6 +4,8 @@
  * the minimum to the maximum (and back) never moves a stepper button or resizes the dialog.
  * And the "add cards" picker — near full-screen on a phone or a folded foldable, so there's
  * almost no overlay to tap — keeps a visible Close button inside the viewport.
+ * And "Fill N gaps": a linked binder that imported a set with gaps, once the collection holds
+ * more of the set, fills the gaps from the collection in one confirmed action.
  *
  * Needs the API running with the offline dummy catalog (SEED_DUMMY_DATA) for the seeded
  * account — see security.spec.ts for why readiness, not liveness, is the gate. Without an
@@ -45,7 +47,7 @@ async function loginViaUi(page: Page) {
   await expect(page).toHaveURL(/\/$/)
 }
 
-async function accessToken(request: APIRequestContext): Promise<string> {
+async function apiToken(request: APIRequestContext): Promise<string> {
   const res = await request.post('/api/auth/login', {
     data: { email: SEEDED_EMAIL, password: SEEDED_PASSWORD },
   })
@@ -147,7 +149,7 @@ test.describe('binder card picker', () => {
       !(await seededAccountExists(request)),
       'seeded e2e account unavailable (API not running with SEED_DUMMY_DATA)',
     )
-    token = await accessToken(request)
+    token = await apiToken(request)
     const res = await request.post('/api/binders/mtg', {
       headers: { Authorization: `Bearer ${token}` },
       // Linked: its picker carries the most controls (search source, and the collection
@@ -270,7 +272,8 @@ test.describe('binder card picker', () => {
 
 /*
  * A gap reserved by hand: the picker's "Leave a gap" mode reserves the target pocket for the
- * clicked card — a dimmed ghost in the grid, not a copy — and "Clear gap" ends it.
+ * clicked card — a dimmed ghost in the grid, not a copy — and "Clear gap" ends it. A set
+ * import's gaps are filled from cards added to the collection afterwards ("Fill N gaps").
  */
 test.describe('binder gaps', () => {
   test.beforeEach(async ({ request }) => {
@@ -321,6 +324,70 @@ test.describe('binder gaps', () => {
       await expect(page.getByRole('button', { name: 'Add a card to Slot 1' })).toBeVisible()
     } finally {
       await request.delete(`/api/binders/mtg/${binderId}`, { headers })
+    }
+  })
+
+  test('fills the gaps a set import left from cards added to the collection', async ({
+    page,
+    request,
+  }) => {
+    const token = await apiToken(request)
+    const headers = { Authorization: `Bearer ${token}` }
+    // A linked binder holding the dummy set `dmu` with a gap for every printing not owned.
+    const created = await request.post('/api/binders/mtg', {
+      headers,
+      data: {
+        name: `Gaps ${Date.now()}`,
+        linked: true,
+        import: { source: { kind: 'set', code: 'dmu' }, leave_gaps: true },
+      },
+    })
+    expect(created.ok()).toBe(true)
+    const binder = await created.json()
+    const added: string[] = []
+    try {
+      // Two of its gaps' cards arrive in the collection.
+      const gaps = (
+        binder.reserved as { card: { id: string }; fill_copy: { card_id: string } | null }[]
+      ).filter((r) => !r.fill_copy)
+      test.skip(gaps.length < 2, 'the seeded collection already holds the dummy set')
+      for (const gap of gaps.slice(0, 2)) {
+        const res = await request.post(`/api/collection/mtg/cards/${gap.card.id}/adjust`, {
+          headers,
+          data: { quantity_delta: 1 },
+        })
+        expect(res.ok()).toBe(true)
+        added.push(gap.card.id)
+      }
+      const before = await (await request.get(`/api/binders/mtg/${binder.id}`, { headers })).json()
+      const fillable = before.summary.fillable_count as number
+      expect(fillable).toBeGreaterThanOrEqual(2)
+      const reserved = before.summary.reserved_count as number
+
+      await loginViaUi(page)
+      await page.goto(`/binders/mtg/${binder.id}`)
+      const callout = page.getByTestId('binder-fill-gaps')
+      await expect(callout).toContainText(`${fillable} of your ${reserved} reserved slots`)
+      await expect(page.locator('[data-reserved][data-fillable]').first()).toBeVisible()
+      await callout.getByRole('button', { name: `Fill ${fillable} gaps` }).click()
+
+      const dialog = page.getByRole('dialog')
+      await expect(dialog).toContainText('Nothing is added to or removed from your collection.')
+      await dialog.getByRole('button', { name: `Fill ${fillable} gaps` }).click()
+
+      await expect(page.getByText(`Filled ${fillable} gaps from your collection`)).toBeVisible()
+      await expect(callout).toBeHidden()
+      const after = await (await request.get(`/api/binders/mtg/${binder.id}`, { headers })).json()
+      expect(after.summary.reserved_count).toBe(reserved - fillable)
+      expect(after.summary.fillable_count).toBe(0)
+    } finally {
+      await request.delete(`/api/binders/mtg/${binder.id}`, { headers })
+      for (const id of added) {
+        await request.post(`/api/collection/mtg/cards/${id}/adjust`, {
+          headers,
+          data: { quantity_delta: -1 },
+        })
+      }
     }
   })
 })
