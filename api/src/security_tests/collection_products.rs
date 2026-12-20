@@ -297,6 +297,26 @@ async fn sealed_holdings_feed_value_history_and_movers() {
         week_loser["change_usd"], "-15.00",
         "one box lost $15 since d10"
     );
+    // The sealed `%` lists: both baselines clear the default $1 floor, so each box leads its
+    // own list by percent — $5 -> $20 is +300%, $30 -> $15 is -50%.
+    assert_eq!(
+        movers["min_price_usd"], "1.00",
+        "one floor for cards and sealed"
+    );
+    let week = &movers["sealed"]["week"];
+    assert_eq!(week["pct_gainers"].as_array().unwrap().len(), 1);
+    assert_eq!(week["pct_gainers"][0]["product"]["id"], "100");
+    assert_eq!(week["pct_gainers"][0]["change_pct"], 300.0);
+    assert_eq!(week["pct_losers"].as_array().unwrap().len(), 1);
+    assert_eq!(week["pct_losers"][0]["product"]["id"], "200");
+    assert_eq!(week["pct_losers"][0]["change_pct"], -50.0);
+    // The 1D fallback's `%` lists ride the same fallback anchor as its `$` lists:
+    // $10 -> $20 is +100%, $20 -> $15 is -25%.
+    let day = &movers["sealed"]["day"];
+    assert_eq!(day["pct_gainers"][0]["product"]["id"], "100");
+    assert_eq!(day["pct_gainers"][0]["change_pct"], 100.0);
+    assert_eq!(day["pct_losers"][0]["product"]["id"], "200");
+    assert_eq!(day["pct_losers"][0]["change_pct"], -25.0);
 }
 
 /// The sealed half of the value change is anchored at the **product** series' own newest

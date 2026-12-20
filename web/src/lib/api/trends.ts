@@ -1,6 +1,6 @@
 import { request } from './client'
 import type { MarketTrends } from './generated'
-import type { MoverWindow } from './collection'
+import type { MoverMinPrice, MoverWindow } from './collection'
 
 // ---------- Market trends (public) ----------
 //
@@ -27,8 +27,9 @@ export type {
  * (an unbounded catalog-wide scan the endpoint refuses with a 422). */
 export type TrendWindow = Exclude<MoverWindow, 'all_time'>
 
-/** The baseline floors (whole USD) the percentage lists accept; anything else is a 422. */
-export type TrendMinPrice = 1 | 5 | 20 | 100
+/** The baseline floors (whole USD) the percentage lists accept — the collection movers' own
+ * `MoverMinPrice` vocabulary; anything else is a 422. */
+export type TrendMinPrice = MoverMinPrice
 
 /** The trends path for a game, window and floor. Both parameters are always sent, so one view
  * is one URL (the CDN entry a shared link hits is the one every other visitor warmed). */

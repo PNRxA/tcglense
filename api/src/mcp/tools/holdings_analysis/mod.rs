@@ -718,8 +718,11 @@ pub async fn run(
         }
         HoldingsAnalysisKind::Movers => {
             let window = inputs.window.unwrap_or(MoveWindow::Week).token();
+            // The `%` lists ride the body at the default floor; the projection reads only the
+            // `$` lists.
             let params = MoversParams {
                 window: Some(window.to_string()),
+                min_price: None,
             };
             let body = collection::movers_body(state, user, &game, &params).await?;
             AnalysisResult::Movers(project::movers(&body, window, ctx.links, &game)?)

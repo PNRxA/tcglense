@@ -1417,9 +1417,20 @@ async fn movers_requires_auth_and_handles_empty_and_unknown_game() {
         "three_year",
         "all_time",
     ] {
-        assert!(body[window]["gainers"].as_array().unwrap().is_empty());
-        assert!(body[window]["losers"].as_array().unwrap().is_empty());
+        for list in ["gainers", "losers", "pct_gainers", "pct_losers"] {
+            assert!(body[window][list].as_array().unwrap().is_empty());
+            assert!(body["sealed"][window][list].as_array().unwrap().is_empty());
+        }
     }
+    // The empty answer still names the `%` floor it was asked for.
+    assert_eq!(body["min_price_usd"], "1.00");
+    let (status, _, body) = send(
+        &app,
+        get_with_bearer("/api/collection/mtg/movers?min_price=20", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["min_price_usd"], "20.00");
 
     // Unknown game -> 404 (require_game), like the sibling collection reads.
     let (status, _, _) = send(&app, get_with_bearer("/api/collection/nope/movers", &token)).await;
@@ -1528,6 +1539,163 @@ async fn movers_window_param_scopes_the_response_and_422s_unknown() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// The `%` lists: ranked by percent among owned finishes whose window-baseline price clears the
+/// `?min_price=` floor (`$1` default, echoed as `min_price_usd`), while the `$` lists ignore
+/// it. A floor outside the closed vocabulary is a `422`, like an unknown window.
+#[tokio::test]
+async fn movers_pct_lists_apply_the_min_price_floor() {
+    let app = test_app_with_catalog().await;
+    let db = &app.state.db;
+    let (token, _) = register(&app, "movers-pct@example.com", "password123").await;
+    let ids = sample_card_ids(&app, 5).await;
+    let (penny, mid, dear, slump, slide) = (&ids[0], &ids[1], &ids[2], &ids[3], &ids[4]);
+    for id in &ids {
+        own_card(&app, &token, id, 1).await;
+    }
+
+    let (d0, d7) = (day_offset(0), day_offset(7));
+    // penny: $0.10 -> $0.50 (+400%, under every floor); mid: $2 -> $3 (+50%);
+    // dear: $10 -> $12 (+20%, the biggest `$` gain). Falling, both above the $1 floor:
+    // slump: $20 -> $15 (-$5, -25%, the biggest `$` loss); slide: $2 -> $1 (-$1, -50%, the
+    // biggest `%` loss) — so the two loser lists disagree on order.
+    for (id, prev, now) in [
+        (penny, "0.10", "0.50"),
+        (mid, "2.00", "3.00"),
+        (dear, "10.00", "12.00"),
+        (slump, "20.00", "15.00"),
+        (slide, "2.00", "1.00"),
+    ] {
+        set_price_history(
+            db,
+            internal_card_id(db, id).await,
+            &[
+                (d7.clone(), Some(prev), None),
+                (d0.clone(), Some(now), None),
+            ],
+        )
+        .await;
+    }
+
+    let (status, _, body) = send(
+        &app,
+        get_with_bearer("/api/collection/mtg/movers?window=week", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "movers failed: {body:?}");
+    assert_eq!(body["min_price_usd"], "1.00", "the default floor is $1");
+    assert_eq!(
+        mover_ids(&body["week"]["gainers"]),
+        vec![dear.clone(), mid.clone(), penny.clone()]
+    );
+    assert_eq!(
+        mover_ids(&body["week"]["pct_gainers"]),
+        vec![mid.clone(), dear.clone()],
+        "by percent, the penny card held out by the floor"
+    );
+    assert_eq!(body["week"]["pct_gainers"][0]["change_pct"], 50.0);
+    assert_eq!(
+        mover_ids(&body["week"]["losers"]),
+        vec![slump.clone(), slide.clone()],
+        "the `$` losers keep the dollar order"
+    );
+    assert_eq!(
+        mover_ids(&body["week"]["pct_losers"]),
+        vec![slide.clone(), slump.clone()],
+        "the `%` losers rank by percent"
+    );
+    assert_eq!(body["week"]["pct_losers"][0]["change_pct"], -50.0);
+    assert_eq!(body["week"]["pct_losers"][1]["change_pct"], -25.0);
+    // Sealed carries the same lists (empty here: nothing sealed is owned).
+    assert!(body["sealed"]["week"]["pct_gainers"].is_array());
+
+    // A $5 floor leaves only the $10 card in the `%` list; the `$` list is unchanged.
+    let (status, _, body) = send(
+        &app,
+        get_with_bearer("/api/collection/mtg/movers?window=week&min_price=5", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["min_price_usd"], "5.00");
+    assert_eq!(mover_ids(&body["week"]["pct_gainers"]), vec![dear.clone()]);
+    assert_eq!(mover_ids(&body["week"]["gainers"]).len(), 3);
+
+    // The all-windows response carries the `%` lists too.
+    let (status, _, body) = send(&app, get_with_bearer("/api/collection/mtg/movers", &token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        mover_ids(&body["week"]["pct_gainers"]),
+        vec![mid.clone(), dear.clone()]
+    );
+
+    // Outside the closed vocabulary -> 422.
+    for bad in ["bogus", "2", "1.00"] {
+        let (status, _, _) = send(
+            &app,
+            get_with_bearer(
+                &format!("/api/collection/mtg/movers?min_price={bad}"),
+                &token,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "min_price={bad}");
+    }
+}
+
+/// A `%` mover outside the `$` top five still gets its catalog row: the card fetch must cover
+/// every id the `%` lists name, not only the `$` lists' (else the mover is silently dropped).
+#[tokio::test]
+async fn movers_pct_list_names_a_card_outside_the_dollar_top_five() {
+    let app = test_app_with_catalog().await;
+    let db = &app.state.db;
+    let (token, _) = register(&app, "movers-pct-outside@example.com", "password123").await;
+    let ids = sample_card_ids(&app, 6).await;
+    for id in &ids {
+        own_card(&app, &token, id, 1).await;
+    }
+    let (small, big) = (&ids[0], &ids[1..]);
+
+    let (d0, d7) = (day_offset(0), day_offset(7));
+    // Five big-ticket cards gain $5 each (+10%); the small card gains only $2 (+100%), so it
+    // misses the `$` top five but leads the `%` list.
+    for id in big {
+        set_price_history(
+            db,
+            internal_card_id(db, id).await,
+            &[
+                (d7.clone(), Some("50.00"), None),
+                (d0.clone(), Some("55.00"), None),
+            ],
+        )
+        .await;
+    }
+    set_price_history(
+        db,
+        internal_card_id(db, small).await,
+        &[
+            (d7.clone(), Some("2.00"), None),
+            (d0.clone(), Some("4.00"), None),
+        ],
+    )
+    .await;
+
+    let (status, _, body) = send(
+        &app,
+        get_with_bearer("/api/collection/mtg/movers?window=week", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "movers failed: {body:?}");
+    let gainers = mover_ids(&body["week"]["gainers"]);
+    assert_eq!(gainers.len(), 5, "the `$` list is capped at five");
+    assert!(
+        !gainers.contains(small),
+        "the $2 card is outside the `$` top five"
+    );
+    let pct = mover_ids(&body["week"]["pct_gainers"]);
+    assert_eq!(pct.len(), 5);
+    assert_eq!(&pct[0], small, "the +100% card leads the `%` list");
+    assert_eq!(body["week"]["pct_gainers"][0]["change_pct"], 100.0);
 }
 
 /// The endpoint ranks each window from the newest owned snapshot, and a card can be a gainer
@@ -1749,6 +1917,9 @@ async fn movers_day_falls_back_to_the_previous_available_snapshot() {
     assert_eq!(body["day"]["gainers"][0]["price_now"], "8.00");
     assert_eq!(body["day"]["gainers"][0]["change_usd"], "3.00");
     assert!(body["day"]["losers"].as_array().unwrap().is_empty());
+    // The retried day window carries its `%` list too ($5 baseline, over the $1 floor).
+    assert_eq!(mover_ids(&body["day"]["pct_gainers"]), vec![id.clone()]);
+    assert_eq!(body["day"]["pct_gainers"][0]["price_prev"], "5.00");
     // 7D stays on the newest anchor: latest 8.00 against the d10 carry-forward of 3.00.
     assert_eq!(body["week"]["gainers"][0]["price_prev"], "3.00");
     assert_eq!(body["week"]["gainers"][0]["change_usd"], "5.00");

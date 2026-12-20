@@ -1,6 +1,8 @@
 //! The price-movement **window** vocabulary: the `?window=` tokens (`day` … `all_time`) and
 //! how far back each reaches. One seam so the collection movers, the collection value change
-//! and the catalog-wide market trends name and measure their windows identically.
+//! and the catalog-wide market trends name and measure their windows identically — plus the
+//! `?min_price=` floor vocabulary ([`PCT_FLOORS_USD`], [`parse_pct_floor`]) the percentage
+//! mover lists of the collection movers and the market trends share.
 
 use crate::error::AppError;
 
@@ -42,8 +44,8 @@ impl MoverWindowSel {
         })
     }
 
-    /// The wire token, reused as the analytics-cache params segment (an absent window keeps the
-    /// empty segment the pre-windowing cache used).
+    /// The wire token, reused in the analytics-cache params segment (value-change's whole
+    /// segment; the movers' `<token>:min<floor>`, where an absent window is an empty token).
     pub(crate) fn token(self) -> &'static str {
         match self {
             Self::Day => "day",
@@ -70,6 +72,30 @@ impl MoverWindowSel {
             Self::AllTime => None,
         }
     }
+}
+
+/// The allowed percentage-list price floors, in whole dollars — the `?min_price=` tokens of the
+/// collection movers and the market trends. The first is the default. A tiny closed set
+/// because it is part of their cache keys (the trends memo's and the CDN's, the movers'
+/// analytics-cache params segment).
+pub(crate) const PCT_FLOORS_USD: [u32; 4] = [1, 5, 20, 100];
+
+/// The requested percentage-list floor in whole dollars: one of [`PCT_FLOORS_USD`] (absent or
+/// blank = the first), anything else a `422`.
+pub(crate) fn parse_pct_floor(value: Option<&str>) -> Result<u32, AppError> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(PCT_FLOORS_USD[0]);
+    };
+    PCT_FLOORS_USD
+        .iter()
+        .copied()
+        .find(|floor| floor.to_string() == value)
+        .ok_or_else(|| {
+            AppError::Validation(format!(
+                "unknown min_price {value:?}; expected one of {}",
+                PCT_FLOORS_USD.map(|f| f.to_string()).join("/")
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -107,5 +133,20 @@ mod tests {
         assert_eq!(MoverWindowSel::TwoYear.lookback_days(), Some(730));
         assert_eq!(MoverWindowSel::ThreeYear.lookback_days(), Some(1095));
         assert_eq!(MoverWindowSel::AllTime.lookback_days(), None);
+    }
+
+    #[test]
+    fn pct_floor_parse_defaults_and_422s_unknown() {
+        assert_eq!(parse_pct_floor(None).unwrap(), 1);
+        assert_eq!(parse_pct_floor(Some(" ")).unwrap(), 1);
+        for floor in PCT_FLOORS_USD {
+            assert_eq!(parse_pct_floor(Some(&floor.to_string())).unwrap(), floor);
+        }
+        for bad in ["0", "2", "1.00", "-1", "abc"] {
+            assert!(
+                matches!(parse_pct_floor(Some(bad)), Err(AppError::Validation(_))),
+                "{bad}"
+            );
+        }
     }
 }

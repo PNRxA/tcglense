@@ -8,7 +8,13 @@
 //! represented by the finish whose single-copy price moved the most (ties prefer regular),
 //! and the response says which finish that was (`foil`).
 //! Cards and sealed products are ranked independently by that per-copy change, then selected
-//! in the UI with a Singles / Sealed switch. Both expose seven windows (1d / 7d / 30d / 1y /
+//! in the UI with a Singles / Sealed switch. Each window also carries a **percentage** ranking
+//! (`pct_gainers` / `pct_losers`) under the market trends' rule (`handlers::catalog::trends`):
+//! among the owned finishes whose window-baseline price is at least the requested
+//! `?min_price=` floor (`$1` default — the shared `price_window::PCT_FLOORS_USD` vocabulary),
+//! the one whose single-copy price moved the most in percent represents the holding, so a
+//! penny card's +300% cannot crowd out the list. That finish can differ from the `$` lists'
+//! representative for the same holding. Both kinds expose seven windows (1d / 7d / 30d / 1y /
 //! 2y / 3y / all time), measured back from the latest snapshot for that holding kind. When
 //! the latest 1d comparison has no movers, the day window retries from the previous available
 //! snapshot so an unchanged current capture does not hide the last daily movement. Fixed
@@ -46,9 +52,10 @@
 //! entirely. Both holding kinds are still returned for the requested window (so the Singles /
 //! Sealed switch stays client-side and a sealed-only owner still sees the panel), and the
 //! reference dates are computed regardless of window. Omitting the param preserves the
-//! original all-windows response for API-key consumers. Each window caches independently under
-//! the same version keys (the window token is the analytics-cache params segment).
+//! original all-windows response for API-key consumers. Each `(window, min_price)` pair caches
+//! independently under the same version keys (both ride the analytics-cache params segment).
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use axum::extract::State;
@@ -72,7 +79,7 @@ use crate::entities::{
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::shared::CardResponse;
-use crate::handlers::shared::price_window::MoverWindowSel;
+use crate::handlers::shared::price_window::{MoverWindowSel, parse_pct_floor};
 use crate::handlers::shared::product_holdings::{ProductResponse, product_response, set_name_map};
 use crate::handlers::shared::require_game;
 use crate::handlers::shared::valuation::{format_cents, format_signed_cents, price_cents};
@@ -87,12 +94,16 @@ use super::analytics_inputs::{
 const TOP_N: usize = 5;
 
 /// Query params for [`collection_movers`]: an optional `window` that scopes the whole
-/// computation + response to one date range (see the module docs). Parsed as an optional
-/// string, not a typed enum, so an unknown value becomes our JSON `422` via
-/// [`MoverWindowSel::parse`] rather than axum's default query rejection.
+/// computation + response to one date range (see the module docs), and an optional
+/// `min_price` — the percentage lists' baseline floor in whole USD (one of
+/// `price_window::PCT_FLOORS_USD`). Both parsed as optional strings, not typed values, so an
+/// unknown value becomes our JSON `422` via [`MoverWindowSel::parse`] / [`parse_pct_floor`]
+/// rather than axum's default query rejection.
 #[derive(Debug, Deserialize)]
 pub struct MoversParams {
     pub window: Option<String>,
+    #[serde(default)]
+    pub min_price: Option<String>,
 }
 
 /// Which per-item anchors a `window` request needs fetched. Unneeded anchors are selected as
@@ -139,6 +150,9 @@ pub struct CollectionMovers {
     /// comparison has no movers and retrying from the previous available snapshot finds
     /// some, this reports that fallback date instead.
     pub day_as_of: Option<String>,
+    /// The baseline price floor every `pct_gainers` / `pct_losers` list (cards and sealed)
+    /// applied, 2-dp USD string — the requested `min_price` (default `"1.00"`).
+    pub min_price_usd: String,
     pub day: CollectionMoverList,
     pub week: CollectionMoverList,
     pub month: CollectionMoverList,
@@ -150,12 +164,19 @@ pub struct CollectionMovers {
     pub sealed: CollectionSealedMovers,
 }
 
-/// The ranked movers for one window: the top gainers and the top losers.
+/// The ranked movers for one window: the top gainers and losers by single-copy `$` change,
+/// and by `%` change.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CollectionMoverList {
     pub gainers: Vec<CollectionMover>,
     pub losers: Vec<CollectionMover>,
+    /// Top gainers by percent change, among the owned finishes priced at least
+    /// `min_price_usd` at the window baseline. A holding is represented by the qualifying
+    /// finish that moved the most in percent, which can differ from its `$`-list finish.
+    pub pct_gainers: Vec<CollectionMover>,
+    /// Top losers by percent change, under the same floor as `pct_gainers`.
+    pub pct_losers: Vec<CollectionMover>,
 }
 
 /// One card's single-copy price movement, plus the counts held for context.
@@ -196,12 +217,15 @@ pub struct CollectionSealedMovers {
     pub all_time: CollectionSealedMoverList,
 }
 
-/// The ranked sealed-product movers for one window.
+/// The ranked sealed-product movers for one window (the same `$` / `%` lists as
+/// [`CollectionMoverList`], under the response's one `min_price_usd`).
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CollectionSealedMoverList {
     pub gainers: Vec<CollectionSealedMover>,
     pub losers: Vec<CollectionSealedMover>,
+    pub pct_gainers: Vec<CollectionSealedMover>,
+    pub pct_losers: Vec<CollectionSealedMover>,
 }
 
 /// One sealed product's single-copy price movement, plus the counts held for context (the
@@ -220,11 +244,13 @@ pub struct CollectionSealedMover {
 }
 
 impl CollectionMovers {
-    /// The all-empty response (no holdings, or no captured price history at all).
-    fn empty() -> Self {
+    /// The all-empty response (no holdings, or no captured price history at all), still
+    /// naming the requested `%` floor.
+    fn empty(floor_usd: u32) -> Self {
         Self {
             as_of: None,
             day_as_of: None,
+            min_price_usd: floor_usd_string(floor_usd),
             day: CollectionMoverList::empty(),
             week: CollectionMoverList::empty(),
             month: CollectionMoverList::empty(),
@@ -258,6 +284,8 @@ impl CollectionSealedMoverList {
         Self {
             gainers: Vec::new(),
             losers: Vec::new(),
+            pct_gainers: Vec::new(),
+            pct_losers: Vec::new(),
         }
     }
 }
@@ -267,19 +295,32 @@ impl CollectionMoverList {
         Self {
             gainers: Vec::new(),
             losers: Vec::new(),
+            pct_gainers: Vec::new(),
+            pct_losers: Vec::new(),
         }
     }
+}
+
+/// A whole-dollar floor as the wire's 2-dp USD string (`5` -> `"5.00"`).
+fn floor_usd_string(floor_usd: u32) -> String {
+    format_cents(floor_cents(floor_usd))
+}
+
+/// A whole-dollar floor in cents.
+fn floor_cents(floor_usd: u32) -> i128 {
+    i128::from(floor_usd) * 100
 }
 
 /// List collection movers
 ///
 /// `GET /api/collection/{game}/movers` -> the signed-in user's biggest gain/loss movements —
 /// single-copy price changes, never quantity-weighted — over the 1d / 7d / 30d / 1y / 2y /
-/// 3y / all-time windows. `404` if the game is unknown;
+/// 3y / all-time windows, ranked by `$` change and (above a baseline price floor) by `%`
+/// change. `404` if the game is unknown;
 /// an all-empty `{ "as_of": null, ... }` when the user owns nothing or no owned item has
 /// captured price history. An empty latest-day comparison retries from the previous available
 /// snapshot. The existing card lists stay backward-compatible; sealed products use the
-/// parallel `sealed` series. No query params — the windows and top-N are fixed.
+/// parallel `sealed` series. The top-N is fixed.
 #[utoipa::path(
     get,
     path = "/api/collection/{game}/movers",
@@ -288,12 +329,13 @@ impl CollectionMoverList {
     params(
         ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
         ("window" = Option<String>, Query, description = "Restrict to one window (`day`/`week`/`month`/`year`/`two_year`/`three_year`/`all_time`) and compute only that date range on demand; absent = every window (the original response). Both the Singles and Sealed series for the requested window are returned; unrequested windows come back empty."),
+        ("min_price" = Option<String>, Query, description = "The baseline price floor, in whole USD, for the percentage lists (`pct_gainers` / `pct_losers`): `1` (default) / `5` / `20` / `100`. The `$` lists ignore it."),
     ),
     responses(
-        (status = 200, description = "The user's biggest card/sealed-product gain/loss movements, each the price change of ONE copy of an owned finish (never multiplied by the quantities held; `foil` says which finish moved). Absent `window` returns every window (1d / 7d / 30d / 1y / 2y / 3y / all-time); a `window` value populates only that one. An empty latest-day comparison retries the previous available snapshot (all-empty when nothing owned or no captured price history).", body = CollectionMovers),
+        (status = 200, description = "The user's biggest card/sealed-product gain/loss movements, each the price change of ONE copy of an owned finish (never multiplied by the quantities held; `foil` says which finish moved), ranked by `$` change (`gainers` / `losers`) and by `%` change among finishes priced at least `min_price_usd` at the window baseline (`pct_gainers` / `pct_losers`). Absent `window` returns every window (1d / 7d / 30d / 1y / 2y / 3y / all-time); a `window` value populates only that one. An empty latest-day comparison retries the previous available snapshot (all-empty when nothing owned or no captured price history).", body = CollectionMovers),
         (status = 401, description = "Missing or invalid API key."),
         (status = 404, description = "Unknown game."),
-        (status = 422, description = "Unknown `window` value."),
+        (status = 422, description = "Unknown `window` or `min_price` value."),
     ),
 )]
 pub async fn collection_movers(
@@ -309,7 +351,8 @@ pub async fn collection_movers(
 }
 
 /// The movers read behind [`collection_movers`], callable without the extractors (the MCP
-/// `get_holdings_analysis` tool calls it too): validates `window`, then answers the cached
+/// `get_holdings_analysis` tool calls it too): validates `window` and `min_price`, then
+/// answers the cached
 /// JSON body — the exact bytes the route serves — through the analytics response cache.
 /// The caller has already checked `game`.
 pub(crate) async fn movers_body(
@@ -330,28 +373,30 @@ pub(crate) async fn movers_body(
         None => None,
         Some(value) => Some(MoverWindowSel::parse(value)?),
     };
+    let floor_usd = parse_pct_floor(params.min_price.as_deref())?;
 
     // Version-keyed, single-flight response cache (issues #413/#365): between the
     // user's own edits and the daily price capture this response cannot change, and
     // computing a full response point-seeks every held item's anchors. `get_or_compute`
     // also coalesces concurrent misses for the same key onto one computation. `None`
-    // key = cache degraded, compute as normal. The window token is the params segment,
-    // so each date range caches independently.
+    // key = cache degraded, compute as normal. The params segment is
+    // `<window token, empty for every window>:min<floor>` — unambiguous (no window token
+    // holds a `:`), so each (date range, floor) pair caches independently, and never the
+    // pre-floor bare-window segment, whose bodies lack the `%` lists.
+    let cache_params = format!(
+        "{}:min{floor_usd}",
+        window.map_or("", MoverWindowSel::token)
+    );
     let cache_key = state
         .analytics_cache
-        .body_key(
-            user.id,
-            game,
-            "movers",
-            window.map_or("", MoverWindowSel::token),
-        )
+        .body_key(user.id, game, "movers", &cache_params)
         .await;
     let body = state
         .analytics_cache
         .get_or_compute(cache_key, || {
             let (state, user, game) = (state.clone(), user.clone(), game.to_string());
             async move {
-                let payload = movers_payload(state, user, game, window).await?;
+                let payload = movers_payload(state, user, game, window, floor_usd).await?;
                 serde_json::to_vec(&payload)
                     .map_err(|err| AppError::Internal(format!("serialize movers: {err}")))
             }
@@ -367,7 +412,9 @@ async fn movers_payload(
     user: crate::entities::user::Model,
     game: String,
     window: Option<MoverWindowSel>,
+    floor_usd: u32,
 ) -> Result<CollectionMovers, AppError> {
+    let floor = floor_cents(floor_usd);
     // Which anchors to fetch for this request: every one for a full response, else just the
     // requested window's (the rest are selected as NULL below), and whether the 1D fallback
     // path runs at all.
@@ -382,7 +429,7 @@ async fn movers_payload(
     let product_holdings = load_product_holdings(&state.db, user.id, &game).await?;
 
     if card_holdings.is_empty() && product_holdings.is_empty() {
-        return Ok(CollectionMovers::empty());
+        return Ok(CollectionMovers::empty(floor_usd));
     }
 
     // Find independent reference dates so the existing card series keeps its exact
@@ -392,7 +439,7 @@ async fn movers_payload(
     let product_latest =
         latest_snapshot_date(&state.db, &game, &product_holdings, HistoryTable::Products).await?;
     if card_latest.is_none() && product_latest.is_none() {
-        return Ok(CollectionMovers::empty());
+        return Ok(CollectionMovers::empty(floor_usd));
     }
     let card_targets = card_latest
         .as_deref()
@@ -558,6 +605,7 @@ async fn movers_payload(
         card_latest.as_deref(),
         card_targets.as_ref(),
         TOP_N,
+        floor,
         window,
     );
     let mut product_windows = RawMoverSeries::rank(
@@ -566,6 +614,7 @@ async fn movers_payload(
         product_latest.as_deref(),
         product_targets.as_ref(),
         TOP_N,
+        floor,
         window,
     );
 
@@ -583,6 +632,8 @@ async fn movers_payload(
     // previous capture is yesterday's (the daily-feed case), whose baseline is `prev_day` —
     // already fetched above, so the retry adds no I/O. Only a genuine hole in the capture
     // history lands the retry on a baseline no anchor selected, and pays for a second scan.
+    // The `%` lists ride the retried window too; they never trigger it — every `%` mover is a
+    // `$` mover (a qualifying owned finish that moved), so "no `$` movers" is the whole test.
     let mut card_day_as_of = card_latest.clone();
     if day_requested
         && raw_window_empty(&card_windows.day)
@@ -600,6 +651,7 @@ async fn movers_payload(
             &fallback_latest,
             &fallback_target,
             TOP_N,
+            floor,
         );
         if !raw_window_empty(&retried) {
             card_windows.day = retried;
@@ -630,6 +682,7 @@ async fn movers_payload(
             &fallback_latest,
             &fallback_target,
             TOP_N,
+            floor,
         );
         if !raw_window_empty(&retried) {
             product_windows.day = retried;
@@ -639,18 +692,19 @@ async fn movers_payload(
 
     // The union of every item that survived into any final list. An item can rank in several
     // windows (and as a gainer in one, a loser in another), so de-duplicate before fetching.
-    let mut needed_cards: HashSet<i32> = HashSet::new();
-    let mut needed_products: HashSet<i32> = HashSet::new();
-    for (gainers, losers) in card_windows.lists() {
-        for raw in gainers.iter().chain(losers) {
-            needed_cards.insert(raw.item_id);
-        }
-    }
-    for (gainers, losers) in product_windows.lists() {
-        for raw in gainers.iter().chain(losers) {
-            needed_products.insert(raw.item_id);
-        }
-    }
+    // The `%` lists are included: their representative can rank there and nowhere else.
+    let needed_cards: HashSet<i32> = card_windows
+        .lists()
+        .into_iter()
+        .flat_map(RawWindow::movers)
+        .map(|raw| raw.item_id)
+        .collect();
+    let needed_products: HashSet<i32> = product_windows
+        .lists()
+        .into_iter()
+        .flat_map(RawWindow::movers)
+        .map(|raw| raw.item_id)
+        .collect();
 
     // Fetch just those cards, keyed by the internal id the raw movers carry (capture the id
     // before `From` consumes the model). A raw mover whose card row is gone (a catalog
@@ -692,6 +746,7 @@ async fn movers_payload(
     Ok(CollectionMovers {
         as_of: card_latest,
         day_as_of: card_day_as_of,
+        min_price_usd: floor_usd_string(floor_usd),
         day: shape_card_window(card_windows.day, &cards),
         week: shape_card_window(card_windows.week, &cards),
         month: shape_card_window(card_windows.month, &cards),
@@ -777,8 +832,10 @@ fn previous_day(date: &str) -> Result<String, AppError> {
     Ok(WindowTargets::from_latest(date)?.day)
 }
 
-fn raw_window_empty((gainers, losers): &(Vec<RawMover>, Vec<RawMover>)) -> bool {
-    gainers.is_empty() && losers.is_empty()
+/// Whether a window found no `$` movers — the 1D fallback's trigger. The `%` lists need no
+/// check of their own: they are a subset of the `$` movers' holdings.
+fn raw_window_empty(window: &RawWindow) -> bool {
+    window.gainers.is_empty() && window.losers.is_empty()
 }
 
 /// One fallback-baseline snapshot per item, shaped by the same compact point-seek used by
@@ -875,27 +932,51 @@ fn append_fallback_snapshots(
     Ok(())
 }
 
+/// One window's raw ranked lists, before catalog payload shaping: the `$` lists and the `%`
+/// lists (above the requested baseline floor).
+#[derive(Default)]
+struct RawWindow {
+    gainers: Vec<RawMover>,
+    losers: Vec<RawMover>,
+    pct_gainers: Vec<RawMover>,
+    pct_losers: Vec<RawMover>,
+}
+
+impl RawWindow {
+    /// Every mover any of the four lists names (an item can appear in several).
+    fn movers(&self) -> impl Iterator<Item = &RawMover> {
+        self.gainers
+            .iter()
+            .chain(&self.losers)
+            .chain(&self.pct_gainers)
+            .chain(&self.pct_losers)
+    }
+}
+
 /// Raw ranked lists for every supported window, before catalog payload shaping.
+#[derive(Default)]
 struct RawMoverSeries {
-    day: (Vec<RawMover>, Vec<RawMover>),
-    week: (Vec<RawMover>, Vec<RawMover>),
-    month: (Vec<RawMover>, Vec<RawMover>),
-    year: (Vec<RawMover>, Vec<RawMover>),
-    two_year: (Vec<RawMover>, Vec<RawMover>),
-    three_year: (Vec<RawMover>, Vec<RawMover>),
-    all_time: (Vec<RawMover>, Vec<RawMover>),
+    day: RawWindow,
+    week: RawWindow,
+    month: RawWindow,
+    year: RawWindow,
+    two_year: RawWindow,
+    three_year: RawWindow,
+    all_time: RawWindow,
 }
 
 impl RawMoverSeries {
+    /// `floor` is the `%` lists' baseline floor in cents.
     fn rank(
         holdings: &[HoldingRow],
         prices: &HashMap<i32, Vec<PriceCell>>,
         latest: Option<&str>,
         targets: Option<&WindowTargets>,
         top_n: usize,
+        floor: i128,
         window: Option<MoverWindowSel>,
     ) -> Self {
-        let mut series = Self::empty();
+        let mut series = Self::default();
         let (Some(latest), Some(targets)) = (latest, targets) else {
             return series;
         };
@@ -905,50 +986,40 @@ impl RawMoverSeries {
         let all = window.is_none();
         let want = |w: MoverWindowSel| all || window == Some(w);
         if want(MoverWindowSel::Day) {
-            series.day = window_movers(holdings, prices, latest, &targets.day, top_n);
+            series.day = window_movers(holdings, prices, latest, &targets.day, top_n, floor);
         }
         if want(MoverWindowSel::Week) {
-            series.week = window_movers(holdings, prices, latest, &targets.week, top_n);
+            series.week = window_movers(holdings, prices, latest, &targets.week, top_n, floor);
         }
         if want(MoverWindowSel::Month) {
-            series.month = window_movers(holdings, prices, latest, &targets.month, top_n);
+            series.month = window_movers(holdings, prices, latest, &targets.month, top_n, floor);
         }
         if want(MoverWindowSel::Year) {
-            series.year = window_movers(holdings, prices, latest, &targets.year, top_n);
+            series.year = window_movers(holdings, prices, latest, &targets.year, top_n, floor);
         }
         if want(MoverWindowSel::TwoYear) {
-            series.two_year = window_movers(holdings, prices, latest, &targets.two_year, top_n);
+            series.two_year =
+                window_movers(holdings, prices, latest, &targets.two_year, top_n, floor);
         }
         if want(MoverWindowSel::ThreeYear) {
-            series.three_year = window_movers(holdings, prices, latest, &targets.three_year, top_n);
+            series.three_year =
+                window_movers(holdings, prices, latest, &targets.three_year, top_n, floor);
         }
         if want(MoverWindowSel::AllTime) {
-            series.all_time = all_time_movers(holdings, prices, latest, top_n);
+            series.all_time = all_time_movers(holdings, prices, latest, top_n, floor);
         }
         series
     }
 
-    fn empty() -> Self {
-        Self {
-            day: (Vec::new(), Vec::new()),
-            week: (Vec::new(), Vec::new()),
-            month: (Vec::new(), Vec::new()),
-            year: (Vec::new(), Vec::new()),
-            two_year: (Vec::new(), Vec::new()),
-            three_year: (Vec::new(), Vec::new()),
-            all_time: (Vec::new(), Vec::new()),
-        }
-    }
-
-    fn lists(&self) -> [(&Vec<RawMover>, &Vec<RawMover>); 7] {
+    fn lists(&self) -> [&RawWindow; 7] {
         [
-            (&self.day.0, &self.day.1),
-            (&self.week.0, &self.week.1),
-            (&self.month.0, &self.month.1),
-            (&self.year.0, &self.year.1),
-            (&self.two_year.0, &self.two_year.1),
-            (&self.three_year.0, &self.three_year.1),
-            (&self.all_time.0, &self.all_time.1),
+            &self.day,
+            &self.week,
+            &self.month,
+            &self.year,
+            &self.two_year,
+            &self.three_year,
+            &self.all_time,
         ]
     }
 }
@@ -1242,9 +1313,9 @@ pub(super) fn decode_snapshot(
 }
 
 /// Rank the holdings by their **single-copy** price change between `target` (the window
-/// baseline) and `latest` (the reference date), returning `(gainers, losers)` — gainers
-/// sorted by change descending, losers by change ascending (most negative first), each
-/// capped at `top_n`.
+/// baseline) and `latest` (the reference date) — gainers sorted by change descending, losers
+/// by change ascending (most negative first), each capped at `top_n` — plus the `%` lists
+/// above the baseline floor `floor` (cents).
 ///
 /// Per holding, each **owned** finish (regular when `quantity > 0`, foil when
 /// `foil_quantity > 0`) is a candidate **only** when both anchors have a snapshot and that
@@ -1253,29 +1324,37 @@ pub(super) fn decode_snapshot(
 /// terms (a tie prefers regular, so the canonical printing wins over its foil), and it is a
 /// mover only when that price actually changed. The quantities never scale anything — they
 /// only gate candidacy and ride along as context. Ties across cards break toward the higher
-/// current price, then the lower card id, so the order is fully deterministic.
+/// current price, then the lower card id, so the order is fully deterministic. The `%` lists
+/// apply the same candidacy, then [`best_pct`]'s representative and [`pct_gainer_order`] /
+/// [`pct_loser_order`].
 fn window_movers(
     holdings: &[HoldingRow],
     prices: &HashMap<i32, Vec<PriceCell>>,
     latest: &str,
     target: &str,
     top_n: usize,
-) -> (Vec<RawMover>, Vec<RawMover>) {
-    rank_movers(holdings, prices, latest, Some(target), top_n)
+    floor: i128,
+) -> RawWindow {
+    rank_movers(holdings, prices, latest, Some(target), top_n, floor)
 }
 
 /// Rank movements across every captured price for each finish. Unlike a fixed window, an
 /// all-time comparison has no shared calendar anchor: a card first printed last year should
 /// still participate even when another owned card has ten years of history. Each finish
-/// therefore uses its own earliest non-null captured price as the baseline.
+/// therefore uses its own earliest non-null captured price as the baseline (which is also the
+/// baseline the `%` floor is judged on).
 fn all_time_movers(
     holdings: &[HoldingRow],
     prices: &HashMap<i32, Vec<PriceCell>>,
     latest: &str,
     top_n: usize,
-) -> (Vec<RawMover>, Vec<RawMover>) {
-    rank_movers(holdings, prices, latest, None, top_n)
+    floor: i128,
+) -> RawWindow {
+    rank_movers(holdings, prices, latest, None, top_n, floor)
 }
+
+/// One owned finish priced at both anchors: `(foil, price_now, price_prev)` in cents.
+type Candidate = (bool, i128, i128);
 
 /// Shared ranker for fixed-window (`target = Some(date)`) and all-time (`target = None`)
 /// movement. Fixed windows take both baseline finish prices from the last snapshot at or
@@ -1286,8 +1365,10 @@ fn rank_movers(
     latest: &str,
     target: Option<&str>,
     top_n: usize,
-) -> (Vec<RawMover>, Vec<RawMover>) {
+    floor: i128,
+) -> RawWindow {
     let mut movers: Vec<RawMover> = Vec::new();
+    let mut pct_movers: Vec<RawMover> = Vec::new();
 
     for holding in holdings {
         let Some(cells) = prices.get(&holding.item_id) else {
@@ -1310,61 +1391,115 @@ fn rank_movers(
             )
         };
 
-        // The represented finish: the owned, both-anchors-priced finish with the biggest
-        // absolute single-copy change. Regular is evaluated first and only a strictly
-        // bigger move replaces it, so a tie keeps the regular printing.
-        let mut best: Option<(bool, i128, i128, i128)> = None;
-        for (is_foil, now, prev, qty) in [
+        // The owned, both-anchors-priced finishes, regular first (so a tie keeps it).
+        let candidates: Vec<Candidate> = [
             (false, now_cell.usd_cents, prev_usd, holding.quantity),
             (true, now_cell.foil_cents, prev_foil, holding.foil_quantity),
-        ] {
-            if qty > 0
-                && let (Some(now), Some(prev)) = (now, prev)
-            {
-                let change = now - prev;
-                if best.is_none_or(|(_, _, _, current)| change.abs() > current.abs()) {
-                    best = Some((is_foil, now, prev, change));
-                }
-            }
+        ]
+        .into_iter()
+        .filter(|&(_, _, _, qty)| qty > 0)
+        .filter_map(|(foil, now, prev, _)| Some((foil, now?, prev?)))
+        .collect();
+
+        if let Some(best) = best_abs(&candidates) {
+            movers.push(raw_mover(holding, best));
         }
-
-        let Some((foil, price_now_cents, price_prev_cents, change_cents)) = best else {
-            continue;
-        };
-        if change_cents == 0 {
-            continue;
+        if let Some(best) = best_pct(&candidates, floor) {
+            pct_movers.push(raw_mover(holding, best));
         }
-
-        let change_pct = if price_prev_cents != 0 {
-            Some(change_cents as f64 / price_prev_cents as f64 * 100.0)
-        } else {
-            None
-        };
-
-        movers.push(RawMover {
-            item_id: holding.item_id,
-            quantity: holding.quantity,
-            foil_quantity: holding.foil_quantity,
-            foil,
-            price_now_cents,
-            price_prev_cents,
-            change_cents,
-            change_pct,
-        });
     }
 
-    partition_and_rank(movers, top_n)
-}
-
-/// Split non-zero movements by sign, order them deterministically, and apply the cap.
-fn partition_and_rank(movers: Vec<RawMover>, top_n: usize) -> (Vec<RawMover>, Vec<RawMover>) {
-    // `movers` holds only non-zero changes, so `> 0` cleanly splits gainers from losers.
+    // Both lists hold only non-zero changes, so `> 0` cleanly splits gainers from losers.
     let (gainers, losers): (Vec<RawMover>, Vec<RawMover>) =
         movers.into_iter().partition(|m| m.change_cents > 0);
+    let (gainers, losers) = rank_partitioned(gainers, losers, top_n);
+    let (mut pct_gainers, mut pct_losers): (Vec<RawMover>, Vec<RawMover>) =
+        pct_movers.into_iter().partition(|m| m.change_cents > 0);
+    pct_gainers.sort_by(pct_gainer_order);
+    pct_gainers.truncate(top_n);
+    pct_losers.sort_by(pct_loser_order);
+    pct_losers.truncate(top_n);
 
-    rank_partitioned(gainers, losers, top_n)
+    RawWindow {
+        gainers,
+        losers,
+        pct_gainers,
+        pct_losers,
+    }
 }
 
+/// The `$` lists' representative: the candidate with the biggest absolute single-copy change.
+/// Regular is evaluated first and only a strictly bigger move replaces it, so a tie keeps the
+/// regular printing. `None` when no finish qualifies or it did not move.
+fn best_abs(candidates: &[Candidate]) -> Option<Candidate> {
+    let mut best: Option<Candidate> = None;
+    for &(foil, now, prev) in candidates {
+        if best.is_none_or(|(_, b_now, b_prev)| (now - prev).abs() > (b_now - b_prev).abs()) {
+            best = Some((foil, now, prev));
+        }
+    }
+    best.filter(|&(_, now, prev)| now != prev)
+}
+
+/// The `%` lists' representative — the market trends' rule (`trends::rank::best_pct`): among
+/// the candidates whose **baseline** is at least `floor` (never a zero baseline), the one with
+/// the biggest absolute percentage change, compared exactly by cross-multiplication (a tie
+/// keeps regular). `None` when none qualifies or it did not move.
+fn best_pct(candidates: &[Candidate], floor: i128) -> Option<Candidate> {
+    let mut best: Option<Candidate> = None;
+    for &(foil, now, prev) in candidates {
+        if prev < floor.max(1) {
+            continue;
+        }
+        let bigger = best.is_none_or(|(_, b_now, b_prev)| {
+            (now - prev).abs().saturating_mul(b_prev) > (b_now - b_prev).abs().saturating_mul(prev)
+        });
+        if bigger {
+            best = Some((foil, now, prev));
+        }
+    }
+    best.filter(|&(_, now, prev)| now != prev)
+}
+
+/// A ranked movement from a holding and its represented finish.
+fn raw_mover(holding: &HoldingRow, (foil, now, prev): Candidate) -> RawMover {
+    let change_cents = now - prev;
+    RawMover {
+        item_id: holding.item_id,
+        quantity: holding.quantity,
+        foil_quantity: holding.foil_quantity,
+        foil,
+        price_now_cents: now,
+        price_prev_cents: prev,
+        change_cents,
+        change_pct: (prev != 0).then(|| change_cents as f64 / prev as f64 * 100.0),
+    }
+}
+
+/// `a.change / a.prev` vs `b.change / b.prev`, signed and exact (cross-multiplied; the `%`
+/// lists only admit positive baselines).
+fn cmp_pct(a: &RawMover, b: &RawMover) -> Ordering {
+    a.change_cents
+        .saturating_mul(b.price_prev_cents)
+        .cmp(&b.change_cents.saturating_mul(a.price_prev_cents))
+}
+
+/// `%` gainers: biggest percent first, then the bigger cent gain, then the lower id (the
+/// market trends' order).
+fn pct_gainer_order(a: &RawMover, b: &RawMover) -> Ordering {
+    cmp_pct(b, a)
+        .then(b.change_cents.cmp(&a.change_cents))
+        .then(a.item_id.cmp(&b.item_id))
+}
+
+/// `%` losers: biggest percent drop first, then the bigger cent loss, then the lower id.
+fn pct_loser_order(a: &RawMover, b: &RawMover) -> Ordering {
+    cmp_pct(a, b)
+        .then(a.change_cents.cmp(&b.change_cents))
+        .then(a.item_id.cmp(&b.item_id))
+}
+
+/// Order the `$` lists deterministically and apply the cap.
 fn rank_partitioned(
     mut gainers: Vec<RawMover>,
     mut losers: Vec<RawMover>,
@@ -1417,13 +1552,12 @@ fn shape_card_movers(
         .collect()
 }
 
-fn shape_card_window(
-    (gainers, losers): (Vec<RawMover>, Vec<RawMover>),
-    cards: &HashMap<i32, CardResponse>,
-) -> CollectionMoverList {
+fn shape_card_window(window: RawWindow, cards: &HashMap<i32, CardResponse>) -> CollectionMoverList {
     CollectionMoverList {
-        gainers: shape_card_movers(gainers, cards),
-        losers: shape_card_movers(losers, cards),
+        gainers: shape_card_movers(window.gainers, cards),
+        losers: shape_card_movers(window.losers, cards),
+        pct_gainers: shape_card_movers(window.pct_gainers, cards),
+        pct_losers: shape_card_movers(window.pct_losers, cards),
     }
 }
 
@@ -1449,18 +1583,23 @@ fn shape_sealed_movers(
 }
 
 fn shape_sealed_window(
-    (gainers, losers): (Vec<RawMover>, Vec<RawMover>),
+    window: RawWindow,
     products: &HashMap<i32, ProductResponse>,
 ) -> CollectionSealedMoverList {
     CollectionSealedMoverList {
-        gainers: shape_sealed_movers(gainers, products),
-        losers: shape_sealed_movers(losers, products),
+        gainers: shape_sealed_movers(window.gainers, products),
+        losers: shape_sealed_movers(window.losers, products),
+        pct_gainers: shape_sealed_movers(window.pct_gainers, products),
+        pct_losers: shape_sealed_movers(window.pct_losers, products),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The default `%` floor ($1) in cents.
+    const FLOOR: i128 = 100;
 
     fn cell(date: &str, usd: Option<&str>, foil: Option<&str>) -> PriceCell {
         PriceCell {
@@ -1627,8 +1766,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-10", "2024-01-09", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-10", "2024-01-09", TOP_N, FLOOR);
         // Gainers, biggest first: card 1 (+$5), card 2 (+$2).
         assert_eq!(ids(&gainers), vec![1, 2]);
         assert_eq!(changes(&gainers), vec![500, 200]);
@@ -1651,8 +1791,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-10", "2024-01-03", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-10", "2024-01-03", TOP_N, FLOOR);
         assert!(gainers.is_empty());
         assert!(losers.is_empty());
     }
@@ -1671,8 +1812,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert!(gainers.is_empty());
         assert!(losers.is_empty());
     }
@@ -1700,8 +1842,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert!(losers.is_empty());
         assert_eq!(ids(&gainers), vec![1, 2]);
         // Card 1 is represented by its foil: $2 -> $5, +$3 for one copy.
@@ -1741,8 +1884,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert!(losers.is_empty());
         assert_eq!(ids(&gainers), vec![2, 1]);
         assert_eq!(changes(&gainers), vec![100, 50]);
@@ -1765,8 +1909,8 @@ mod tests {
             ],
         );
 
-        let (gainers, _losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow { gainers, .. } =
+            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert_eq!(ids(&gainers), vec![1]);
         assert!(!gainers[0].foil);
         assert_eq!(gainers[0].price_now_cents, 500);
@@ -1788,8 +1932,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert!(losers.is_empty());
         assert_eq!(ids(&gainers), vec![1]);
         assert!(!gainers[0].foil);
@@ -1814,8 +1959,8 @@ mod tests {
             ],
         );
 
-        let (gainers, _losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow { gainers, .. } =
+            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert_eq!(ids(&gainers), vec![1]);
         assert!(gainers[0].foil, "an unowned regular must not represent it");
         assert_eq!(gainers[0].price_prev_cents, 2000);
@@ -1836,8 +1981,8 @@ mod tests {
             ],
         );
 
-        let (gainers, _losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow { gainers, .. } =
+            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert_eq!(ids(&gainers), vec![1]);
         assert!(!gainers[0].foil, "an unowned foil must not represent it");
         assert_eq!(gainers[0].change_cents, 100);
@@ -1855,8 +2000,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert!(gainers.is_empty());
         assert!(losers.is_empty());
     }
@@ -1877,8 +2023,8 @@ mod tests {
             );
         }
 
-        let (gainers, _losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow { gainers, .. } =
+            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         assert_eq!(gainers.len(), 5);
         // The five biggest, descending: cards 7,6,5,4,3.
         assert_eq!(ids(&gainers), vec![7, 6, 5, 4, 3]);
@@ -1913,8 +2059,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-02", "2024-01-01", TOP_N, FLOOR);
         // Gainers: card 1 (+50%) then card 3 (zero-baseline, None).
         assert_eq!(ids(&gainers), vec![1, 3]);
         assert_eq!(gainers[0].change_pct, Some(50.0));
@@ -1945,8 +2092,9 @@ mod tests {
         assert_eq!(priced_at(cells, "2024-01-06").unwrap().usd_cents, Some(600));
         assert_eq!(priced_at(cells, "2024-01-10").unwrap().usd_cents, Some(900));
 
-        let (gainers, losers) =
-            window_movers(&holdings, &prices, "2024-01-10", "2024-01-06", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = window_movers(&holdings, &prices, "2024-01-10", "2024-01-06", TOP_N, FLOOR);
         assert!(losers.is_empty());
         assert_eq!(ids(&gainers), vec![1]);
         assert_eq!(gainers[0].change_cents, 300);
@@ -1968,7 +2116,9 @@ mod tests {
             ],
         );
 
-        let (gainers, losers) = all_time_movers(&holdings, &prices, "2024-01-03", TOP_N);
+        let RawWindow {
+            gainers, losers, ..
+        } = all_time_movers(&holdings, &prices, "2024-01-03", TOP_N, FLOOR);
         assert!(losers.is_empty());
         assert_eq!(ids(&gainers), vec![1]);
         assert!(!gainers[0].foil);
@@ -2047,6 +2197,7 @@ mod tests {
             Some("2024-01-31"),
             Some(&targets),
             TOP_N,
+            FLOOR,
             None,
         );
         assert!(!raw_window_empty(&full.day));
@@ -2060,6 +2211,7 @@ mod tests {
             Some("2024-01-31"),
             Some(&targets),
             TOP_N,
+            FLOOR,
             Some(MoverWindowSel::Week),
         );
         assert!(!raw_window_empty(&week_only.week));
@@ -2067,5 +2219,210 @@ mod tests {
         assert!(raw_window_empty(&week_only.month));
         assert!(raw_window_empty(&week_only.year));
         assert!(raw_window_empty(&week_only.all_time));
+    }
+
+    // ---------- the `%` lists ----------
+
+    /// Two-cell `(prev, now)` history on 01-01 / 01-02 for `(regular, foil)`.
+    fn two_day(
+        prev: (Option<&str>, Option<&str>),
+        now: (Option<&str>, Option<&str>),
+    ) -> Vec<PriceCell> {
+        vec![
+            cell("2024-01-01", prev.0, prev.1),
+            cell("2024-01-02", now.0, now.1),
+        ]
+    }
+
+    fn day_window(
+        holdings: &[HoldingRow],
+        prices: &HashMap<i32, Vec<PriceCell>>,
+        floor: i128,
+    ) -> RawWindow {
+        window_movers(holdings, prices, "2024-01-02", "2024-01-01", TOP_N, floor)
+    }
+
+    #[test]
+    fn pct_floor_keeps_penny_items_out_of_the_pct_lists_only() {
+        // Card 1: $0.10 -> $0.50 (+400%) — under the $1 floor. Card 2: $2 -> $3 (+50%).
+        // Card 3: $0.80 -> $0.20 (-75%) — under the floor too. The `$` lists keep all three;
+        // the `%` lists only card 2.
+        let holdings = vec![holding(1, 1, 0), holding(2, 1, 0), holding(3, 1, 0)];
+        let mut prices = HashMap::new();
+        prices.insert(1, two_day((Some("0.10"), None), (Some("0.50"), None)));
+        prices.insert(2, two_day((Some("2.00"), None), (Some("3.00"), None)));
+        prices.insert(3, two_day((Some("0.80"), None), (Some("0.20"), None)));
+
+        let window = day_window(&holdings, &prices, FLOOR);
+        assert_eq!(ids(&window.gainers), vec![2, 1]);
+        assert_eq!(ids(&window.losers), vec![3]);
+        assert_eq!(ids(&window.pct_gainers), vec![2]);
+        assert_eq!(window.pct_gainers[0].change_pct, Some(50.0));
+        assert!(window.pct_losers.is_empty());
+
+        // A $5 floor drops card 2 as well (its baseline is $2).
+        let window = day_window(&holdings, &prices, 500);
+        assert!(window.pct_gainers.is_empty() && window.pct_losers.is_empty());
+        assert_eq!(
+            ids(&window.gainers),
+            vec![2, 1],
+            "the $ lists ignore the floor"
+        );
+    }
+
+    #[test]
+    fn pct_representative_is_the_owned_finish_that_moved_most_in_percent() {
+        // Both finishes owned. Regular $10 -> $15 (+$5, +50%); foil $2 -> $4 (+$2, +100%).
+        // The `$` list shows the regular (bigger cents), the `%` list the foil (bigger percent).
+        let holdings = vec![holding(1, 1, 1)];
+        let mut prices = HashMap::new();
+        prices.insert(
+            1,
+            two_day((Some("10.00"), Some("2.00")), (Some("15.00"), Some("4.00"))),
+        );
+
+        let window = day_window(&holdings, &prices, FLOOR);
+        assert_eq!(ids(&window.gainers), vec![1]);
+        assert!(!window.gainers[0].foil);
+        assert_eq!(ids(&window.pct_gainers), vec![1]);
+        assert!(window.pct_gainers[0].foil);
+        assert_eq!(window.pct_gainers[0].price_prev_cents, 200);
+        assert_eq!(window.pct_gainers[0].price_now_cents, 400);
+        assert_eq!(window.pct_gainers[0].change_pct, Some(100.0));
+
+        // At a $5 floor the foil no longer qualifies, so the regular represents it in `%` too.
+        let window = day_window(&holdings, &prices, 500);
+        assert_eq!(ids(&window.pct_gainers), vec![1]);
+        assert!(!window.pct_gainers[0].foil);
+        assert_eq!(window.pct_gainers[0].change_pct, Some(50.0));
+
+        // Equal percentages keep the regular printing.
+        let mut prices = HashMap::new();
+        prices.insert(
+            1,
+            two_day(
+                (Some("10.00"), Some("20.00")),
+                (Some("12.00"), Some("24.00")),
+            ),
+        );
+        let window = day_window(&holdings, &prices, FLOOR);
+        assert!(!window.pct_gainers[0].foil);
+    }
+
+    #[test]
+    fn pct_never_represents_a_holding_by_an_unowned_finish() {
+        // Regular-only holding; the unowned foil rose 400%, the regular 10%.
+        let holdings = vec![holding(1, 2, 0)];
+        let mut prices = HashMap::new();
+        prices.insert(
+            1,
+            two_day(
+                (Some("10.00"), Some("2.00")),
+                (Some("11.00"), Some("10.00")),
+            ),
+        );
+
+        let window = day_window(&holdings, &prices, FLOOR);
+        assert_eq!(ids(&window.pct_gainers), vec![1]);
+        assert!(!window.pct_gainers[0].foil);
+        assert_eq!(window.pct_gainers[0].change_cents, 100);
+
+        // A foil-only holding whose only qualifying finish is unowned is no `%` mover at all.
+        let holdings = vec![holding(1, 0, 1)];
+        let mut prices = HashMap::new();
+        prices.insert(
+            1,
+            two_day((Some("10.00"), Some("0.50")), (Some("20.00"), Some("0.90"))),
+        );
+        let window = day_window(&holdings, &prices, FLOOR);
+        assert_eq!(
+            ids(&window.gainers),
+            vec![1],
+            "the owned foil still moved in $"
+        );
+        assert!(window.pct_gainers.is_empty());
+    }
+
+    #[test]
+    fn pct_lists_order_by_percent_then_cents_then_id() {
+        // Gainers: 1 $10->$20 (+100%, +$10), 2 $1->$2 (+100%, +$1), 3 $4->$8 (+100%, +$4),
+        // 4 $10->$12 (+20%), 5 and 6 identical $5->$6 (+20%, +$1) — the id breaks that tie,
+        // and card 4's bigger cent gain puts it ahead of both.
+        // Losers: 7 $10->$5 (-50%, -$5), 8 $2->$1 (-50%, -$1), 9 $10->$1 (-90%).
+        let holdings: Vec<HoldingRow> = (1..=9).map(|k| holding(k, 1, 0)).collect();
+        let mut prices = HashMap::new();
+        for (id, prev, now) in [
+            (1, "10.00", "20.00"),
+            (2, "1.00", "2.00"),
+            (3, "4.00", "8.00"),
+            (4, "10.00", "12.00"),
+            (6, "5.00", "6.00"),
+            (5, "5.00", "6.00"),
+            (7, "10.00", "5.00"),
+            (8, "2.00", "1.00"),
+            (9, "10.00", "1.00"),
+        ] {
+            prices.insert(id, two_day((Some(prev), None), (Some(now), None)));
+        }
+
+        let window = day_window(&holdings, &prices, FLOOR);
+        // Capped at TOP_N (5): card 6 falls off the end.
+        assert_eq!(ids(&window.pct_gainers), vec![1, 3, 2, 4, 5]);
+        assert_eq!(ids(&window.pct_losers), vec![9, 7, 8]);
+        // The `$` lists keep their own order (cents, then the dearer current price).
+        assert_eq!(ids(&window.gainers), vec![1, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn pct_all_time_judges_the_floor_on_each_finish_earliest_price() {
+        // Regular's first price is $0.50 (under the floor) -> $5 (+$4.50, +800%); foil's first
+        // is $3 (from 01-02) -> $6 (+$3, +100%). `$` picks the regular, `%` the foil.
+        let holdings = vec![holding(1, 1, 1)];
+        let mut prices = HashMap::new();
+        prices.insert(
+            1,
+            vec![
+                cell("2024-01-01", Some("0.50"), None),
+                cell("2024-01-02", Some("1.00"), Some("3.00")),
+                cell("2024-01-03", Some("5.00"), Some("6.00")),
+            ],
+        );
+
+        let window = all_time_movers(&holdings, &prices, "2024-01-03", TOP_N, FLOOR);
+        assert!(!window.gainers[0].foil);
+        assert_eq!(window.gainers[0].price_prev_cents, 50);
+        assert_eq!(ids(&window.pct_gainers), vec![1]);
+        assert!(window.pct_gainers[0].foil);
+        assert_eq!(window.pct_gainers[0].price_prev_cents, 300);
+        assert_eq!(window.pct_gainers[0].change_pct, Some(100.0));
+    }
+
+    #[test]
+    fn windowed_rank_leaves_other_windows_pct_lists_empty() {
+        let holdings = vec![holding(1, 1, 0)];
+        let mut prices = HashMap::new();
+        prices.insert(
+            1,
+            vec![
+                cell("2024-01-01", Some("2.00"), None),
+                cell("2024-01-25", Some("5.00"), None),
+                cell("2024-01-31", Some("9.00"), None),
+            ],
+        );
+        let targets = WindowTargets::from_latest("2024-01-31").unwrap();
+
+        let week_only = RawMoverSeries::rank(
+            &holdings,
+            &prices,
+            Some("2024-01-31"),
+            Some(&targets),
+            TOP_N,
+            FLOOR,
+            Some(MoverWindowSel::Week),
+        );
+        assert_eq!(ids(&week_only.week.pct_gainers), vec![1]);
+        for other in [&week_only.day, &week_only.month, &week_only.all_time] {
+            assert!(other.movers().next().is_none());
+        }
     }
 }

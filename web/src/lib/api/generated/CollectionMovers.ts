@@ -17,7 +17,12 @@ as_of: string | null,
  * comparison has no movers and retrying from the previous available snapshot finds
  * some, this reports that fallback date instead.
  */
-day_as_of: string | null, day: CollectionMoverList, week: CollectionMoverList, month: CollectionMoverList, year: CollectionMoverList, two_year: CollectionMoverList, three_year: CollectionMoverList, all_time: CollectionMoverList, 
+day_as_of: string | null, 
+/**
+ * The baseline price floor every `pct_gainers` / `pct_losers` list (cards and sealed)
+ * applied, 2-dp USD string — the requested `min_price` (default `"1.00"`).
+ */
+min_price_usd: string, day: CollectionMoverList, week: CollectionMoverList, month: CollectionMoverList, year: CollectionMoverList, two_year: CollectionMoverList, three_year: CollectionMoverList, all_time: CollectionMoverList, 
 /**
  * Sealed-product movers kept separate from the backward-compatible card lists above.
  */

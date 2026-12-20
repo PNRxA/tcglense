@@ -18,7 +18,7 @@ import {
   setCollectionEntry,
   setCollectionProductEntry,
 } from '@/lib/api'
-import type { CollectionMovers, CollectionValueChange, MoverWindow } from '@/lib/api'
+import type { CollectionMovers, CollectionValueChange, MoverMinPrice, MoverWindow } from '@/lib/api'
 import { makeHoldingQueries, type SetHoldingVars } from '@/composables/holdingQueries'
 import {
   makeProductHoldingQueries,
@@ -114,20 +114,24 @@ export type SetCollectionProductVars = SetHoldingVars
 export const useSetCollectionProductEntryMutation = productQueries.useSetEntryMutation
 
 /** The signed-in user's separate singles/sealed gain/loss movements for the collection
- * landing's movers panel, scoped to the active `window`. Only that date range is fetched (and
- * cached, keyed by window), so switching to a new window pays one request while switching back
- * to an already-viewed one is instant off the client cache; the Singles/Sealed switch stays a
- * pure client-side toggle since both kinds are returned for each window. */
+ * landing's movers panel, scoped to the active `window` and the `%` lists' `minPrice` floor.
+ * Only that date range is fetched (and cached, keyed by window and floor), so switching to a
+ * new window or floor pays one request while switching back to an already-viewed one is
+ * instant off the client cache; the Singles/Sealed and $/% switches stay pure client-side
+ * toggles since both kinds and both rankings are returned for each window. */
 export function useCollectionMoversQuery(
   game: Ref<string>,
   window: Ref<MoverWindow>,
+  minPrice: Ref<MoverMinPrice>,
   opts: { enabled?: Ref<boolean> } = {},
 ) {
   const options = {
-    // `window` is a ref inside the key (not `.value`) so a change refetches — see the footgun
-    // note in `lib/queries.ts`.
-    queryKey: ['collection-movers', game, window],
-    queryFn: (token: string) => getCollectionMovers(token, game.value, window.value),
+    // `window` and `minPrice` are refs inside the key (not `.value`) so a change refetches —
+    // see the footgun note in `lib/queries.ts`. The `['collection-movers', game]` prefix is
+    // what holding writes invalidate.
+    queryKey: ['collection-movers', game, window, minPrice],
+    queryFn: (token: string) =>
+      getCollectionMovers(token, game.value, window.value, minPrice.value),
     // The panel rests collapsed; it hands its open state in so a collapsed panel never
     // fetches.
     enabled: opts.enabled,

@@ -4174,8 +4174,9 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   single-flight behind a per-game compute gate, which also serialises the reference's lazy
   fills (no lock of its own); memory is one body set per `(game, window)` plus one reference
   per registered game. The parameter space is closed — six fixed windows (`all_time` has no shared
-  baseline → `422`) × four `min_price` floors (`1`/`5`/`20`/`100`, else `422`) — because it is
-  the memo key and the CDN's.
+  baseline → `422`) × four `min_price` floors (`1`/`5`/`20`/`100`, else `422`;
+  `price_window::PCT_FLOORS_USD`, the one vocabulary the collection movers' `%` lists take too)
+  — because it is the memo key and the CDN's.
 - **Grids' fold, primary-finish aggregates.** The singles side is restricted to the listed
   printings of `catalog::catalog_cards` (a folded foil-★ variant never appears as its own
   mover, nor in any count); a mover is the finish (regular/foil) that moved most by its list's

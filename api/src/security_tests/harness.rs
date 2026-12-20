@@ -446,8 +446,20 @@ pub(super) async fn delivered_emails(app: &TestApp) -> Vec<OutgoingEmail> {
 /// The token carried by the most recent email delivered to `to`. The DB stores
 /// only the token's hash, so the captured message is the sole source of the
 /// plaintext — exactly like a real inbox.
+///
+/// Yielding (see [`delivered_emails`]) is enough on the default current-thread test
+/// runtime, where the spawned send runs as soon as the test yields. On a multi-thread
+/// runtime the send runs on another worker and can still be in flight after the yields,
+/// so an email that isn't there yet is waited for briefly before this gives up.
 pub(super) async fn latest_email_token(app: &TestApp, to: &str) -> String {
-    let emails = delivered_emails(app).await;
+    let mut emails = delivered_emails(app).await;
+    for _ in 0..200 {
+        if emails.iter().any(|e| e.to == to) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        emails = app.mailbox.emails();
+    }
     let email = emails
         .iter()
         .rev()
