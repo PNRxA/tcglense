@@ -71,14 +71,17 @@ const targetLabel = computed(() => {
   return `Next card goes in slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1}).`
 })
 
-// Opening lands in the search box, not on the first focusable control (the header's X):
-// the dialog's focus trap ignores the input's `autofocus`, so aim it ourselves.
+// Where focus lands on open — never the first focusable control (the header's X). With a
+// mouse, the search box (the focus trap ignores the input's `autofocus`). On a touch screen,
+// the panel itself: focusing the input would raise the on-screen keyboard over half the
+// dialog every time it opens, and a linked binder's cards are already listed to tap.
 const searchInput = useTemplateRef<{ $el: HTMLInputElement }>('searchInput')
-function focusSearch(event: Event) {
-  const input = searchInput.value?.$el
-  if (!input) return
+function focusOnOpen(event: Event) {
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false
+  const target = coarse ? (event.currentTarget as HTMLElement | null) : searchInput.value?.$el
+  if (!target) return
   event.preventDefault()
-  input.focus()
+  target.focus()
 }
 
 async function pick(card: Card) {
@@ -91,7 +94,7 @@ async function pick(card: Card) {
   <Dialog v-model:open="open">
     <DialogContent
       class="bg-background flex max-h-[92svh] w-[min(96vw,48rem)] flex-col gap-3 overflow-hidden rounded-xl border p-5 shadow-xl"
-      @open-auto-focus="focusSearch"
+      @open-auto-focus="focusOnOpen"
     >
       <!-- The X lives in the header, outside the scrolling results, so it is always on screen:
            near full-screen on a phone or a folded foldable, the panel leaves almost no overlay

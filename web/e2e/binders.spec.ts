@@ -123,8 +123,8 @@ test.describe('binder form', () => {
 })
 
 test.describe('binder card picker', () => {
-  // A foldable's folded cover screen: the picker covers nearly all of it.
-  test.use({ viewport: { width: 344, height: 882 }, hasTouch: true })
+  let token = ''
+  let binderId = 0
 
   test.beforeEach(async ({ request }) => {
     test.skip(!(await apiReachable(request)), 'API not reachable; skipping')
@@ -132,31 +132,52 @@ test.describe('binder card picker', () => {
       !(await seededAccountExists(request)),
       'seeded e2e account unavailable (API not running with SEED_DUMMY_DATA)',
     )
-  })
-
-  test('a small screen can see and tap the Close button', async ({ page, request }) => {
-    const token = await accessToken(request)
+    token = await accessToken(request)
     const res = await request.post('/api/binders/mtg', {
       headers: { Authorization: `Bearer ${token}` },
-      data: { name: `Picker close ${Date.now()}`, linked: false },
+      data: { name: `Picker ${Date.now()}`, linked: false },
     })
     expect(res.ok()).toBe(true)
-    const binder = (await res.json()) as { id: number }
+    binderId = ((await res.json()) as { id: number }).id
+  })
 
-    try {
-      await loginViaUi(page)
-      await page.goto(`/binders/mtg/${binder.id}`)
-      await page.getByRole('button', { name: 'Add cards' }).first().click()
+  test.afterEach(async ({ request }) => {
+    if (!binderId) return
+    await request.delete(`/api/binders/mtg/${binderId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    binderId = 0
+  })
 
-      const dialog = page.getByRole('dialog')
-      await expect(dialog.getByRole('heading', { name: /Add cards to/ })).toBeVisible()
-      await dialog.evaluate((el) =>
-        Promise.all(
-          el
-            .getAnimations({ subtree: true })
-            .map((a: { finished: Promise<unknown> }) => a.finished),
-        ),
-      )
+  /** Sign in, open the binder's "add cards" picker and wait for it to settle. */
+  async function openPicker(page: Page) {
+    await loginViaUi(page)
+    await page.goto(`/binders/mtg/${binderId}`)
+    await page.getByRole('button', { name: 'Add cards' }).first().click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading', { name: /Add cards to/ })).toBeVisible()
+    await dialog.evaluate((el) =>
+      Promise.all(
+        el.getAnimations({ subtree: true }).map((a: { finished: Promise<unknown> }) => a.finished),
+      ),
+    )
+    return dialog
+  }
+
+  test('with a mouse, opening focuses the search box', async ({ page }) => {
+    const dialog = await openPicker(page)
+    await expect(dialog.getByRole('textbox', { name: 'Search cards' })).toBeFocused()
+  })
+
+  test.describe('on a folded foldable', () => {
+    // The cover screen of a foldable, as a touch device (isMobile makes `pointer: coarse`
+    // true in Chromium; Firefox has no mobile emulation). The picker covers nearly all of it.
+    test.skip(({ browserName }) => browserName === 'firefox', 'no isMobile in Firefox')
+    test.use({ viewport: { width: 344, height: 882 }, isMobile: true, hasTouch: true })
+
+    test('the Close button is on screen and closes the picker', async ({ page }) => {
+      const dialog = await openPicker(page)
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
 
       const close = dialog.getByRole('button', { name: 'Close' })
       await expect(close).toBeVisible()
@@ -167,15 +188,15 @@ test.describe('binder card picker', () => {
       expect(box.y).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
       expect(box.y + box.height).toBeLessThanOrEqual(viewport.height)
-      // Opening still lands in the search box, not on the X.
-      await expect(dialog.getByRole('textbox', { name: 'Search cards' })).toBeFocused()
+
+      // Opening focuses the panel itself: not the X, and not the search box (which would
+      // raise the on-screen keyboard over half the dialog).
+      await expect(dialog).toBeFocused()
+      await expect(close).not.toBeFocused()
+      await expect(dialog.getByRole('textbox', { name: 'Search cards' })).not.toBeFocused()
 
       await close.tap()
       await expect(dialog).toBeHidden()
-    } finally {
-      await request.delete(`/api/binders/mtg/${binder.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-    }
+    })
   })
 })
