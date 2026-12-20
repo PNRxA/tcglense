@@ -25,6 +25,8 @@ function detail(over: Partial<BinderDetail['summary']> = {}, linked = true): Bin
       unpriced_count: 0,
       missing_count: 0,
       reserved_count: 11,
+      reserved_value_usd: null,
+      reserved_unpriced_count: 11,
       fillable_count: 3,
       ...over,
     },

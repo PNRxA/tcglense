@@ -16,7 +16,9 @@ use crate::entities::prelude::{Binder, BinderCard, Card};
 use crate::entities::{binder, binder_card, card};
 use crate::error::AppError;
 use crate::extract::Path;
-use crate::handlers::shared::valuation::{Valuation, format_cents, price_cents};
+use crate::handlers::shared::valuation::{
+    Valuation, cheapest_single_cents, format_cents, price_cents,
+};
 use crate::handlers::shared::{CardResponse, DataBody, require_game};
 use crate::state::AppState;
 
@@ -316,23 +318,33 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
     // owner lacks). An orphaned reservation — its card gone — is left out. Each carries the
     // copy the fill route's own planner would place there (`fill_copy`), run unlocked (linked
     // + any gap only).
-    let (reserved, fillable_count) = match viewer {
-        BinderViewer::Public => (Vec::new(), None),
+    let (reserved, fillable_count, gaps) = match viewer {
+        BinderViewer::Public => (Vec::new(), None, None),
         BinderViewer::Owner => {
             let rows = reserved_with_cards(db, binder.id).await?;
             let mut copies = fill_copies(db, binder, &rows).await?;
+            // What the listed gaps are worth, valued from the very rows `reserved` lists — so
+            // it agrees with `reserved_count` (an orphan is in neither).
+            let mut gaps = GapValue::default();
             let reserved: Vec<BinderReservedSlot> = rows
                 .into_iter()
                 .filter_map(|(slot, card)| {
-                    card.map(|c| BinderReservedSlot {
-                        position: slot.position,
-                        card: CardResponse::from(c),
-                        fill_copy: copies.remove(&slot.position),
+                    card.map(|c| {
+                        gaps.add(&c);
+                        BinderReservedSlot {
+                            position: slot.position,
+                            card: CardResponse::from(c),
+                            fill_copy: copies.remove(&slot.position),
+                        }
                     })
                 })
                 .collect();
             let fillable = reserved.iter().filter(|r| r.fill_copy.is_some()).count();
-            (reserved, Some(i64::try_from(fillable).unwrap_or(i64::MAX)))
+            (
+                reserved,
+                Some(i64::try_from(fillable).unwrap_or(i64::MAX)),
+                Some(gaps),
+            )
         }
     };
     let reserved_count = match viewer {
@@ -358,6 +370,8 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
             unpriced_count,
             missing_count: missing.as_ref().map(|_| missing_count),
             reserved_count,
+            reserved_value_usd: gaps.as_ref().and_then(|g| g.cents.map(format_cents)),
+            reserved_unpriced_count: gaps.as_ref().map(|g| g.unpriced),
             fillable_count,
         },
         slots,
@@ -365,4 +379,23 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
         created_at: binder.created_at,
         updated_at: binder.updated_at,
     })
+}
+
+/// The value of a binder's listed gaps: one copy of each, at its card's cheapest non-etched
+/// finish ([`cheapest_single_cents`], the rule "what a set lacks" values by — etched ignored),
+/// summed in integer cents, with the unpriced gaps counted. `cents` stays `None` until a gap
+/// is priced, so an all-unpriced (or gap-less) binder reports `null`, never `"0.00"`.
+#[derive(Debug, Default)]
+struct GapValue {
+    cents: Option<i128>,
+    unpriced: i64,
+}
+
+impl GapValue {
+    fn add(&mut self, card: &card::Model) {
+        match cheapest_single_cents(card.price_usd.as_deref(), card.price_usd_foil.as_deref()) {
+            Some(c) => self.cents = Some(self.cents.unwrap_or(0) + c),
+            None => self.unpriced += 1,
+        }
+    }
 }
