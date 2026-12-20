@@ -51,6 +51,81 @@ export function coverRows(coverSlots: number): number {
   return Math.ceil(n / coverColumns(n))
 }
 
+/** One page's share of the front cover (rem): `BinderSpread`'s 9.5rem a column, ~14rem a row
+ * of pockets + caption. */
+export const COVER_PAGE_COLUMN_REM = 9.5
+export const COVER_PAGE_ROW_REM = 14
+/** The narrowest cover (rem, before the spine), so even a 1 × 1 page has a readable one. */
+export const COVER_MIN_WIDTH_REM = 19
+/** What the display window needs per pocket column / row (rem) and around them (title,
+ * padding, window frame), so a small page with many pockets grows rather than shrinking its
+ * pockets to stamps — ~6rem a pocket on desktop. */
+export const COVER_WINDOW_COLUMN_REM = 6.5
+export const COVER_WINDOW_ROW_REM = 10
+export const COVER_WINDOW_EXTRA_WIDTH_REM = 5
+export const COVER_WINDOW_EXTRA_HEIGHT_REM = 4
+/** The cover's chrome (rem): the spine across, the header band down. */
+export const COVER_SPINE_REM = 2
+export const COVER_HEADER_REM = 3.5
+/** The cover's aspect (width / height) stays within book-like bounds. */
+export const COVER_MIN_ASPECT = 0.62
+export const COVER_MAX_ASPECT = 1.25
+/** The display window's geometry (rem), shared by `BinderCoverPage`'s grid and
+ * `coverPocketWidth`: pocket gap, the window's padding (both sides), a pocket's caption row,
+ * and the cap that keeps a lone pocket a large card, not a poster. */
+export const COVER_WINDOW_GAP_REM = 0.5
+export const COVER_WINDOW_PAD_REM = 1
+export const COVER_POCKET_CAPTION_REM = 1.4
+export const COVER_MAX_POCKET_REM = 12
+
+export interface CoverFootprint {
+  /** The cover's max width (rem, spine included). */
+  width: number
+  /** The height it is sized for (rem) — the drawn height is `width / aspect`. */
+  height: number
+  /** Width over height, clamped to `COVER_MIN_ASPECT..COVER_MAX_ASPECT`. */
+  aspect: number
+}
+
+/** The front cover's footprint: near one page of the binder, so turning to page 1 doesn't
+ * jump, but never smaller than its own display window of `coverSlots` pockets needs — a small
+ * page (1 × 1, 1 × 2) with many pockets grows the cover instead of shrinking the pockets. */
+export function coverFootprint(rows: number, cols: number, coverSlots: number): CoverFootprint {
+  const c = coverColumns(coverSlots)
+  const r = coverRows(coverSlots)
+  const width =
+    Math.max(
+      Math.max(1, cols) * COVER_PAGE_COLUMN_REM,
+      COVER_MIN_WIDTH_REM,
+      c * COVER_WINDOW_COLUMN_REM + COVER_WINDOW_EXTRA_WIDTH_REM,
+    ) + COVER_SPINE_REM
+  const height =
+    Math.max(
+      Math.max(1, rows) * COVER_PAGE_ROW_REM,
+      r * COVER_WINDOW_ROW_REM + COVER_WINDOW_EXTRA_HEIGHT_REM,
+    ) + COVER_HEADER_REM
+  const aspect = Math.min(COVER_MAX_ASPECT, Math.max(COVER_MIN_ASPECT, width / height))
+  return { width, height, aspect }
+}
+
+/** A cover pocket's width (rem) inside a display window of `windowWidth × windowHeight` rem
+ * (the container `BinderCoverPage`'s grid measures): the largest card-shaped pocket fitting
+ * both axes, capped at `COVER_MAX_POCKET_REM` — the component's CSS `min()`, in numbers. */
+export function coverPocketWidth(
+  windowWidth: number,
+  windowHeight: number,
+  coverSlots: number,
+): number {
+  const c = coverColumns(coverSlots)
+  const r = coverRows(coverSlots)
+  const byWidth = (windowWidth - COVER_WINDOW_PAD_REM - (c - 1) * COVER_WINDOW_GAP_REM) / c
+  const byHeight =
+    ((windowHeight - COVER_WINDOW_PAD_REM - (r - 1) * COVER_WINDOW_GAP_REM) / r -
+      COVER_POCKET_CAPTION_REM) *
+    CARD_ASPECT
+  return Math.max(0, Math.min(COVER_MAX_POCKET_REM, byWidth, byHeight))
+}
+
 /** A slot's name for a sentence: "slot 4" for a page slot, "cover pocket 2" for the cover. */
 export function slotName(position: number): string {
   return isCoverPosition(position)

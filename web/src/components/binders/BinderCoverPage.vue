@@ -3,7 +3,17 @@ import { computed } from 'vue'
 import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
 import type { BinderDetail, BinderSlot } from '@/lib/api'
 import { binderCoverStyle } from '@/lib/binderColor'
-import { coverColumns, coverPositions, coverRows } from '@/lib/binderPages'
+import {
+  CARD_ASPECT,
+  COVER_MAX_POCKET_REM,
+  COVER_POCKET_CAPTION_REM,
+  COVER_WINDOW_GAP_REM,
+  COVER_WINDOW_PAD_REM,
+  coverColumns,
+  coverFootprint,
+  coverPositions,
+  coverRows,
+} from '@/lib/binderPages'
 import type { SlotOwnership } from '@/lib/binderOwnership'
 
 // The binder's front cover, shown alone before page 1 (a closed binder): the owner's colour
@@ -11,7 +21,8 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // shelf's `BinderCover`, the name in the derived ink, and a display window of `cover_slots`
 // pockets laid out by `coverColumns`. The pockets are the pages' own `BinderSlotCell`, so add,
 // remove, pick up, drag, drop, the "you own" chip and the not-in-collection badge work here
-// unchanged. Sized near one page of the binder so turning to page 1 doesn't jump.
+// unchanged. Sized near one page of the binder so turning to page 1 doesn't jump, but grown
+// when a small page would leave its pockets unreadable (`coverFootprint`).
 const props = defineProps<{
   game: string
   binder: Pick<BinderDetail, 'name' | 'color' | 'rows' | 'cols' | 'cover_slots'>
@@ -34,14 +45,13 @@ const positions = computed(() => coverPositions(props.binder.cover_slots))
 const columns = computed(() => coverColumns(positions.value.length))
 const rows = computed(() => coverRows(positions.value.length))
 
-// One page's footprint (BinderSpread's 9.5rem a column, ~14rem a row of pockets + caption),
-// never narrower than a readable cover, its aspect kept within book-like bounds.
-const PER_COLUMN_REM = 9.5
-const PER_ROW_REM = 14
+// Near one page's footprint, grown for its own display window (`coverFootprint`).
 const coverStyle = computed(() => {
-  const width = Math.max(props.binder.cols * PER_COLUMN_REM, 19) + 2
-  const height = props.binder.rows * PER_ROW_REM + 3.5
-  const aspect = Math.min(1.25, Math.max(0.62, width / height))
+  const { width, aspect } = coverFootprint(
+    props.binder.rows,
+    props.binder.cols,
+    props.binder.cover_slots,
+  )
   return {
     ...binderCoverStyle(props.binder.color),
     maxWidth: `${width}rem`,
@@ -50,20 +60,20 @@ const coverStyle = computed(() => {
 })
 
 // Each pocket is as wide as the window's container allows on both axes — card height plus
-// the caption row (~1.4rem) per row, the window's padding and gaps out — capped so a lone
-// pocket is a large card, not a poster.
-const GAP_REM = 0.5
-const PAD_REM = 1
-const CAPTION_REM = 1.4
-const MAX_POCKET_REM = 12
+// the caption row per row, the window's padding and gaps out — capped so a lone pocket is a
+// large card, not a poster (`coverPocketWidth` is the same arithmetic, in numbers).
 const gridStyle = computed(() => {
   const c = columns.value
   const r = rows.value
-  const byWidth = `(100cqw - ${PAD_REM + (c - 1) * GAP_REM}rem) / ${c}`
-  const byHeight = `((100cqh - ${PAD_REM + (r - 1) * GAP_REM}rem) / ${r} - ${CAPTION_REM}rem) * ${61 / 85}`
+  const gap = COVER_WINDOW_GAP_REM
+  const pad = COVER_WINDOW_PAD_REM
+  const byWidth = `(100cqw - ${pad + (c - 1) * gap}rem) / ${c}`
+  const byHeight =
+    `((100cqh - ${pad + (r - 1) * gap}rem) / ${r} - ${COVER_POCKET_CAPTION_REM}rem)` +
+    ` * ${CARD_ASPECT}`
   return {
-    gap: `${GAP_REM}rem`,
-    gridTemplateColumns: `repeat(${c}, min(${MAX_POCKET_REM}rem, calc(${byWidth}), calc(${byHeight})))`,
+    gap: `${gap}rem`,
+    gridTemplateColumns: `repeat(${c}, min(${COVER_MAX_POCKET_REM}rem, calc(${byWidth}), calc(${byHeight})))`,
   }
 })
 </script>
