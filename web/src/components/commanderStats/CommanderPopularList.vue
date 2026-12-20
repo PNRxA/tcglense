@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import type { CommanderIdentity, RankedCommander } from '@/lib/api'
 import { identityName, plural, rankLabel } from '@/lib/commanderStats'
@@ -46,12 +46,13 @@ const heading = computed(() =>
           <span class="text-muted-foreground w-14 shrink-0 text-xs tabular-nums">
             {{ rankLabel(row.commander.edhrec_rank) }}
           </span>
-          <RouterLink
-            :to="`/cards/${game}/cards/${row.commander.card_id}`"
+          <CardModalLink
+            :game="game"
+            :id="row.commander.card_id"
             class="min-w-0 flex-1 truncate font-medium hover:underline"
           >
             {{ row.commander.name }}
-          </RouterLink>
+          </CardModalLink>
           <IdentityPips :identity="row.identity" class="text-xs" />
         </li>
       </ol>

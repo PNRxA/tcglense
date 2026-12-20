@@ -173,6 +173,19 @@ export function usedPositions(binder: Pick<BinderDetail, 'slots' | 'reserved'>):
   return [...binder.slots.map((s) => s.position), ...binder.reserved.map((r) => r.position)]
 }
 
+/** The binder's filled-slot cards in slot order, each printing once (its first slot) — the list
+ * the card modal steps prev/next through (`useCardNavList`). Once, because the nav registry
+ * finds a card by its first index: a repeated id would bounce the stepping back to an earlier
+ * slot and never get past it. Gaps (reserved slots) and cards gone from the catalog are not
+ * copies to look at, so they are left out. */
+export function binderCardIds(slots: Pick<BinderDetail, 'slots'>['slots']): string[] {
+  const ids = new Set<string>()
+  for (const slot of [...slots].sort((a, b) => a.position - b.position)) {
+    if (slot.card) ids.add(slot.card.id)
+  }
+  return [...ids]
+}
+
 /** The pages to offer: every page up to the last filled one, plus one empty page after it
  * (so there is always somewhere to add a card), never past the slot cap. An empty binder has
  * one page. Cover positions (negative) never count — the `-1` seed already ignores them. */

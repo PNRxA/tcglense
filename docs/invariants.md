@@ -2397,7 +2397,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   null`, `reserved: []`: collection-derived). Per-user **`Import`**
   class (`UserRoute::from_path`, `…/reservations/fill`). The SPA's "Fill N gaps"
   (`BinderFillGaps.vue`, `useBinderReservations().fillAll`) shows only the server's count and
-  confirms first; the detail is `staleTime: 0`, so a collection edit elsewhere refreshes it.
+  confirms first; the detail is `staleTime: 0`, so a collection edit elsewhere refreshes it,
+  and an in-app collection card write (`holdingQueries.ts`) marks every detail stale — the card
+  modal edits the collection with the binder page open.
 - **The SPA never adds to the collection on its own** (`web/src/composables/useBinderPlacement.ts`):
   a linked placement is sent without `add_to_collection`; a `not_in_collection` refusal (read
   off `ApiError.code`, never the message) parks the request and the picker asks "add it to

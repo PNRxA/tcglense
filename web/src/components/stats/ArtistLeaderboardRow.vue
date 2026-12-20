@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ImageOff } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import CardImage from '@/components/cards/CardImage.vue'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import type { ArtistRow, SignatureTag } from '@/lib/api'
 import {
   artTagCardsQuery,
@@ -30,9 +31,6 @@ const props = defineProps<{
 const artistLink = computed(() => cardSearchLink(props.game, artistCardsQuery(props.artist.name)))
 const years = computed(() => yearSpan(props.artist.first_year, props.artist.last_year))
 const top = computed(() => props.artist.top_artwork)
-const topLink = computed(() =>
-  top.value ? `/cards/${props.game}/cards/${encodeURIComponent(top.value.card_id)}` : null,
-)
 // A "most printed" artwork only says something when it was printed more than once.
 const showTop = computed(() => (top.value?.printings ?? 0) > 1)
 // A 40px thumbnail can't hold `CardImage`'s named placeholder (the name clips mid-word), so
@@ -56,9 +54,10 @@ const tagTitle = (tag: SignatureTag) =>
     >
       {{ rank }}
     </span>
-    <RouterLink
-      v-if="top && topLink"
-      :to="topLink"
+    <CardModalLink
+      v-if="top"
+      :game="game"
+      :id="top.card_id"
       class="w-10 shrink-0"
       :title="top.name"
       :aria-label="top.name"
@@ -78,7 +77,7 @@ const tagTitle = (tag: SignatureTag) =>
       >
         <ImageOff class="size-4 opacity-60" aria-hidden="true" />
       </div>
-    </RouterLink>
+    </CardModalLink>
     <div v-else class="bg-muted aspect-[61/85] w-10 shrink-0 rounded-[4.76%_/_3.42%]" />
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -114,11 +113,11 @@ const tagTitle = (tag: SignatureTag) =>
           </div>
         </dl>
       </div>
-      <p v-if="top && topLink && showTop" class="text-muted-foreground mt-0.5 truncate text-xs">
+      <p v-if="top && showTop" class="text-muted-foreground mt-0.5 truncate text-xs">
         Most printed:
-        <RouterLink :to="topLink" class="text-foreground hover:underline">{{
+        <CardModalLink :game="game" :id="top.card_id" class="text-foreground hover:underline">{{
           top.name
-        }}</RouterLink>
+        }}</CardModalLink>
         <span class="tabular-nums"> × {{ top.printings }}</span>
       </p>
       <div v-if="tagsLoaded" class="mt-1.5 flex flex-wrap items-center gap-1">

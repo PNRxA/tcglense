@@ -235,8 +235,15 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
    * header, the per-card count steppers, the by-drop view, the per-set landing tiles, and
    * the browse-grid count badges. Pass `entryId` to scope the per-card entry invalidation
    * to the edited card; an import touches many cards, so it invalidates the whole game.
+   * Pass `seededBinderId` from a binder write that added to the collection: that binder's
+   * detail was just seeded from the write's answer, so it is left out of the binder
+   * invalidation (no redundant GET that could land over a later write's seed).
    */
-  function invalidate(qc: QueryClient, game: string, opts?: { entryId?: string }) {
+  function invalidate(
+    qc: QueryClient,
+    game: string,
+    opts?: { entryId?: string; seededBinderId?: number },
+  ) {
     // A grid-shaped key: refetching it re-lays-out (and, for the recency-sorted list, resorts)
     // the tiles. Two things hold one of those back.
     //   - The wish list marks its browse list AND summary stale but skips their active refetch
@@ -278,6 +285,18 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
       // the collection come through here too, which is what refreshes the precon page's
       // "to finish" panel after its own "Add to collection".
       qc.invalidateQueries({ queryKey: [BUILDABLE_KEY, game] })
+      // …and the binders: a linked binder's "not in collection" flags and its gap-fill dry run
+      // (`fill_copy`, "Fill N gaps") are judged against the collection, and the card modal
+      // lets the collection be edited with a binder page still open. An import's dry run
+      // ("would add N to your collection") moves with it too. Literal keys, mirroring
+      // `binderQueries.ts` — importing it here would be a cycle (it imports useCollection).
+      // The binder a write just seeded (`seededBinderId`) is already current: skipped.
+      const seeded = opts?.seededBinderId
+      qc.invalidateQueries({
+        queryKey: ['binder', game],
+        predicate: (query) => seeded == null || query.queryKey[2] !== seeded,
+      })
+      qc.invalidateQueries({ queryKey: ['binder-import-preview', game] })
     }
     // The per-card entry and the batch counts repaint tiles IN PLACE (order-independent), so
     // they're never frozen — they're what keeps an open control's own numbers honest.

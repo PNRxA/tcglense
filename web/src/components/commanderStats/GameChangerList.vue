@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RouterLink } from 'vue-router'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import type { GameChangerList } from '@/lib/api'
 import { plural } from '@/lib/commanderStats'
@@ -31,12 +31,13 @@ defineProps<{ game: string; list: GameChangerList }>()
           :key="card.card_id"
           class="flex min-w-0 items-center gap-2 border-b py-1.5 text-sm"
         >
-          <RouterLink
-            :to="`/cards/${game}/cards/${card.card_id}`"
+          <CardModalLink
+            :game="game"
+            :id="card.card_id"
             class="min-w-0 flex-1 truncate hover:underline"
           >
             {{ card.name }}
-          </RouterLink>
+          </CardModalLink>
           <span
             v-if="card.can_lead"
             class="bg-info/15 text-info shrink-0 rounded px-1.5 py-0.5 text-[0.65rem] font-medium"

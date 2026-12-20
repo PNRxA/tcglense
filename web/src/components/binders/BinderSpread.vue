@@ -5,9 +5,10 @@ import { Button } from '@/components/ui/button'
 import BinderCoverPage from '@/components/binders/BinderCoverPage.vue'
 import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
 import { useBinderPages } from '@/composables/useBinderPages'
+import { useCardNavList } from '@/composables/useCardNavList'
 import type { BinderDetail, BinderReservedSlot, BinderSlot } from '@/lib/api'
 import { normalizeBinderColor, shadeColor } from '@/lib/binderColor'
-import { usedPositions } from '@/lib/binderPages'
+import { binderCardIds, usedPositions } from '@/lib/binderPages'
 import type { SlotOwnership } from '@/lib/binderOwnership'
 
 // The open binder: the current page — or, on a wide screen, the two-page spread — as
@@ -18,6 +19,9 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // hand; the owner's read only) count toward the pages like filled ones. A binder with a front
 // cover opens on it — the cover alone (`BinderCoverPage`), before page 1, even on a wide
 // screen; its pockets are pockets like any page's (filled, reserved or empty, same events).
+// A card opened in the shared card modal from a pocket steps prev/next through the binder's
+// cards in slot order — the cover first, then every page, not just the spread on show (the
+// whole binder is already loaded).
 const props = defineProps<{
   game: string
   binder: Pick<
@@ -52,6 +56,10 @@ const reservedBySlot = computed(() => {
   for (const slot of props.binder.reserved) map.set(slot.position, slot)
   return map
 })
+useCardNavList(
+  () => props.game,
+  computed(() => binderCardIds(props.binder.slots)),
+)
 const pages = useBinderPages({
   rows: computed(() => props.binder.rows),
   cols: computed(() => props.binder.cols),

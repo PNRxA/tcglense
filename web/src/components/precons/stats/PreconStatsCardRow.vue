@@ -1,30 +1,24 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import CardImage from '@/components/cards/CardImage.vue'
-import { useDetailModalLink } from '@/composables/useDetailModalLink'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import type { Card } from '@/lib/api'
 
 // One printing in a precon stats list (the staples, the priciest cards): its thumbnail and name
-// open the shared card detail modal over the page (`useDetailModalLink`, the browse tiles'
-// seam), with the real card page kept as the href for new tabs. The set code and collector
-// number tell two printings of one name apart. Callers add a line under the name (default slot)
-// and the figures on the right (`aside`).
-const props = defineProps<{ game: string; card: Card }>()
-
-const { hrefFor, onActivate, warm } = useDetailModalLink()
-const href = computed(() => hrefFor('card', props.game, props.card.id))
-const open = (event: MouseEvent) => onActivate(event, 'card', props.game, props.card.id)
+// open the shared card detail modal over the page (`CardModalLink`), with the real card page
+// kept as the href for new tabs. The set code and collector number tell two printings of one
+// name apart. Callers add a line under the name (default slot) and the figures on the right
+// (`aside`).
+defineProps<{ game: string; card: Card }>()
 </script>
 
 <template>
   <div class="flex items-start gap-3 py-1.5">
-    <a
-      :href="href"
+    <CardModalLink
+      :game="game"
+      :id="card.id"
       class="w-10 shrink-0"
       tabindex="-1"
       aria-hidden="true"
-      @click="open"
-      @pointerenter="warm('card')"
     >
       <CardImage
         :game="game"
@@ -33,18 +27,16 @@ const open = (event: MouseEvent) => onActivate(event, 'card', props.game, props.
         :has-image="card.has_image"
         size="small"
       />
-    </a>
+    </CardModalLink>
     <div class="min-w-0 flex-1">
-      <a
-        :href="href"
+      <CardModalLink
+        :game="game"
+        :id="card.id"
         class="block truncate text-sm font-medium hover:underline"
         :title="card.name"
-        @click="open"
-        @pointerenter="warm('card')"
-        @focus="warm('card')"
       >
         {{ card.name }}
-      </a>
+      </CardModalLink>
       <p class="text-muted-foreground flex items-center gap-1.5 text-xs">
         <span class="truncate"
           >{{ card.set_code.toUpperCase() }} · #{{ card.collector_number }}</span

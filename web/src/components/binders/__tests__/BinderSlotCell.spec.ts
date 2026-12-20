@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { BinderSlot } from '@/lib/api'
@@ -7,8 +7,9 @@ import { makeCard } from '@/test/fixtures'
 import BinderSlotCell from '../BinderSlotCell.vue'
 
 // One pocket: empty → "add" (owner) or nothing (public); filled → foil chip, the warning
-// badge only when the owner's linked binder flags the copy, a link to the card when public;
-// while a card is picked up, every other pocket lands it.
+// badge only when the owner's linked binder flags the copy, a link to the card when public
+// (opening the shared card modal, like the owner's "View card"); while a card is picked up,
+// every other pocket lands it.
 vi.mock('@/composables/useCurrency', () => ({
   useCurrency: () => ({ formatUsd: (amount: string | null) => (amount ? `$${amount}` : null) }),
 }))
@@ -24,18 +25,41 @@ function pocket(over: Partial<BinderSlot> = {}): BinderSlot {
   }
 }
 
+let lastRouter: ReturnType<typeof createRouter> | null = null
+
+// Mounted on the public binder's route (no `:game` param) at `?page=2`, so a modal open shows
+// both the carried game and the spread's page surviving it.
 async function render(props: Record<string, unknown>) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],
   })
+  await router.push('/u/alice-0001/binders/5?page=2')
+  await router.isReady()
+  lastRouter = router
   const wrapper = mount(BinderSlotCell, {
     props: { game: 'mtg', position: 4, ...props },
     global: { plugins: [router], stubs: { CardImage: true } },
+    attachTo: document.body,
   })
-  await router.isReady()
   return wrapper
 }
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** Open a pocket's actions menu and click the item whose label includes `label`. */
+async function pick(trigger: HTMLElement, label: string) {
+  trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await settle()
+  const item = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+    (node) => node.textContent?.includes(label),
+  )
+  if (!item) throw new Error(`no menu item matching "${label}"`)
+  item.click()
+  await settle()
+}
+
+afterEach(() => document.body.replaceChildren())
 
 describe('BinderSlotCell', () => {
   it('an empty owner pocket asks for a card', async () => {
@@ -66,6 +90,31 @@ describe('BinderSlotCell', () => {
     })
     expect(wrapper.text()).not.toContain('Not in collection')
     expect(wrapper.get('a').attributes('href')).toBe('/cards/mtg/cards/sol')
+  })
+
+  it('a public pocket opens the card in the modal over the binder, keeping its page', async () => {
+    const wrapper = await render({ pocket: pocket(), readonly: true })
+    await wrapper.get('a').trigger('click', { button: 0 })
+    await settle()
+    const route = lastRouter!.currentRoute.value
+    expect(route.path).toBe('/u/alice-0001/binders/5')
+    expect(route.query).toMatchObject({ page: '2', card: 'sol', game: 'mtg' })
+  })
+
+  it('the owner\'s "View card" opens the modal instead of leaving the binder', async () => {
+    const wrapper = await render({ pocket: pocket() })
+    const trigger = wrapper.get('[aria-label="Sol Ring — Slot 5, actions"]')
+    await pick(trigger.element as HTMLElement, 'View card')
+    const route = lastRouter!.currentRoute.value
+    expect(route.path).toBe('/u/alice-0001/binders/5')
+    expect(route.query).toMatchObject({ page: '2', card: 'sol' })
+  })
+
+  it('a reserved gap\'s "View card" opens the card it waits for in the modal', async () => {
+    const card = makeCard('drake', { name: 'Blue Drake', collector_number: '2' })
+    const wrapper = await render({ reserved: { position: 4, card, fill_copy: null } })
+    await pick(wrapper.get('[data-reserved]').element as HTMLElement, 'View card')
+    expect(lastRouter!.currentRoute.value.query).toMatchObject({ page: '2', card: 'drake' })
   })
 
   it('lands a picked-up card here, as a swap when filled', async () => {

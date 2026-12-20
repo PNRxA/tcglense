@@ -1,13 +1,21 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import type { LeagueDeckRecord } from '@/lib/api'
-import { deckRecordLabel, deckRecordPath, leagueWinRate, recordText } from '@/lib/leagues'
+import { deckRecordLabel, deckRecordTarget, leagueWinRate, recordText } from '@/lib/leagues'
 
 // Per-player, per-deck records across the league's finished games (the server groups and orders
-// them). The deck links where the life counter's deck records do — your deck's page, or the
-// commander's card — and an unknown deck (one since deleted included) stays plain text. Player
-// and deck share a cell so the table fits a phone.
-defineProps<{ records: LeagueDeckRecord[]; game: string }>()
+// them). A deck links to your deck's page, as the life counter's deck records do; a commander
+// opens its card in the card-detail modal over the league page (`CardModalLink` — the card page
+// stays the href); an unknown deck (one since deleted included) stays plain text. Player and deck
+// share a cell so the table fits a phone.
+const props = defineProps<{ records: LeagueDeckRecord[]; game: string }>()
+
+// Each record's link target, decided once per row.
+const rows = computed(() =>
+  props.records.map((record) => ({ record, target: deckRecordTarget(props.game, record) })),
+)
 
 function rowKey(record: LeagueDeckRecord): string {
   return `${record.league_player_id}:${record.deck_id ?? ''}:${record.commander_card_id ?? ''}`
@@ -35,15 +43,23 @@ function rowKey(record: LeagueDeckRecord): string {
         </tr>
       </thead>
       <tbody class="divide-y">
-        <tr v-for="record in records" :key="rowKey(record)">
+        <tr v-for="{ record, target } in rows" :key="rowKey(record)">
           <th scope="row" class="max-w-[12rem] py-2 pr-2 text-left font-medium sm:max-w-none">
             <RouterLink
-              v-if="deckRecordPath(game, record)"
-              :to="deckRecordPath(game, record)!"
+              v-if="target?.kind === 'deck'"
+              :to="target.to"
               class="block truncate hover:underline"
             >
               {{ deckRecordLabel(record) }}
             </RouterLink>
+            <CardModalLink
+              v-else-if="target?.kind === 'card'"
+              :game="game"
+              :id="target.id"
+              class="block truncate hover:underline"
+            >
+              {{ deckRecordLabel(record) }}
+            </CardModalLink>
             <span v-else class="text-muted-foreground block truncate italic">
               {{ deckRecordLabel(record) }}
             </span>

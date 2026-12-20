@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
 import CardImage from '@/components/cards/CardImage.vue'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import type { AlmanacRecord } from '@/lib/api'
 import { formatRecordValue, recordCopy, recordValueParts } from '@/lib/almanacRecords'
-import { cardPath } from '@/lib/universalSearch'
 
 // One of the catalog's records: its title and what it measures, then its holders (at most
-// five, best first — ties already broken by name on the server), each linking to its card.
+// five, best first — ties already broken by name on the server), each opening its card in the
+// shared card modal (`CardModalLink`).
 const props = defineProps<{ game: string; record: AlmanacRecord }>()
 const copy = computed(() => recordCopy(props.record.key))
 </script>
@@ -18,8 +18,9 @@ const copy = computed(() => recordCopy(props.record.key))
     <p v-if="copy.blurb" class="text-muted-foreground mt-0.5 text-xs">{{ copy.blurb }}</p>
     <ol class="mt-3 space-y-1">
       <li v-for="(entry, i) in record.entries" :key="`${entry.card.id}-${i}`">
-        <RouterLink
-          :to="cardPath(game, entry.card.id)"
+        <CardModalLink
+          :game="game"
+          :id="entry.card.id"
           class="group hover:bg-muted/50 relative -mx-2 flex items-center gap-3 rounded-md px-2 py-1.5"
         >
           <span class="text-muted-foreground w-4 shrink-0 text-right text-xs tabular-nums">
@@ -52,7 +53,7 @@ const copy = computed(() => recordCopy(props.record.key))
               {{ recordValueParts(record.unit, entry.value, entry.detail).unit }}
             </span>
           </span>
-        </RouterLink>
+        </CardModalLink>
       </li>
     </ol>
   </section>

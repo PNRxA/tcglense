@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { SetCost } from '@/lib/api'
 import { countOf, formatShare } from '@/lib/setStats'
-import { cardPath } from '@/lib/universalSearch'
 
 // What it costs to own one of each printing in the set, each in its cheapest finish (the
 // collection's own "missing from this set" value), with how many printings that covers, the
@@ -51,8 +50,9 @@ const share = computed(() => props.cost.top_share)
     </h4>
     <ol class="mt-1.5 space-y-0.5">
       <li v-for="card in cost.top" :key="card.id">
-        <RouterLink
-          :to="cardPath(game, card.id)"
+        <CardModalLink
+          :game="game"
+          :id="card.id"
           class="hover:bg-muted/50 -mx-2 flex items-baseline gap-3 rounded-md px-2 py-1 text-sm"
         >
           <span class="min-w-0 flex-1 truncate" :title="card.name">{{ card.name }}</span>
@@ -62,7 +62,7 @@ const share = computed(() => props.cost.top_share)
           <span class="shrink-0 font-medium tabular-nums">
             {{ money.formatUsd(card.price_usd) }}
           </span>
-        </RouterLink>
+        </CardModalLink>
       </li>
     </ol>
   </section>
