@@ -59,9 +59,11 @@ export function useBindersQuery(game: Ref<string>) {
   return useAuthedQuery<{ data: Binder[] }>(options)
 }
 
-/** One binder's detail. Its `missing_from_collection` flags read the collection, which is
- * edited on other pages without knowing about binders — so it revalidates on every mount
- * (`staleTime: 0`) rather than coupling the shared collection engine to binders. */
+/** One binder's detail. Its `missing_from_collection` flags and gap `fill_copy`s read the
+ * collection, so an in-app collection card write marks the whole family stale
+ * (`holdingQueries.ts`' collection invalidation — the card modal edits the collection with
+ * this page open). It still revalidates on every mount (`staleTime: 0`) for the writes the
+ * SPA can't see: another tab, the API, MCP. */
 export function useBinderQuery(game: Ref<string>, binderId: Ref<number>) {
   const options = {
     queryKey: ['binder', game, binderId],

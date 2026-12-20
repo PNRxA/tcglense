@@ -278,6 +278,13 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
       // the collection come through here too, which is what refreshes the precon page's
       // "to finish" panel after its own "Add to collection".
       qc.invalidateQueries({ queryKey: [BUILDABLE_KEY, game] })
+      // …and the binders: a linked binder's "not in collection" flags and its gap-fill dry run
+      // (`fill_copy`, "Fill N gaps") are judged against the collection, and the card modal
+      // lets the collection be edited with a binder page still open. An import's dry run
+      // ("would add N to your collection") moves with it too. Literal keys, mirroring
+      // `binderQueries.ts` — importing it here would be a cycle (it imports useCollection).
+      qc.invalidateQueries({ queryKey: ['binder', game] })
+      qc.invalidateQueries({ queryKey: ['binder-import-preview', game] })
     }
     // The per-card entry and the batch counts repaint tiles IN PLACE (order-independent), so
     // they're never frozen — they're what keeps an open control's own numbers honest.

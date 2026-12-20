@@ -84,6 +84,16 @@ describe('holding invalidation', () => {
     expect(invalidatedKeys('collection')).toContainEqual(['collection-buildable', 'mtg'])
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['collection-buildable', 'mtg'])
   })
+
+  it("refreshes the binders' collection-derived reads on a collection write only", () => {
+    // A linked binder's "not in collection" flags and gap-fill dry run read the collection,
+    // and the card modal edits it with the binder page still mounted. The wish list holds
+    // no copies, so it never touches a binder.
+    expect(invalidatedKeys('collection')).toContainEqual(['binder', 'mtg'])
+    expect(invalidatedKeys('collection')).toContainEqual(['binder-import-preview', 'mtg'])
+    expect(invalidatedKeys('wishlist')).not.toContainEqual(['binder', 'mtg'])
+    expect(invalidatedKeys('wishlist')).not.toContainEqual(['binder-import-preview', 'mtg'])
+  })
 })
 
 describe('collection summary across a bulk-threshold change', () => {
