@@ -1,22 +1,23 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from "vue";
-import { Info, LoaderCircle, Search, TriangleAlert } from "@lucide/vue";
-import { Input } from "@/components/ui/input";
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { Info, LoaderCircle, Search, TriangleAlert } from '@lucide/vue'
+import { Input } from '@/components/ui/input'
 import {
   Dialog,
   DialogCloseButton,
   DialogContent,
   DialogDescription,
   DialogTitle,
-} from "@/components/ui/dialog";
-import BinderPlacementConsent from "@/components/binders/BinderPlacementConsent.vue";
-import CardImage from "@/components/cards/CardImage.vue";
-import SegmentedToggle from "@/components/shared/SegmentedToggle.vue";
-import { useBinderCardSearch, type BinderPickerSource } from "@/composables/useBinderCardSearch";
-import { useBinderGapReserve, type BinderPickerMode } from "@/composables/useBinderGapReserve";
-import { useBinderPlacement } from "@/composables/useBinderPlacement";
-import type { BinderDetail, Card } from "@/lib/api";
-import { pageOf, placeableFinishes } from "@/lib/binderPages";
+} from '@/components/ui/dialog'
+import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.vue'
+import CardImage from '@/components/cards/CardImage.vue'
+import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
+import { useBinderCardSearch, type BinderPickerSource } from '@/composables/useBinderCardSearch'
+import { useBinderGapReserve, type BinderPickerMode } from '@/composables/useBinderGapReserve'
+import { useBinderPlacement } from '@/composables/useBinderPlacement'
+import { useVisualViewportHeight } from '@/composables/useVisualViewportHeight'
+import type { BinderDetail, Card } from '@/lib/api'
+import { pageOf, placeableFinishes } from '@/lib/binderPages'
 
 // The "add cards" dialog: search, pick a finish, click a card to put it in the target slot.
 // It stays open for adding several, stepping to the next free slot after each. A linked
@@ -26,35 +27,35 @@ import { pageOf, placeableFinishes } from "@/lib/binderPages";
 // beyond saying it doesn't touch it. Its "Leave a gap" mode reserves the target pocket for the
 // clicked card instead (`useBinderGapReserve`): no finish, no collection step — a gap is never
 // a copy — and a linked binder searches every card by default (you reserve what you lack).
-const props = defineProps<{ game: string; binder: BinderDetail }>();
-const open = defineModel<boolean>("open", { default: false });
+const props = defineProps<{ game: string; binder: BinderDetail }>()
+const open = defineModel<boolean>('open', { default: false })
 
-const gameRef = computed(() => props.game);
-const binderRef = computed<BinderDetail | undefined>(() => props.binder);
-const placement = useBinderPlacement(gameRef, binderRef);
-const gap = useBinderGapReserve(gameRef, binderRef);
+const gameRef = computed(() => props.game)
+const binderRef = computed<BinderDetail | undefined>(() => props.binder)
+const placement = useBinderPlacement(gameRef, binderRef)
+const gap = useBinderGapReserve(gameRef, binderRef)
 
-const mode = ref<BinderPickerMode>("add");
+const mode = ref<BinderPickerMode>('add')
 const MODES = [
-  { value: "add", label: "Add card" },
-  { value: "gap", label: "Leave a gap" },
-] as const;
+  { value: 'add', label: 'Add card' },
+  { value: 'gap', label: 'Leave a gap' },
+] as const
 
-const source = ref<BinderPickerSource>(props.binder.linked ? "collection" : "all");
+const source = ref<BinderPickerSource>(props.binder.linked ? 'collection' : 'all')
 watch(
   () => props.binder.linked,
-  (linked) => (source.value = linked ? "collection" : "all"),
-);
+  (linked) => (source.value = linked ? 'collection' : 'all'),
+)
 
 /** Enter a mode: a linked binder's search follows it (your collection to add, every card to
  * reserve) but stays switchable. A parked consent step is dropped — it belongs to the add it
  * interrupted, and would otherwise block (or later resurface on) the other mode's clicks. */
 function setMode(next: BinderPickerMode) {
-  mode.value = next;
-  if (props.binder.linked) source.value = next === "gap" ? "all" : "collection";
-  placement.error.value = "";
-  gap.error.value = "";
-  placement.cancelConfirm();
+  mode.value = next
+  if (props.binder.linked) source.value = next === 'gap' ? 'all' : 'collection'
+  placement.error.value = ''
+  gap.error.value = ''
+  placement.cancelConfirm()
 }
 /** The toggle: switch mode keeping the pocket aimed at. An add aimed at the lowest free slot
  * stays position-less (the server's own rule may take the card's gap instead). Locked while a
@@ -62,100 +63,112 @@ function setMode(next: BinderPickerMode) {
 const modeModel = computed({
   get: () => mode.value,
   set: (next: BinderPickerMode) => {
-    if (next === mode.value || busy.value) return;
-    const aimed = mode.value === "gap" ? gap.target.value : placement.target.value;
-    setMode(next);
-    if (next === "gap") return gap.aim(aimed);
-    placement.aim();
-    if (aimed != null && aimed !== placement.target.value) placement.aim(aimed);
+    if (next === mode.value || busy.value) return
+    const aimed = mode.value === 'gap' ? gap.target.value : placement.target.value
+    setMode(next)
+    if (next === 'gap') return gap.aim(aimed)
+    placement.aim()
+    if (aimed != null && aimed !== placement.target.value) placement.aim(aimed)
   },
-});
+})
 
 /** Open aimed at `position` (an empty slot, or in gap mode a gap to re-reserve), or at the
  * first free slot — in "Add card" mode unless `mode` says otherwise. */
 function openAt(position?: number | null, opts: { mode?: BinderPickerMode } = {}) {
-  setMode(opts.mode ?? "add");
-  placement.aim(position);
-  gap.aim(position);
-  placement.notice.value = "";
-  gap.notice.value = "";
-  open.value = true;
+  setMode(opts.mode ?? 'add')
+  placement.aim(position)
+  gap.aim(position)
+  placement.notice.value = ''
+  gap.notice.value = ''
+  open.value = true
 }
-defineExpose({ openAt });
+defineExpose({ openAt })
 
 const SOURCES = [
-  { value: "collection", label: "In my collection" },
-  { value: "all", label: "All cards" },
-] as const;
-const finish = ref<"regular" | "foil">("regular");
+  { value: 'collection', label: 'In my collection' },
+  { value: 'all', label: 'All cards' },
+] as const
+const finish = ref<'regular' | 'foil'>('regular')
 const FINISHES = [
-  { value: "regular", label: "Regular" },
-  { value: "foil", label: "Foil" },
-] as const;
+  { value: 'regular', label: 'Regular' },
+  { value: 'foil', label: 'Foil' },
+] as const
 
-const term = ref("");
-const search = useBinderCardSearch(gameRef, source, term, open);
+const term = ref('')
+const search = useBinderCardSearch(gameRef, source, term, open)
 
 /** The finish a click on this card places: the chosen one where the printing has it. */
 function finishFor(card: Card): boolean {
-  const avail = placeableFinishes(card);
-  if (finish.value === "foil") return avail.foil || !avail.regular;
-  return !avail.regular && avail.foil;
+  const avail = placeableFinishes(card)
+  if (finish.value === 'foil') return avail.foil || !avail.regular
+  return !avail.regular && avail.foil
 }
 
-const gapMode = computed(() => mode.value === "gap");
-const target = computed(() => (gapMode.value ? gap.target.value : placement.target.value));
-const busy = computed(() => placement.pending.value || gap.pending.value);
-const error = computed(() => (gapMode.value ? gap.error.value : placement.error.value));
-const notice = computed(() => (gapMode.value ? gap.notice.value : placement.notice.value));
+const gapMode = computed(() => mode.value === 'gap')
+const target = computed(() => (gapMode.value ? gap.target.value : placement.target.value))
+const busy = computed(() => placement.pending.value || gap.pending.value)
+const error = computed(() => (gapMode.value ? gap.error.value : placement.error.value))
+const notice = computed(() => (gapMode.value ? gap.notice.value : placement.notice.value))
 
 const targetLabel = computed(() => {
-  const t = target.value;
-  if (t == null) return "This binder is full.";
-  const where = `slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1})`;
-  return gapMode.value ? `Next gap goes in ${where}.` : `Next card goes in ${where}.`;
-});
+  const t = target.value
+  if (t == null) return 'This binder is full.'
+  const where = `slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1})`
+  return gapMode.value ? `Next gap goes in ${where}.` : `Next card goes in ${where}.`
+})
 
 // Where focus lands on open — never the first focusable control (the header's X). With a
-// mouse, the search box (the focus trap ignores the input's `autofocus`). On a touch screen,
-// the panel itself: focusing the input would raise the on-screen keyboard over half the
+// mouse, the search box (no `autofocus` attribute: WebKit would honour it and take focus back
+// from the panel). On a touch screen, the panel itself: focusing the input would raise the on-screen keyboard over half the
 // dialog every time it opens, and a linked binder's cards are already listed to tap.
-const searchInput = useTemplateRef<{ $el: HTMLInputElement }>("searchInput");
+const searchInput = useTemplateRef<{ $el: HTMLInputElement }>('searchInput')
 function focusOnOpen(event: Event) {
-  const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-  const el = coarse ? (event.currentTarget as HTMLElement | null) : searchInput.value?.$el;
-  if (!el) return;
-  event.preventDefault();
-  el.focus();
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false
+  const el = coarse ? (event.currentTarget as HTMLElement | null) : searchInput.value?.$el
+  if (!el) return
+  event.preventDefault()
+  el.focus()
 }
 
+// The panel fits what is actually on screen: pinned under the top inset, capped to the visible
+// height (the visual viewport, so it stays above Chrome's on-screen keyboard — equal to the
+// layout viewport on a desktop, where it changes nothing) less that inset and a bottom margin.
+const visibleHeight = useVisualViewportHeight()
+const panelStyle = computed(() =>
+  visibleHeight.value == null ? undefined : { '--picker-visible-h': `${visibleHeight.value}px` },
+)
+
 function pickLabel(card: Card): string {
-  const name = `${card.name} (${card.set_code.toUpperCase()} #${card.collector_number})`;
+  const name = `${card.name} (${card.set_code.toUpperCase()} #${card.collector_number})`
   return gapMode.value
     ? `Reserve a gap for ${name}`
-    : `Add ${finishFor(card) ? "foil " : ""}${name}`;
+    : `Add ${finishFor(card) ? 'foil ' : ''}${name}`
 }
 
 async function pick(card: Card) {
-  if (busy.value || (!gapMode.value && placement.confirm.value) || target.value == null) return;
-  if (gapMode.value) await gap.reserve(card);
-  else await placement.place(card, finishFor(card));
+  if (busy.value || (!gapMode.value && placement.confirm.value) || target.value == null) return
+  if (gapMode.value) await gap.reserve(card)
+  else await placement.place(card, finishFor(card))
 }
 </script>
 
 <template>
   <Dialog v-model:open="open">
     <DialogContent
-      class="bg-background flex max-h-[92svh] w-[min(96vw,48rem)] flex-col gap-3 overflow-hidden rounded-xl border p-5 shadow-xl"
+      anchor="top"
+      class="bg-background flex max-h-[calc(min(100dvh,var(--picker-visible-h,100dvh))-max(0.75rem,5svh)-0.75rem)] w-[min(96vw,48rem)] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl border p-5 shadow-xl"
+      :style="panelStyle"
       @open-auto-focus="focusOnOpen"
     >
       <!-- The X lives in the header, outside the scrolling results, so it is always on screen:
            near full-screen on a phone or a folded foldable, the panel leaves almost no overlay
-           to tap and there's no Escape key. -->
-      <div class="flex items-start gap-2">
+           to tap and there's no Escape key. Normally only the results scroll; on a screen too
+           short for the controls plus the results' minimum the whole panel scrolls instead of
+           clipping, and the header sticks to its top. -->
+      <div class="bg-background sticky -top-5 z-10 -mx-5 -mt-5 flex items-start gap-2 px-5 pt-5">
         <div class="min-w-0 flex-1">
           <DialogTitle class="leading-tight break-words">
-            {{ gapMode ? "Leave gaps in" : "Add cards to" }} {{ binder.name }}
+            {{ gapMode ? 'Leave gaps in' : 'Add cards to' }} {{ binder.name }}
           </DialogTitle>
           <DialogDescription class="mt-0.5">{{ targetLabel }}</DialogDescription>
         </div>
@@ -184,7 +197,6 @@ async function pick(card: Card) {
           class="pl-8"
           :placeholder="source === 'collection' ? 'Search your collection…' : 'Search every card…'"
           aria-label="Search cards"
-          autofocus
         />
       </div>
 
@@ -243,11 +255,11 @@ async function pick(card: Card) {
           class="text-muted-foreground py-6 text-center text-sm"
         >
           {{
-            source === "collection"
+            source === 'collection'
               ? search.debounced.value
-                ? "No cards in your collection match."
-                : "Your collection is empty — switch to “All cards” to add any card."
-              : "No cards match."
+                ? 'No cards in your collection match.'
+                : 'Your collection is empty — switch to “All cards” to add any card.'
+              : 'No cards match.'
           }}
         </p>
         <ul v-else class="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
