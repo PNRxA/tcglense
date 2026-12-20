@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import type { BinderDetail } from '@/lib/api'
+import { ApiError, type BinderDetail } from '@/lib/api'
 import { makeCard } from '@/test/fixtures'
 import BinderCardPicker from '../BinderCardPicker.vue'
 
 // The picker's two modes. Pinned: it opens in "Add card" unless told otherwise; "Leave a gap"
 // hides the finish, swaps the linked collection warning for the neutral gap hint, searches
 // every card in a linked binder, words each result as a reservation, and a click reserves the
-// target slot explicitly — never through the placement.
+// target slot explicitly — never through the placement. Switching mode drops a parked
+// collection-consent step, and the mode is locked while a request is in flight.
 
 const mocks = vi.hoisted(() => ({
   place: vi.fn<(vars: unknown) => Promise<unknown>>(),
@@ -18,9 +19,22 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/composables/binderQueries', async () => {
   const { ref } = await import('vue')
+  // `isPending` follows the call, like vue-query's.
+  const mutation = (fn: (vars: unknown) => Promise<unknown>) => {
+    const isPending = ref(false)
+    const mutateAsync = async (vars: unknown) => {
+      isPending.value = true
+      try {
+        return await fn(vars)
+      } finally {
+        isPending.value = false
+      }
+    }
+    return { mutateAsync, isPending }
+  }
   return {
-    usePlaceBinderCardsMutation: () => ({ mutateAsync: mocks.place, isPending: ref(false) }),
-    useReserveBinderSlotsMutation: () => ({ mutateAsync: mocks.reserve, isPending: ref(false) }),
+    usePlaceBinderCardsMutation: () => mutation((v) => mocks.place(v)),
+    useReserveBinderSlotsMutation: () => mutation((v) => mocks.reserve(v)),
   }
 })
 
@@ -94,6 +108,14 @@ function dialog(): HTMLElement {
   return el as HTMLElement
 }
 
+function modeToggle(label: string): HTMLButtonElement {
+  const el = Array.from(
+    dialog().querySelectorAll<HTMLButtonElement>('[aria-label="Action"] button'),
+  ).find((b) => b.textContent?.includes(label))
+  if (!el) throw new Error(`no mode ${label}`)
+  return el
+}
+
 function button(label: string): HTMLButtonElement {
   const el = dialog().querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
   if (!el) throw new Error(`no button ${label}`)
@@ -155,12 +177,65 @@ describe('BinderCardPicker', () => {
     const w = await render()
     w.vm.openAt(5)
     await flushPromises()
-    const gapToggle = Array.from(
-      dialog().querySelectorAll<HTMLButtonElement>('[aria-label="Action"] button'),
-    ).find((b) => b.textContent?.includes('Leave a gap'))
-    gapToggle!.click()
+    modeToggle('Leave a gap').click()
     await flushPromises()
     expect(dialog().textContent).toContain('Next gap goes in slot 6 (page 1).')
     expect(mocks.source.value).toBe('all')
+  })
+
+  it('drops a parked collection consent on switching to gap mode, so a click reserves', async () => {
+    const w = await render()
+    w.vm.openAt(2)
+    await flushPromises()
+    mocks.place.mockRejectedValueOnce(new ApiError('not covered', 422, 'not_in_collection'))
+    button('Add Sol Ring (CMD #7)').click()
+    await flushPromises()
+    expect(button('Add Sol Ring (CMD #7)').disabled).toBe(true)
+
+    modeToggle('Leave a gap').click()
+    await flushPromises()
+    const reserveBtn = button('Reserve a gap for Sol Ring (CMD #7)')
+    expect(reserveBtn.disabled).toBe(false)
+    mocks.reserve.mockResolvedValue({
+      positions: [2],
+      binder: detail({ reserved: [{ position: 2, card: sol }] }),
+    })
+    reserveBtn.click()
+    await flushPromises()
+    expect(mocks.reserve).toHaveBeenCalledWith({
+      game: 'mtg',
+      binderId: 4,
+      items: [{ card_id: 'sol', position: 2 }],
+    })
+
+    // Back to adding, the stale consent doesn't resurface.
+    modeToggle('Add card').click()
+    await flushPromises()
+    expect(button('Add Sol Ring (CMD #7)').disabled).toBe(false)
+    expect(mocks.place).toHaveBeenCalledTimes(1)
+  })
+
+  it("can't switch mode while a request is in flight", async () => {
+    const w = await render()
+    w.vm.openAt(2, { mode: 'gap' })
+    await flushPromises()
+    let settle!: (v: unknown) => void
+    mocks.reserve.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+    button('Reserve a gap for Sol Ring (CMD #7)').click()
+    await flushPromises()
+
+    const add = modeToggle('Add card')
+    expect(add.disabled).toBe(true)
+    add.click()
+    await flushPromises()
+    expect(dialog().textContent).toContain('Leave gaps in')
+    expect(modeToggle('Leave a gap').getAttribute('aria-pressed')).toBe('true')
+
+    settle({ positions: [2], binder: detail({ reserved: [{ position: 2, card: sol }] }) })
+    await flushPromises()
+    expect(modeToggle('Add card').disabled).toBe(false)
+    modeToggle('Add card').click()
+    await flushPromises()
+    expect(dialog().textContent).toContain('Add cards to')
   })
 })

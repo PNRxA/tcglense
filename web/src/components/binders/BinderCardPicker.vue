@@ -41,19 +41,22 @@ watch(
 )
 
 /** Enter a mode: a linked binder's search follows it (your collection to add, every card to
- * reserve) but stays switchable. */
+ * reserve) but stays switchable. A parked consent step is dropped — it belongs to the add it
+ * interrupted, and would otherwise block (or later resurface on) the other mode's clicks. */
 function setMode(next: BinderPickerMode) {
   mode.value = next
   if (props.binder.linked) source.value = next === 'gap' ? 'all' : 'collection'
   placement.error.value = ''
   gap.error.value = ''
+  placement.cancelConfirm()
 }
 /** The toggle: switch mode keeping the pocket aimed at. An add aimed at the lowest free slot
- * stays position-less (the server's own rule may take the card's gap instead). */
+ * stays position-less (the server's own rule may take the card's gap instead). Locked while a
+ * request is in flight — the pocket it would carry over may be the one that request fills. */
 const modeModel = computed({
   get: () => mode.value,
   set: (next: BinderPickerMode) => {
-    if (next === mode.value) return
+    if (next === mode.value || busy.value) return
     const aimed = mode.value === 'gap' ? gap.target.value : placement.target.value
     setMode(next)
     if (next === 'gap') return gap.aim(aimed)
@@ -70,7 +73,6 @@ function openAt(position?: number | null, opts: { mode?: BinderPickerMode } = {}
   gap.aim(position)
   placement.notice.value = ''
   gap.notice.value = ''
-  placement.cancelConfirm()
   open.value = true
 }
 defineExpose({ openAt })
@@ -116,7 +118,7 @@ function pickLabel(card: Card): string {
 }
 
 async function pick(card: Card) {
-  if (busy.value || placement.confirm.value) return
+  if (busy.value || (!gapMode.value && placement.confirm.value) || target.value == null) return
   if (gapMode.value) await gap.reserve(card)
   else await placement.place(card, finishFor(card))
 }
@@ -135,7 +137,7 @@ async function pick(card: Card) {
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <SegmentedToggle v-model="modeModel" :options="MODES" label="Action" />
+        <SegmentedToggle v-model="modeModel" :options="MODES" label="Action" :disabled="busy" />
         <SegmentedToggle
           v-if="binder.linked"
           v-model="source"
