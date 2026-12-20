@@ -130,6 +130,15 @@ export function usePublicBinderQuery(handle: Ref<string>, binderId: Ref<number>)
  * detail from the write's answer; with `otherDetails`, also mark every OTHER binder of the
  * game stale — a linked binder's "not in collection" flags are judged across all the owner's
  * linked binders, so a placement or removal in one can move them in another.
+ *
+ * The seed first cancels any in-flight fetch of that detail (exact key — other binders'
+ * fetches run on): `setQueryData` alone doesn't stop one, so an older GET (the page's mount
+ * revalidation, a card-modal collection write's refetch) could land after the write's answer
+ * and put the binder back as it stood before it. TanStack's cancel is synchronous and reverts
+ * the query to its pre-fetch state, which the seed then replaces — data fresh, not
+ * invalidated, no error surfaced. A write that also added to the collection passes this
+ * binder as `seededBinderId` to `invalidateCollectionData`, which would otherwise refetch the
+ * detail just seeded (vue-query runs that refetch a tick later, after any seed).
  */
 export function invalidateBinders(
   qc: QueryClient,
@@ -137,7 +146,11 @@ export function invalidateBinders(
   opts: { detail?: BinderDetail; otherDetails?: boolean } = {},
 ) {
   const { detail, otherDetails } = opts
-  if (detail) qc.setQueryData(['binder', game, detail.id], detail)
+  if (detail) {
+    const key = ['binder', game, detail.id]
+    void qc.cancelQueries({ queryKey: key, exact: true })
+    qc.setQueryData(key, detail)
+  }
   if (otherDetails) {
     qc.invalidateQueries({
       queryKey: ['binder', game],
@@ -164,7 +177,9 @@ export function useCreateBinderMutation() {
     // the flag alone runs the collection's invalidation).
     onSuccess: (detail: BinderDetail, vars: { game: string; body: CreateBinderRequest }) => {
       invalidateBinders(qc, vars.game, { detail, otherDetails: !!vars.body.import })
-      if (vars.body.import?.add_to_collection) invalidateCollectionData(qc, vars.game)
+      if (vars.body.import?.add_to_collection) {
+        invalidateCollectionData(qc, vars.game, { seededBinderId: detail.id })
+      }
     },
   }
   return useAuthedMutation(options)
@@ -213,7 +228,9 @@ export function usePlaceBinderCardsMutation() {
       placeBinderCards(token, vars.game, vars.binderId, vars.items, vars.addToCollection),
     onSuccess: (res: PlaceBinderCardsResponse, vars: PlaceBinderCardsVars) => {
       invalidateBinders(qc, vars.game, { detail: res.binder, otherDetails: true })
-      if (res.added_to_collection > 0) invalidateCollectionData(qc, vars.game)
+      if (res.added_to_collection > 0) {
+        invalidateCollectionData(qc, vars.game, { seededBinderId: res.binder.id })
+      }
     },
   }
   return useAuthedMutation(options)
@@ -259,7 +276,9 @@ export function useImportBinderMutation() {
       importIntoBinder(token, vars.game, vars.binderId, vars.body),
     onSuccess: (res: ImportBinderResponse, vars: ImportBinderVars) => {
       invalidateBinders(qc, vars.game, { detail: res.binder, otherDetails: true })
-      if (res.added_to_collection > 0) invalidateCollectionData(qc, vars.game)
+      if (res.added_to_collection > 0) {
+        invalidateCollectionData(qc, vars.game, { seededBinderId: res.binder.id })
+      }
     },
   }
   return useAuthedMutation(options)
