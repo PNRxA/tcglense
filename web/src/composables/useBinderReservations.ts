@@ -4,8 +4,8 @@ import { useBinderPlacement } from '@/composables/useBinderPlacement'
 import { ApiError, type BinderDetail } from '@/lib/api'
 import { placeableFinishes } from '@/lib/binderPages'
 
-// The owner's reserved pockets (an import's gaps): "Place this card" puts the printing the gap
-// waits for into it through the normal placement flow — its own `useBinderPlacement`, so a
+// The owner's reserved pockets (gaps, an import's or reserved by hand): "Place this card" puts
+// the printing the gap waits for into it through the normal placement flow — its own `useBinderPlacement`, so a
 // linked binder that can't cover the copy stops at the same explicit collection yes
 // (`placement.confirm`) — and "Clear gap" / "Clear all gaps" end reservations without touching
 // any card. Moving a card onto a gap is the editor's ordinary move (the server ends the gap).

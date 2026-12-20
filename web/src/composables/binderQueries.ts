@@ -15,6 +15,7 @@ import {
   placeBinderCards,
   previewBinderImport,
   removeBinderCard,
+  reserveBinderSlots,
   updateBinder,
   type ApiError,
   type Binder,
@@ -27,6 +28,8 @@ import {
   type PlaceBinderCardItem,
   type PlaceBinderCardsResponse,
   type PreviewBinderImportRequest,
+  type ReserveBinderSlotItem,
+  type ReserveBinderSlotsResponse,
   type UpdateBinderRequest,
 } from '@/lib/api'
 import { invalidateCollectionData } from '@/composables/useCollection'
@@ -254,6 +257,25 @@ export function useImportBinderMutation() {
       invalidateBinders(qc, vars.game, { detail: res.binder, otherDetails: true })
       if (res.added_to_collection > 0) invalidateCollectionData(qc, vars.game)
     },
+  }
+  return useAuthedMutation(options)
+}
+
+export interface ReserveBinderSlotsVars {
+  game: string
+  binderId: number
+  items: ReserveBinderSlotItem[]
+}
+
+/** Reserve gaps by hand. Like a clear, a reservation is never a copy, so nothing outside this
+ * binder's detail and list entry moves (no other binder's flags, never the collection). */
+export function useReserveBinderSlotsMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: ReserveBinderSlotsVars) =>
+      reserveBinderSlots(token, vars.game, vars.binderId, vars.items),
+    onSuccess: (res: ReserveBinderSlotsResponse, vars: ReserveBinderSlotsVars) =>
+      invalidateBinders(qc, vars.game, { detail: res.binder }),
   }
   return useAuthedMutation(options)
 }

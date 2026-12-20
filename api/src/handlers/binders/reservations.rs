@@ -1,25 +1,34 @@
-//! Reserved slots (`binder_reservations`): the gaps a set/product import leaves for cards the
-//! owner doesn't have yet. A reservation is not a copy — no copy reader sees it — and a slot
-//! is filled xor reserved xor empty: every write that lands a card on a reserved slot deletes
-//! the reservation in its own transaction (placement in `cards.rs`, the move, the import).
-//! This file holds the shared reads/deletes and the two clear routes.
+//! Reserved slots (`binder_reservations`): the gaps for cards the owner doesn't have yet — left
+//! by a set/product import or reserved by hand. A reservation is not a copy — no copy reader
+//! sees it — and a slot is filled xor reserved xor empty: every write that lands a card on a
+//! reserved slot deletes the reservation in its own transaction (placement in `cards.rs`, the
+//! move, the import). This file holds the shared reads/deletes, the manual reserve and the two
+//! clear routes.
+
+use std::collections::{BTreeMap, HashSet};
 
 use axum::{Json, extract::State};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect,
+    QuerySelect, Set,
 };
 
 use crate::auth::extractor::WritableUser;
 use crate::entities::binder_reservation;
 use crate::entities::prelude::BinderReservation;
 use crate::error::AppError;
-use crate::extract::Path;
+use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
 use crate::state::AppState;
 
+use super::cards::{
+    binder_full, check_batch, filled_positions, grid_ids, resolve_cards, resolved_card, slot_filled,
+};
 use super::read::{BinderViewer, binder_detail};
-use super::{BinderDetail, begin_binder_write, now};
+use super::{
+    BinderDetail, MAX_BINDER_SLOTS, ReserveBinderSlotsRequest, ReserveBinderSlotsResponse,
+    begin_binder_write, now,
+};
 
 /// Positions per `IN (…)` delete, well under SQLite's bind limit.
 const POSITIONS_PER_DELETE: usize = 500;
@@ -55,6 +64,136 @@ pub(super) async fn release_slots(
             .await?;
     }
     Ok(())
+}
+
+/// Reserve slots
+///
+/// `POST /api/binders/{game}/{binder_id}/reservations` -> leave 1–100 gaps, all or nothing, in
+/// a linked or a standalone binder alike: each reserved slot waits for its card (stored as the
+/// card's grid row, so a foil-★ reserves its base, exactly like an import's gap). An item's
+/// `position` is its slot (`409` if filled; an already reserved slot is re-reserved for the
+/// new card); absent = the lowest slot neither filled nor reserved, in request order. A
+/// reservation is not a copy: it never reads or changes the collection.
+#[utoipa::path(
+    post,
+    path = "/api/binders/{game}/{binder_id}/reservations",
+    tag = "Binders",
+    security(("api_key" = [])),
+    params(
+        ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
+        ("binder_id" = i32, Path, description = "Binder id"),
+    ),
+    request_body = ReserveBinderSlotsRequest,
+    responses(
+        (status = 200, description = "The reserved positions and the binder.", body = ReserveBinderSlotsResponse),
+        (status = 401, description = "Missing or invalid API key."),
+        (status = 403, description = "API key is read-only."),
+        (status = 404, description = "Unknown game, the binder is not the caller's, or an unknown card."),
+        (status = 409, description = "A requested position is already filled."),
+        (status = 422, description = "An empty or oversized batch, a position out of range or repeated, or the binder full."),
+    ),
+)]
+pub async fn reserve_binder_slots(
+    State(state): State<AppState>,
+    WritableUser(user): WritableUser,
+    Path((game, binder_id)): Path<(String, i32)>,
+    JsonBody(payload): JsonBody<ReserveBinderSlotsRequest>,
+) -> Result<Json<ReserveBinderSlotsResponse>, AppError> {
+    require_game(&game)?;
+    let items = payload.items;
+    check_batch(items.iter().map(|i| i.position), "reserve", "slots")?;
+    let resolved =
+        resolve_cards(&state.db, &game, items.iter().map(|i| i.card_id.as_str())).await?;
+    let mut requests: Vec<(Option<i32>, i32)> = Vec::with_capacity(items.len());
+    for item in &items {
+        requests.push((item.position, resolved_card(&resolved, &item.card_id)?));
+    }
+
+    let (txn, binder) = begin_binder_write(&state.db, user.id, &game, binder_id, now()).await?;
+    let positions = match reserve_in(&txn, binder.id, &requests).await {
+        Ok(positions) => positions,
+        Err(error) => {
+            txn.rollback().await?;
+            return Err(error);
+        }
+    };
+    txn.commit().await?;
+
+    let handle = crate::auth::username::handle_of(&user);
+    let binder = binder_detail(&state.db, &binder, handle, BinderViewer::Owner).await?;
+    Ok(Json(ReserveBinderSlotsResponse { positions, binder }))
+}
+
+/// The manual reserve's statements on the binder's write transaction: assign slots (an
+/// explicit position must be unfilled and may already be reserved — that reservation is
+/// replaced; a position-less item takes the lowest slot neither filled, reserved nor claimed
+/// earlier in the request), replace the reservations on the chosen slots, insert one row per
+/// slot holding the requested card's grid row. Returns the positions in request order.
+async fn reserve_in(
+    txn: &DatabaseTransaction,
+    binder_id: i32,
+    requests: &[(Option<i32>, i32)],
+) -> Result<Vec<i32>, AppError> {
+    let filled = filled_positions(txn, binder_id).await?;
+    let reserved: BTreeMap<i32, i32> = reserved_slots(txn, binder_id).await?.into_iter().collect();
+    let mut taken: HashSet<i32> = filled.iter().copied().collect();
+    for (position, _) in requests {
+        if let Some(position) = position {
+            if filled.contains(position) {
+                return Err(slot_filled(*position));
+            }
+            taken.insert(*position);
+        }
+    }
+
+    let mut next_free = 0;
+    let mut positions = Vec::with_capacity(requests.len());
+    for (position, _) in requests {
+        let position = match position {
+            Some(position) => *position,
+            None => {
+                while taken.contains(&next_free) || reserved.contains_key(&next_free) {
+                    next_free += 1;
+                }
+                if next_free >= MAX_BINDER_SLOTS {
+                    return Err(binder_full());
+                }
+                next_free
+            }
+        };
+        taken.insert(position);
+        positions.push(position);
+    }
+
+    // A reservation stores the grid row (a folded ★ reserves its base), as an import's does,
+    // so a position-less placement of either finds it by grid identity.
+    let mut card_ids: Vec<i32> = requests.iter().map(|(_, card_id)| *card_id).collect();
+    card_ids.sort_unstable();
+    card_ids.dedup();
+    let grids = grid_ids(txn, &card_ids).await?;
+
+    // A re-reserved slot's old reservation ends here: one row per slot, never two.
+    let replaced: Vec<i32> = positions
+        .iter()
+        .copied()
+        .filter(|p| reserved.contains_key(p))
+        .collect();
+    release_slots(txn, binder_id, &replaced).await?;
+
+    let created = now();
+    let rows: Vec<binder_reservation::ActiveModel> = positions
+        .iter()
+        .zip(requests)
+        .map(|(position, (_, card_id))| binder_reservation::ActiveModel {
+            binder_id: Set(binder_id),
+            position: Set(*position),
+            card_id: Set(grids.get(card_id).copied().unwrap_or(*card_id)),
+            created_at: Set(created),
+            ..Default::default()
+        })
+        .collect();
+    BinderReservation::insert_many(rows).exec(txn).await?;
+    Ok(positions)
 }
 
 /// Clear a reserved slot

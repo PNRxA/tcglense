@@ -15,7 +15,7 @@ import { nextFreeSlot, usedPositions } from '@/lib/binderPages'
 // request as `confirm` so the UI can ask "add it to your collection too?" — only an explicit
 // yes resends it with `add_to_collection`. Nothing is ever added to the collection silently.
 //
-// Reserved slots (an import's gaps) are never "free": the next slot skips them. When the user
+// Reserved slots (gaps — an import's or reserved by hand) are never "free": the next slot skips them. When the user
 // didn't pick the pocket — the target is just the lowest free slot — the item goes out with no
 // `position`, so the server applies its own rule (the slot reserved for the printing's grid
 // identity — a held foil-★ fills its base's gap — else the lowest slot neither filled nor
