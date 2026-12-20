@@ -2,8 +2,8 @@
 import type { Card } from "./Card";
 
 /**
- * A reserved, empty slot: a gap a set/product import left for a printing the owner doesn't
- * have yet. Not a copy — it counts toward nothing but itself, and the first copy of that
+ * A reserved, empty slot: a gap for a printing the owner doesn't have yet — left by a
+ * set/product import or reserved by hand (`POST …/reservations`). Not a copy — it counts toward nothing but itself, and the first copy of that
  * printing placed without a position (or any card placed or moved onto it) takes it.
  */
 export type BinderReservedSlot = { position: number, 

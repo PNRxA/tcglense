@@ -7,6 +7,7 @@ import {
   ExternalLink,
   ImageOff,
   Plus,
+  SquareDashed,
   SquarePlus,
   Trash2,
 } from '@lucide/vue'
@@ -37,15 +38,15 @@ import {
 // a signed-in visitor, `owned` (the visitor's own collection, `useBinderOwnership`) adds the
 // `success` "You own N" chip when they hold the printing (one line, input-transparent like the
 // other badges, so a tap reaches the card link — which carries the ownership tooltip).
-// Reserved (an import's gap, owner only — the public read carries none, so never an `owned`
-// chip): a dimmed, greyed ghost of the card it waits for, in a dashed pocket, numbered — its
-// menu places that card here (the normal placement flow), puts another card here instead, or
-// clears the gap.
+// Reserved (a gap — an import's, or one the owner reserved; owner only — the public read
+// carries none, so never an `owned` chip): a dimmed, greyed ghost of the card it waits for, in
+// a dashed pocket, numbered — its menu places that card here (the normal placement flow), puts
+// another card here instead, re-reserves the gap for another card, or clears it.
 const props = defineProps<{
   game: string
   position: number
   pocket?: BinderSlot
-  /** The gap an import left here (only ever on an empty pocket). */
+  /** The gap reserved here — an import's or the owner's (only ever on an empty pocket). */
   reserved?: BinderReservedSlot
   readonly?: boolean
   /** The position of the card currently picked up to move, if any. */
@@ -67,6 +68,8 @@ const emit = defineEmits<{
   fill: [position: number]
   /** Clear the gap (the pocket becomes plain empty). */
   clear: [position: number]
+  /** Re-reserve the gap for another card (the picker, in gap mode). */
+  reserve: [position: number]
 }>()
 
 const router = useRouter()
@@ -155,7 +158,7 @@ function onDrop(event: DragEvent) {
             >
           </div>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" class="w-52">
+        <DropdownMenuContent align="center" class="w-56">
           <DropdownMenuLabel class="truncate">{{ ghost.name }}</DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem @click="emit('fill', position)">
@@ -163,6 +166,9 @@ function onDrop(event: DragEvent) {
           </DropdownMenuItem>
           <DropdownMenuItem @click="emit('add', position)">
             <Plus class="size-4" /> Put another card here
+          </DropdownMenuItem>
+          <DropdownMenuItem @click="emit('reserve', position)">
+            <SquareDashed class="size-4" /> Reserve for another card
           </DropdownMenuItem>
           <DropdownMenuItem @click="router.push(ghostPath)">
             <ExternalLink class="size-4" /> View card

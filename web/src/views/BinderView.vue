@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Eraser, Import, Pencil, Plus, Trash2, X } from '@lucide/vue'
+import { ArrowLeft, Eraser, Import, Pencil, Plus, SquareDashed, Trash2, X } from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Dialog,
@@ -20,6 +20,7 @@ import BinderSummaryLine from '@/components/binders/BinderSummaryLine.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import { useBinderQuery } from '@/composables/binderQueries'
 import { useBinderEditor } from '@/composables/useBinderEditor'
+import type { BinderPickerMode } from '@/composables/useBinderGapReserve'
 import { useBinderReservations } from '@/composables/useBinderReservations'
 import type { ImportBinderResponse } from '@/lib/api'
 import { pageOf } from '@/lib/binderPages'
@@ -27,8 +28,10 @@ import { usePageMeta } from '@/lib/seo'
 
 // The owner's binder: header (facts, import, share, edit, delete) over the open binder. Adding
 // goes through the picker (an empty pocket aims it at that slot, "Add cards" at the first free
-// one); moving, removing, editing and deleting are `useBinderEditor`'s; an import's gaps (fill,
-// clear) are `useBinderReservations`'; a finished import turns to the page it starts on.
+// one); so does leaving a gap by hand (its "Leave a gap" mode — "Leave gaps", or a gap's
+// "Reserve for another card"); moving, removing, editing and deleting are `useBinderEditor`'s;
+// gaps (an import's or reserved by hand: fill, clear) are `useBinderReservations`'; a finished
+// import turns to the page it starts on.
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
 const binderId = computed(() => Number(props.id))
@@ -40,9 +43,9 @@ usePageMeta({ title: computed(() => binder.value?.name ?? 'Binder'), noindex: tr
 const editor = useBinderEditor(game, binder)
 const picker = ref<InstanceType<typeof BinderCardPicker> | null>(null)
 const pickerOpen = ref(false)
-function openPicker(position?: number) {
+function openPicker(position?: number, mode: BinderPickerMode = 'add') {
   editor.cancelMove()
-  picker.value?.openAt(position ?? null)
+  picker.value?.openAt(position ?? null, { mode })
 }
 
 const gaps = useBinderReservations(game, binder)
@@ -87,6 +90,9 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         </div>
         <div class="flex flex-wrap gap-2">
           <Button size="sm" @click="openPicker()"><Plus class="size-4" /> Add cards</Button>
+          <Button variant="outline" size="sm" @click="openPicker(undefined, 'gap')">
+            <SquareDashed class="size-4" /> Leave gaps
+          </Button>
           <Button variant="outline" size="sm" @click="importOpen = true">
             <Import class="size-4" /> Import set or product
           </Button>
@@ -153,6 +159,7 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         @drop="editor.drop"
         @fill="gaps.fill"
         @clear="gaps.clear"
+        @reserve="openPicker($event, 'gap')"
       />
 
       <BinderCardPicker ref="picker" v-model:open="pickerOpen" :game="game" :binder="binder" />

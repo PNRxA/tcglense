@@ -2271,7 +2271,17 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **The containing lookup** (`…/containing/{id}`) matches the **exact printing** (a slot is a
   physical copy), not gameplay identity as the deck lookup does.
 - **Reserved slots are their own table, never copies** (`binder_reservations`,
-  `binders/reservations.rs`). A slot is **filled xor reserved xor empty**; anything that lands a
+  `binders/reservations.rs`), left by a set/product import (below) **or reserved by hand**
+  (`POST …/{binder_id}/reservations` — the same row, no kind column, so everything here applies
+  to both). The manual reserve is **one `begin_binder_write` transaction**, all or nothing
+  (≤ 100 items, the placement's batch check and card resolution): an explicit position on a
+  filled slot is a `409`, on a reserved slot it **replaces** that reservation in the same
+  transaction (never two rows for one slot); a position-less item takes the lowest slot neither
+  filled nor reserved (full = `422`, as the placement counts it); it stores the requested card's
+  **grid row** (`COALESCE(folded_onto_id, id)`, the import's own choice, so a foil-★ reserves
+  its base); it works in a linked **and** a standalone binder and **never reads or writes the
+  collection** (a gap is not a copy — no allocation, no `add_to_collection`, no collection lock).
+  A slot is **filled xor reserved xor empty**; anything that lands a
   card on a reserved slot — an explicit-position placement of *any* card, a move/swap target —
   deletes the reservation **in its own transaction**. A **position-less** placement item first
   takes the lowest still-unclaimed slot reserved for its **grid identity**
@@ -2324,7 +2334,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   intended). A pick into a slot the user didn't choose goes out **without a `position`** — the
   server's own rule places it (its grid identity's gap, else the lowest free slot), never a
   client copy of that rule — and the slot is read off the answer; a clicked pocket is sent as
-  that position and wins, and the next free slot skips gaps.
+  that position and wins, and the next free slot skips gaps. The picker's **"Leave a gap"**
+  mode (`composables/useBinderGapReserve.ts`) always sends its target as an explicit position
+  and has no finish and no consent step — a gap never touches the collection.
   Pages are derived client-side only (`lib/binderPages.ts`, reserved slots counted via
   `usedPositions`, so trailing gap pages are reachable); a placement or removal marks every
   other binder's detail stale (the missing flags span all linked binders) and a placement that
