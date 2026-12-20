@@ -8,7 +8,6 @@ import type {
 } from '@/lib/api'
 import type { LeagueMatchState } from '@/lib/api/leagues'
 import { winRateLabel } from '@/lib/lifeSeries'
-import { cardPath } from '@/lib/universalSearch'
 
 /**
  * The league tracker's pure presentation rules — formatting, the match-state chip, and whether
@@ -179,13 +178,19 @@ export function deckRecordLabel(record: LeagueDeckRecord): string {
   return record.deck_name ?? record.commander_name ?? 'Unknown deck'
 }
 
+/** Where a deck record leads: its deck page, the commander's card (in the card modal), or nowhere. */
+export type DeckRecordTarget = { kind: 'deck'; to: string } | { kind: 'card'; id: string } | null
+
 /**
- * Where a deck record links: the deck page (the life deck stats' link) or the commander's card;
- * `null` for an unknown deck (a deleted one included).
+ * Where a deck record links: the deck page (the life deck stats' link), else the commander's
+ * card — opened in the card-detail modal over the league page, so it carries the card id rather
+ * than a path; `null` for an unknown deck (a deleted one included).
  */
-export function deckRecordPath(game: string, record: LeagueDeckRecord): string | null {
-  if (record.deck_id !== null) return `/decks/${encodeURIComponent(game)}/${record.deck_id}`
-  if (record.commander_card_id !== null) return cardPath(game, record.commander_card_id)
+export function deckRecordTarget(game: string, record: LeagueDeckRecord): DeckRecordTarget {
+  if (record.deck_id !== null) {
+    return { kind: 'deck', to: `/decks/${encodeURIComponent(game)}/${record.deck_id}` }
+  }
+  if (record.commander_card_id !== null) return { kind: 'card', id: record.commander_card_id }
   return null
 }
 

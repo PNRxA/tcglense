@@ -7,7 +7,7 @@ import { useDetailModalLink } from '@/composables/useDetailModalLink'
 // left-click adds `?card=<id>` instead of navigating — the browse grids' idiom, through the one
 // `useDetailModalLink` seam. The slot is the link's content; attributes (`class`, `title`,
 // `aria-*`, `tabindex`) fall through to the `<a>`. Used by the stats pages, the set page's
-// stats panel and the binder pockets.
+// stats panel, the binder pockets and the league deck records' commanders.
 const props = defineProps<{ game: string; id: string }>()
 const link = useDetailModalLink()
 const href = computed(() => link.hrefFor('card', props.game, props.id))

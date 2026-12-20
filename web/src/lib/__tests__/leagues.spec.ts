@@ -3,7 +3,7 @@ import type { League, LeagueDeckRecord, LeagueDetail, LeagueMatch } from '@/lib/
 import {
   attachedSessionIds,
   deckRecordLabel,
-  deckRecordPath,
+  deckRecordTarget,
   defaultRound,
   errorSentence,
   leagueSummary,
@@ -234,14 +234,18 @@ describe('deck records', () => {
   it('labels and links a deck, else a commander, else unknown', () => {
     const deck = record({ deck_id: 5, deck_name: 'Atraxa' })
     expect(deckRecordLabel(deck)).toBe('Atraxa')
-    expect(deckRecordPath('mtg', deck)).toBe('/decks/mtg/5')
+    expect(deckRecordTarget('mtg', deck)).toEqual({ kind: 'deck', to: '/decks/mtg/5' })
 
     const commander = record({ commander_card_id: 'abc', commander_name: 'Edgar' })
     expect(deckRecordLabel(commander)).toBe('Edgar')
-    expect(deckRecordPath('mtg', commander)).toBe('/cards/mtg/cards/abc')
+    expect(deckRecordTarget('mtg', commander)).toEqual({ kind: 'card', id: 'abc' })
 
     expect(deckRecordLabel(record())).toBe('Unknown deck')
-    expect(deckRecordPath('mtg', record())).toBeNull()
+    expect(deckRecordTarget('mtg', record())).toBeNull()
+
+    // A deck wins over a commander when a record carries both.
+    const both = record({ deck_id: 5, commander_card_id: 'abc' })
+    expect(deckRecordTarget('mtg', both)).toEqual({ kind: 'deck', to: '/decks/mtg/5' })
   })
 })
 
