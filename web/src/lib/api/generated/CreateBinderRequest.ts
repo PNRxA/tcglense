@@ -3,7 +3,8 @@ import type { ImportBinderRequest } from "./ImportBinderRequest";
 
 /**
  * Body of `POST /api/binders/{game}`. `linked` is required and can never be changed later.
- * `color` defaults to a neutral grey, `rows`/`cols` to 3; making it public needs a username
+ * `color` defaults to a neutral grey, `rows`/`cols` to 3, `cover_slots` to 0 (no cover page;
+ * `0..=12`); making it public needs a username
  * first (`409`). `import` fills the new binder from a set or a sealed product in the same
  * transaction — a refused import creates nothing.
  */
@@ -12,6 +13,11 @@ export type CreateBinderRequest = { name: string, description?: string,
  * `#rrggbb` (any case; stored lowercase).
  */
 color?: string, rows?: number, cols?: number, 
+/**
+ * Display pockets on the front cover, `0..=12` (default `0`, no cover page). Cover
+ * pockets are positions `-1..=-cover_slots`.
+ */
+cover_slots?: number, 
 /**
  * `true`: the slots are copies of your collection. `false`: a standalone list (a buy
  * list to share) that never touches the collection.

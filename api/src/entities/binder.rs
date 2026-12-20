@@ -3,7 +3,8 @@ use sea_orm::entity::prelude::*;
 /// SeaORM entity for the `binders` table.
 ///
 /// One row per user-built **binder** for a game — a named, coloured grid of card slots
-/// (`rows` × `cols` slots per page). Its slots live in `binder_cards`, one row per physical
+/// (`rows` × `cols` slots per page), optionally with a cover page of `cover_slots` display
+/// pockets. Its slots live in `binder_cards`, one row per physical
 /// copy, cascading away with it. A user has many binders per game, so every binder-scoped
 /// route first proves `binder.user_id == caller`; a binder that isn't theirs is a `404`
 /// (never `403` — no existence oracle), exactly like a deck.
@@ -33,6 +34,11 @@ pub struct Model {
     pub rows: i32,
     /// Slot columns per page, `1..=6`.
     pub cols: i32,
+    /// Display pockets on the binder's front cover, `0..=12` (`0` = no cover page). Cover
+    /// pocket `i` (0-based) is the `binder_cards` position `-(i + 1)`, so the cover is
+    /// `-1..=-cover_slots` beside the page slots `0..MAX_BINDER_SLOTS`. Independent of
+    /// `rows`/`cols`; shrinking it below a filled pocket is refused.
+    pub cover_slots: i32,
     /// Whether the slots are copies of the owner's collection. Fixed at creation.
     pub linked: bool,
     /// Whether this binder is publicly shareable by handle.

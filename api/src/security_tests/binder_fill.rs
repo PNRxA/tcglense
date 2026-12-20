@@ -8,6 +8,9 @@
 //! 403, and the public read carries no `fillable_count`. A gap reserved by hand
 //! (`POST …/reservations`) fills exactly like an import's in a linked binder; in a standalone
 //! binder it is never fillable (`fillable_count: 0`, `fill_copy: null`, the fill a 422).
+//! A reserved **cover pocket** is a gap like any other: counted, named and filled at its own
+//! (negative) position; when copies are scarcer than one printing's gaps, the dry run and the
+//! fill both cover them in display order (the cover first, in cover order, then the pages).
 //!
 //! Drives the real router over the seeded dummy catalog (set `dmu`: printings `0001`–`0013`).
 
@@ -403,4 +406,126 @@ async fn a_hand_reserved_gap_fills_like_an_imports_in_a_linked_binder_only() {
     let (status, out) = fill(&app, &access, standalone).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{out:?}");
     assert_eq!(reservation_rows(&app, standalone).await, 1);
+}
+
+async fn covered_linked_binder(app: &TestApp, token: &str, cover_slots: i64) -> i64 {
+    id_of(
+        &create_binder(
+            app,
+            token,
+            json!({ "name": "Covered", "linked": true, "cover_slots": cover_slots }),
+        )
+        .await,
+    )
+}
+
+#[tokio::test]
+async fn a_reserved_cover_pocket_is_a_gap_the_fill_covers_like_a_page_gap() {
+    let app = test_app_with_catalog().await;
+    let (access, _) = register(&app, "coverfill@example.com", PW).await;
+    adjust(&app, &access, &dmu(1), 1).await;
+    adjust(&app, &access, &dmu(2), 1).await;
+
+    // Cover pocket -2 waits for 0001 (held), -1 for 0003 (not held), page slot 5 for 0002.
+    let id = covered_linked_binder(&app, &access, 3).await;
+    let (status, out) = reserve(
+        &app,
+        &access,
+        id,
+        json!([
+            { "card_id": dmu(1), "position": -2 },
+            { "card_id": dmu(3), "position": -1 },
+            { "card_id": dmu(2), "position": 5 },
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+
+    // The dry run counts the cover gap and names its copy.
+    let detail = get_binder(&app, &access, id).await;
+    assert_eq!(detail["summary"]["reserved_count"], 3);
+    assert_eq!(detail["summary"]["fillable_count"], 2);
+    assert_eq!(
+        fill_copies(&detail),
+        [
+            (-2, json!({ "card_id": dmu(1), "foil": false })),
+            (5, json!({ "card_id": dmu(2), "foil": false })),
+        ]
+    );
+
+    // The real fill places both — the cover pocket by its own position.
+    let (status, out) = fill(&app, &access, id).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(out["filled"], 2);
+    assert_eq!(out["remaining"], 1);
+    assert_eq!(out["positions"], json!([-2, 5]));
+    let binder = &out["binder"];
+    assert_eq!(slot_positions(binder), [-2, 5]);
+    assert_eq!(slot_at(binder, -2)["card"]["id"], dmu(1));
+    assert_eq!(slot_at(binder, 5)["card"]["id"], dmu(2));
+    assert_eq!(reserved_positions(binder), [-1]);
+    assert_eq!(binder["summary"]["fillable_count"], 0);
+    assert_eq!(binder["summary"]["missing_count"], 0);
+    assert_eq!(reservation_rows(&app, id).await, 1);
+
+    // The public read: the cover copy shows, no reservation and no fill count.
+    let handle = set_username(&app, &access, "coverfill").await;
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        &format!("/api/binders/mtg/{id}"),
+        &access,
+        json!({ "is_public": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, public) = send(&app, get(&format!("/api/u/{handle}/binders/{id}"))).await;
+    assert_eq!(status, StatusCode::OK, "{public:?}");
+    assert!(public["summary"]["fillable_count"].is_null());
+    assert_eq!(public["reserved"], json!([]));
+    assert_eq!(slot_positions(&public), [-2, 5]);
+}
+
+#[tokio::test]
+async fn scarce_copies_go_to_the_gaps_in_display_order_in_the_dry_run_and_the_fill_alike() {
+    let app = test_app_with_catalog().await;
+    let (access, _) = register(&app, "scarcefill@example.com", PW).await;
+    // Two copies of 0004 for four gaps: cover pockets -3 and -1, page slots 2 and 0.
+    adjust(&app, &access, &dmu(4), 2).await;
+    let id = covered_linked_binder(&app, &access, 3).await;
+    let (status, out) = reserve(
+        &app,
+        &access,
+        id,
+        json!([
+            { "card_id": dmu(4), "position": 2 },
+            { "card_id": dmu(4), "position": -3 },
+            { "card_id": dmu(4), "position": 0 },
+            { "card_id": dmu(4), "position": -1 },
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+
+    // Display order — the cover first in cover order (-1, -2, -3), then the pages ascending —
+    // so the two copies go to -1 and -3 (listed by position, ascending).
+    let detail = get_binder(&app, &access, id).await;
+    assert_eq!(fillable_positions(&detail), [-3, -1]);
+    let (status, out) = fill(&app, &access, id).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    // The fill answers them in the order it covered them.
+    assert_eq!(out["positions"], json!([-1, -3]));
+    assert_eq!(slot_positions(&out["binder"]), [-3, -1]);
+    assert_eq!(reserved_positions(&out["binder"]), [0, 2]);
+
+    // One more copy: the first page gap, not the later one — dry run and fill alike.
+    adjust(&app, &access, &dmu(4), 1).await;
+    assert_eq!(
+        fillable_positions(&get_binder(&app, &access, id).await),
+        [0]
+    );
+    let (status, out) = fill(&app, &access, id).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(out["positions"], json!([0]));
+    assert_eq!(reserved_positions(&out["binder"]), [2]);
 }

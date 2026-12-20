@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BINDER_MAX_COVER_SLOTS,
   BINDER_MAX_DIM,
+  COVER_PAGE,
+  coverColumns,
+  coverFootprint,
+  coverPocketWidth,
+  coverPocketNumber,
+  coverPositions,
+  coverRows,
+  isCoverPosition,
+  landingPage,
+  nextFreeCoverPocket,
+  pageQueryValue,
+  placesText,
+  slotName,
   BINDER_MAX_SLOTS,
   BINDER_MIN_DIM,
   CARD_ASPECT,
@@ -153,5 +167,149 @@ describe('binderPages', () => {
     expect(wide.cellWidth).toBeCloseTo((86 - 5 * 2) / 6, 6)
     // A box of another size scales the same way.
     expect(pageMiniature(6, 6, 48).height).toBeCloseTo(48, 6)
+  })
+
+  describe('the front cover', () => {
+    it('lays its pockets at negative positions, in pocket order', () => {
+      expect(coverPositions(0)).toEqual([])
+      expect(coverPositions(3)).toEqual([-1, -2, -3])
+      expect(coverPositions(99)).toHaveLength(BINDER_MAX_COVER_SLOTS)
+      expect(coverPositions(-2)).toEqual([])
+      expect(isCoverPosition(-1)).toBe(true)
+      expect(isCoverPosition(0)).toBe(false)
+      expect(coverPocketNumber(-1)).toBe(1)
+      expect(coverPocketNumber(-12)).toBe(12)
+    })
+
+    it('one row up to three pockets, then a near-square grid', () => {
+      const shape = (n: number) => [coverColumns(n), coverRows(n)]
+      expect(shape(1)).toEqual([1, 1])
+      expect(shape(2)).toEqual([2, 1])
+      expect(shape(3)).toEqual([3, 1])
+      expect(shape(4)).toEqual([2, 2])
+      expect(shape(5)).toEqual([3, 2])
+      expect(shape(6)).toEqual([3, 2])
+      expect(shape(7)).toEqual([3, 3])
+      expect(shape(9)).toEqual([3, 3])
+      expect(shape(10)).toEqual([4, 3])
+      expect(shape(12)).toEqual([4, 3])
+    })
+
+    // The display window a desktop cover of this footprint leaves (rem): its max width, the
+    // drawn height `width / aspect`, less the spine (sm:w-8), the p-6 padding, a one-line
+    // sm:text-2xl title and the sm:gap-4 under it — BinderCoverPage's layout.
+    const desktopPocket = (rows: number, cols: number, slots: number) => {
+      const { width, aspect } = coverFootprint(rows, cols, slots)
+      const windowWidth = width - 2 - 3
+      const windowHeight = width / aspect - 3 - 2 - 1
+      return coverPocketWidth(windowWidth, windowHeight, slots)
+    }
+
+    it('keeps the page footprint for common shapes, so the turn to page 1 does not jump', () => {
+      // The page's own footprint: 9.5rem a column (min 19) + the spine, 14rem a row + header.
+      const page = (rows: number, cols: number) => ({
+        width: Math.max(cols * 9.5, 19) + 2,
+        height: rows * 14 + 3.5,
+      })
+      for (const [rows, cols, slots] of [
+        [3, 3, 1],
+        [3, 3, 2],
+        [3, 3, 3],
+        [3, 3, 4],
+        [4, 4, 12],
+        [3, 4, 6],
+        [4, 3, 9],
+      ] as const) {
+        const f = coverFootprint(rows, cols, slots)
+        expect({ width: f.width, height: f.height }).toEqual(page(rows, cols))
+      }
+      // 3 × 3, three pockets: 30.5 × 45.5rem, as before.
+      expect(coverFootprint(3, 3, 3)).toEqual({ width: 30.5, height: 45.5, aspect: 30.5 / 45.5 })
+    })
+
+    it('grows a small page for its own window rather than shrinking the pockets', () => {
+      // 1 × 1 page, 12 pockets (4 × 3): wide enough for four, tall enough for three rows.
+      expect(coverFootprint(1, 1, 12)).toEqual({ width: 33, height: 37.5, aspect: 33 / 37.5 })
+      // 1 × 2 page, 8 pockets (3 × 3).
+      expect(coverFootprint(1, 2, 8)).toEqual({ width: 26.5, height: 37.5, aspect: 26.5 / 37.5 })
+      // The aspect stays book-like either way.
+      expect(coverFootprint(6, 1, 1).aspect).toBe(0.62)
+      expect(coverFootprint(1, 6, 1).aspect).toBe(1.25)
+    })
+
+    it('leaves every pocket readable on desktop, whatever the page and pocket count', () => {
+      for (let rows = 1; rows <= BINDER_MAX_DIM; rows++) {
+        for (let cols = 1; cols <= BINDER_MAX_DIM; cols++) {
+          for (let slots = 1; slots <= BINDER_MAX_COVER_SLOTS; slots++) {
+            expect(desktopPocket(rows, cols, slots), `${rows}×${cols}, ${slots}`).toBeGreaterThan(
+              5.5,
+            )
+          }
+        }
+      }
+    })
+
+    it('sizes a pocket by the tighter axis, capped', () => {
+      // 4 × 3 in a 28 × 31.5rem window: (28 - 1 - 1.5) / 4 wide vs ((31.5 - 1 - 1) / 3 - 1.4)
+      // card-heights tall — the height wins.
+      expect(coverPocketWidth(28, 31.5, 12)).toBeCloseTo(((29.5 / 3 - 1.4) * 61) / 85, 6)
+      expect(coverPocketWidth(100, 100, 1)).toBe(12)
+      expect(coverPocketWidth(1, 1, 12)).toBe(0)
+    })
+
+    it('is a view before page 0, never a numbered page', () => {
+      expect(pageOf(-1, 3, 3)).toBe(COVER_PAGE)
+      // Floor division would put -12 on "page -12" of a 1 × 1 binder: the sentinel instead.
+      expect(pageOf(-12, 1, 1)).toBe(COVER_PAGE)
+      // Page counts read page slots only.
+      expect(pageCount([-1, -2], 3, 3)).toBe(1)
+      expect(filledPageCount([-3], 3, 3)).toBe(1)
+      expect(pageCount([-1, 9], 3, 3)).toBe(3)
+      // The next free page slot never offers the cover.
+      expect(nextFreeSlot(new Set([-1]), -1)).toBe(0)
+    })
+
+    it('names a slot for a sentence', () => {
+      expect(slotName(3)).toBe('slot 4')
+      expect(slotName(-2)).toBe('cover pocket 2')
+    })
+
+    it('finds the next free cover pocket, wrapping round the cover', () => {
+      expect(nextFreeCoverPocket(new Set([-1]), 3, -1)).toBe(-2)
+      expect(nextFreeCoverPocket(new Set([-1, -2]), 3, -2)).toBe(-3)
+      expect(nextFreeCoverPocket(new Set([-2, -3]), 3, -3)).toBe(-1)
+      expect(nextFreeCoverPocket(new Set([-1, -2, -3]), 3, -1)).toBeNull()
+      expect(nextFreeCoverPocket(new Set(), 0)).toBeNull()
+      expect(nextFreeCoverPocket(new Set([5]), 2)).toBe(-1)
+    })
+
+    it('opens on the cover, and words the ?page= for each view', () => {
+      expect(landingPage(0)).toBe(0)
+      expect(landingPage(2)).toBe(COVER_PAGE)
+      // No ?page=: the landing view.
+      expect(pageFromQuery(undefined, 2)).toBe(COVER_PAGE)
+      expect(pageFromQuery(undefined, 0)).toBe(0)
+      expect(pageFromQuery('cover', 2)).toBe(COVER_PAGE)
+      // A ?page=cover on a binder without one falls back to page 1.
+      expect(pageFromQuery('cover', 0)).toBe(0)
+      expect(pageFromQuery('1', 2)).toBe(0)
+      expect(pageFromQuery('nonsense', 2)).toBe(COVER_PAGE)
+      // The link: bare for the landing view, else explicit — page 1 of a covered binder too.
+      expect(pageQueryValue(COVER_PAGE, 2)).toBeUndefined()
+      expect(pageQueryValue(0, 2)).toBe('1')
+      expect(pageQueryValue(2, 2)).toBe('3')
+      expect(pageQueryValue(0, 0)).toBeUndefined()
+      expect(pageQueryValue(2, 0)).toBe('3')
+      expect(pageQueryValue(COVER_PAGE, 0)).toBeUndefined()
+    })
+
+    it('words where a card sits, the cover first', () => {
+      expect(pagesLabel([-1, 12, 0], 2, 2)).toEqual([1, 4])
+      expect(placesText([-1], 3, 3)).toBe('cover')
+      expect(placesText([3], 3, 3)).toBe('page 1')
+      expect(placesText([0, 9, 10], 3, 3)).toBe('pages 1, 2')
+      expect(placesText([-2, 20, 40], 3, 3)).toBe('cover, pages 3, 5')
+      expect(placesText([-2, 20], 3, 3)).toBe('cover, page 3')
+    })
   })
 })

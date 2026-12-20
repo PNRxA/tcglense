@@ -2,6 +2,7 @@
 
 /**
  * Where the import starts in a binder that isn't empty: the first slot of the page after
- * the last filled or reserved slot (`next_page`), or the slot right after it (`next_slot`).
+ * the last filled or reserved page slot (`next_page`), or the slot right after it
+ * (`next_slot`). An import never reads or fills the cover pockets.
  */
 export type BinderImportStart = "next_page" | "next_slot";

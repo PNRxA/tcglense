@@ -3,8 +3,9 @@ use sea_orm::entity::prelude::*;
 /// SeaORM entity for the `binder_cards` table.
 ///
 /// **One row is one physical copy in one slot** of a binder: `position` is the 0-based linear
-/// slot index (page = `position / (rows * cols)`, derived client-side, so re-shaping a binder
-/// never rewrites a row), unique per binder. `foil` is the copy's finish (etched is held as
+/// page-slot index (page = `position / (rows * cols)`, derived client-side, so re-shaping a
+/// binder never rewrites a row), or a **cover pocket** at a negative position (`-1` is the
+/// first of the binder's `cover_slots`, `-cover_slots` the last); unique per binder. `foil` is the copy's finish (etched is held as
 /// foil, the collection's rule).
 ///
 /// `card_id` references the internal `cards.id` (not the provider external id), like
@@ -18,7 +19,8 @@ pub struct Model {
     pub id: i32,
     /// Owning binder (`binders.id`).
     pub binder_id: i32,
-    /// 0-based slot index, `< MAX_BINDER_SLOTS`; unique per binder.
+    /// 0-based page-slot index (`< MAX_BINDER_SLOTS`), or a cover pocket `-1..=-cover_slots`;
+    /// unique per binder.
     pub position: i32,
     /// `cards.id` this copy is (internal integer id).
     pub card_id: i32,

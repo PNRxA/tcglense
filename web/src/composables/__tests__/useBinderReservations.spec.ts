@@ -37,6 +37,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
     color: '#64748b',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked: true,
     is_public: false,
     handle: null,
@@ -152,6 +153,21 @@ describe('useBinderReservations', () => {
       foil: true,
       position: 7,
     })
+  })
+
+  it('places a reserved cover pocket’s named copy at that pocket', async () => {
+    const gaps = setup({
+      cover_slots: 2,
+      reserved: [{ position: -2, card: drake, fill_copy: { card_id: 'drake', foil: false } }],
+    })
+    mocks.place.mockResolvedValueOnce({ positions: [-2], added_to_collection: 0, binder: detail() })
+    await gaps.fill(-2)
+    expect(mocks.place).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [{ card_id: 'drake', foil: false, position: -2 }],
+        addToCollection: false,
+      }),
+    )
   })
 
   it('drops a stale placement error once a fill or clear succeeds', async () => {

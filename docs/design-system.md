@@ -53,8 +53,9 @@ camera-overlay chrome
 heart, and `KeywordKindChip`'s taxonomy hues (a candidate for `info`-family tokens later).
 
 **A binder's cover colour is data, not design** — the one colour applied through an inline
-`style` rather than a class: the owner picks any `#rrggbb`, so `BinderCover`, `BinderSpread`'s
-frame and the colour dots paint it via `lib/binderColor.ts` (`binderCoverStyle` /
+`style` rather than a class: the owner picks any `#rrggbb`, so `BinderCover` (its front-cover
+display window included), `BinderSpread`'s frame, the open binder's front cover
+(`BinderCoverPage`), the form's cover miniature (`BinderCoverField`) and the colour dots paint it via `lib/binderColor.ts` (`binderCoverStyle` /
 `normalizeBinderColor`). Anything drawn **on** a cover takes the ink `binderInk` derives from
 it (white or near-black, whichever has the higher WCAG contrast — every preset clears 3:1,
 pinned by `binderColor.spec.ts`) and tints by `color-mix(… currentColor …)`, never a token or

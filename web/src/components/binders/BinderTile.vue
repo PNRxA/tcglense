@@ -24,6 +24,7 @@ defineProps<{ binder: Binder; to: string; readonly?: boolean }>()
       :card-count="binder.card_count"
       :value-usd="binder.value_usd"
       :preview="binder.preview"
+      :cover-slots="binder.cover_slots"
       :readonly="readonly"
     />
   </RouterLink>

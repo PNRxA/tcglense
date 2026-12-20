@@ -8,7 +8,12 @@ import BinderOwnershipLine from '../BinderOwnershipLine.vue'
 // multi-page binder, a `?page=` link per page holding one (other query params kept) — else a
 // quiet "none" line, or nothing for an empty binder.
 
-async function render(summary: BinderOwnershipSummary, multiPage: boolean, at = '/binder') {
+async function render(
+  summary: BinderOwnershipSummary,
+  multiPage: boolean,
+  at = '/binder',
+  coverSlots = 0,
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],
@@ -16,7 +21,7 @@ async function render(summary: BinderOwnershipSummary, multiPage: boolean, at = 
   await router.push(at)
   await router.isReady()
   const wrapper = mount(BinderOwnershipLine, {
-    props: { summary, multiPage },
+    props: { summary, multiPage, coverSlots },
     global: { plugins: [router] },
   })
   return wrapper
@@ -70,5 +75,20 @@ describe('BinderOwnershipLine', () => {
   it('a one-card binder says "card"', async () => {
     const wrapper = await render({ matched: 1, total: 1, pages: [0] }, false)
     expect(text(wrapper)).toBe('You own 1 of the 1 card in this binder.')
+  })
+
+  it('names the cover, and links page 1 explicitly on a binder that opens on it', async () => {
+    const wrapper = await render({ matched: 3, total: 9, pages: [-1, 0, 2] }, true, '/binder', 2)
+    // The flex row's gap spaces the pieces, so compare them unspaced.
+    expect(wrapper.text().replace(/\s+/g, '')).toBe(
+      'Youown3ofthe9cardsinthisbinder—onthecover,pages1,3',
+    )
+    const links = wrapper.findAll('a')
+    expect(links.map((a) => a.attributes('href'))).toEqual([
+      '/binder',
+      '/binder?page=1',
+      '/binder?page=3',
+    ])
+    expect(links[0]!.attributes('aria-label')).toBe('Turn to the cover')
   })
 })

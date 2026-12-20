@@ -1,6 +1,7 @@
 //! The card page's "in your binders" lookup: which of the caller's binders for a game hold
 //! this exact printing, with the copies split by finish and the slots they sit in (so the UI
-//! can say "page 3" — `position / (rows * cols)`).
+//! can say "page 3" — `position / (rows * cols)` — or "cover pocket 2" for a negative
+//! position; a cover copy is a full copy, listed like any other).
 //!
 //! Matched by **printing** (the card id on screen), not gameplay identity as the deck lookup
 //! does: a binder slot is a physical copy, and the question is where *that* copy is. Reads
@@ -95,6 +96,7 @@ pub async fn binders_containing_card(
                     color: b.color,
                     rows: b.rows,
                     cols: b.cols,
+                    cover_slots: b.cover_slots,
                     linked: b.linked,
                     is_public: b.is_public,
                     quantity,

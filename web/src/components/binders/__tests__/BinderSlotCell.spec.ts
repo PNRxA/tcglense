@@ -177,4 +177,11 @@ describe('BinderSlotCell', () => {
     await wrapper.get('button[aria-label="Move here — Slot 5"]').trigger('click')
     expect(wrapper.emitted('drop')).toEqual([[4]])
   })
+
+  it('names a cover pocket as such (a negative position)', async () => {
+    const empty = await render({ position: -2 })
+    expect(empty.get('button').attributes('aria-label')).toBe('Add a card to Cover pocket 2')
+    const filled = await render({ position: -1, pocket: pocket({ position: -1 }), moving: 4 })
+    expect(filled.get('button').attributes('aria-label')).toBe('Move here — Cover pocket 1 (swap)')
+  })
 })

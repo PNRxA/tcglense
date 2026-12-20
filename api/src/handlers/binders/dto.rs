@@ -12,7 +12,8 @@ use super::import::ImportBinderRequest;
 
 // ---------- Response DTOs ----------
 
-/// A card in a binder's list tile: one of its first few filled slots (by position).
+/// A card in a binder's list tile: a filled cover pocket, or — when the cover is empty — one
+/// of the first few filled page slots (by position).
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct BinderPreviewCard {
@@ -26,7 +27,9 @@ pub struct BinderPreviewCard {
 /// `card_count` counts every filled slot (one slot = one copy), a slot whose catalog card is
 /// gone included; `value_usd` folds the priced slots at their finish (regular at `usd`, foil
 /// at `usd_foil`) and is **`null` when nothing in the binder is priced** — never `"0.00"`.
-/// `preview` is the first few filled slots in position order, for a tile.
+/// `preview` is for a tile: when any cover pocket is filled, **every filled cover pocket** in
+/// cover order (`-1`, `-2`, …; ≤ 12); otherwise the first four filled page slots in position
+/// order. Slots whose catalog card is gone are never previewed.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "Binder"))]
 pub struct BinderResponse {
@@ -41,6 +44,9 @@ pub struct BinderResponse {
     pub rows: i32,
     /// Slot columns per page (`1..=6`).
     pub cols: i32,
+    /// Display pockets on the front cover (`0..=12`, `0` = no cover page). Cover pockets are
+    /// positions `-1..=-cover_slots` (`-1` the first).
+    pub cover_slots: i32,
     /// Whether the slots are copies of the owner's collection (fixed at creation).
     pub linked: bool,
     pub is_public: bool,
@@ -53,8 +59,10 @@ pub struct BinderResponse {
     pub updated_at: DateTimeUtc,
 }
 
-/// One filled slot of a binder: one physical copy at `position` (0-based; its page is
-/// `position / (rows * cols)`).
+/// One filled slot of a binder: one physical copy at `position` — a 0-based page slot (its
+/// page is `position / (rows * cols)`), or a **cover pocket** when negative (`-1` is the first
+/// of the binder's `cover_slots`, `-cover_slots` the last). A cover copy is a full copy:
+/// counted, valued and (linked) allocated like any other.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct BinderSlot {
@@ -104,6 +112,7 @@ pub struct BinderSummary {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct BinderReservedSlot {
+    /// A 0-based page slot, or a cover pocket (`-1..=-cover_slots`) reserved by hand.
     pub position: i32,
     /// The printing the slot waits for.
     pub card: CardResponse,
@@ -125,8 +134,9 @@ pub struct BinderFillCopy {
 }
 
 /// The full single-binder view: header, the owner's handle (null until a username is set),
-/// the summary and every filled slot ordered by position. Bounded by the slot cap, so it is
-/// returned whole.
+/// the summary and every filled slot ordered ascending by position — so the cover pockets
+/// (negative) come first, the **last** pocket first; key slots by `position`. Bounded by the
+/// slot caps, so it is returned whole.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct BinderDetail {
@@ -137,6 +147,9 @@ pub struct BinderDetail {
     pub color: String,
     pub rows: i32,
     pub cols: i32,
+    /// Display pockets on the front cover (`0..=12`, `0` = no cover page); cover pockets are
+    /// positions `-1..=-cover_slots`.
+    pub cover_slots: i32,
     pub linked: bool,
     pub is_public: bool,
     /// The owner's public handle (`alice-0001`), or null until they set a username.
@@ -164,8 +177,8 @@ pub struct PlaceBinderCardsResponse {
     pub binder: BinderDetail,
 }
 
-/// The result of filling a binder's reserved slots from the collection: the slots filled
-/// (ascending), how many reserved slots remain, and the binder as it now stands. Nothing is
+/// The result of filling a binder's reserved slots from the collection: the slots filled (in
+/// display order — cover pockets first, `-1`, `-2`, …, then page slots ascending), how many reserved slots remain, and the binder as it now stands. Nothing is
 /// ever added to the collection, so there is no `added_to_collection`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -189,7 +202,8 @@ pub struct ReserveBinderSlotsResponse {
 
 /// One of the caller's binders holding a card (this exact printing), for the card page's
 /// "in your binders" indicator: enough of the binder to name and colour it and derive pages
-/// (`position / (rows * cols)`), plus the copies by finish and their slots.
+/// (`position / (rows * cols)` for a page slot; a negative position is a cover pocket), plus the
+/// copies by finish and their slots.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CardBinderRef {
@@ -198,20 +212,23 @@ pub struct CardBinderRef {
     pub color: String,
     pub rows: i32,
     pub cols: i32,
+    /// Display pockets on the front cover; cover pockets are positions `-1..=-cover_slots`.
+    pub cover_slots: i32,
     pub linked: bool,
     pub is_public: bool,
     /// Regular copies of the printing in the binder.
     pub quantity: i64,
     /// Foil copies of the printing in the binder.
     pub foil_quantity: i64,
-    /// The slots holding it, ascending.
+    /// The slots holding it, ascending — cover pockets (negative) first.
     pub positions: Vec<i32>,
 }
 
 // ---------- Request DTOs ----------
 
 /// Body of `POST /api/binders/{game}`. `linked` is required and can never be changed later.
-/// `color` defaults to a neutral grey, `rows`/`cols` to 3; making it public needs a username
+/// `color` defaults to a neutral grey, `rows`/`cols` to 3, `cover_slots` to 0 (no cover page;
+/// `0..=12`); making it public needs a username
 /// first (`409`). `import` fills the new binder from a set or a sealed product in the same
 /// transaction — a refused import creates nothing.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -232,6 +249,11 @@ pub struct CreateBinderRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub cols: Option<i32>,
+    /// Display pockets on the front cover, `0..=12` (default `0`, no cover page). Cover
+    /// pockets are positions `-1..=-cover_slots`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub cover_slots: Option<i32>,
     /// `true`: the slots are copies of your collection. `false`: a standalone list (a buy
     /// list to share) that never touches the collection.
     pub linked: bool,
@@ -245,7 +267,9 @@ pub struct CreateBinderRequest {
 
 /// Body of `PATCH /api/binders/{game}/{binder_id}`: each field optional (absent = unchanged);
 /// a blank `description` clears it. `linked` is not patchable — sending it is a `422` (unknown
-/// fields are refused).
+/// fields are refused). `cover_slots` may grow freely; shrinking it below a filled or reserved
+/// pocket is a `422` (move or remove that card, or clear that reservation, first) — never a
+/// silent hide.
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(deny_unknown_fields)]
@@ -265,13 +289,19 @@ pub struct UpdateBinderRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub cols: Option<i32>,
+    /// Display pockets on the front cover, `0..=12`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub cover_slots: Option<i32>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub is_public: Option<bool>,
 }
 
 /// One copy to place: a card (external id) of the binder's game, its finish, and optionally
-/// the slot (absent = the lowest free slot).
+/// the slot — a 0-based page slot, or a cover pocket `-1..=-cover_slots` (absent = the first
+/// slot reserved for its printing, cover pockets first, else the lowest free page slot; a
+/// position-less copy reaches the cover only through a pocket reserved for it).
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(deny_unknown_fields)]
@@ -299,7 +329,8 @@ pub struct PlaceBinderCardsRequest {
 }
 
 /// One slot to reserve: the card (external id) of the binder's game the gap waits for, and
-/// optionally the slot (absent = the lowest slot neither filled nor reserved).
+/// optionally the slot — a 0-based page slot, or a cover pocket `-1..=-cover_slots` (absent =
+/// the lowest page slot neither filled nor reserved; never a cover pocket).
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(deny_unknown_fields)]
@@ -320,7 +351,8 @@ pub struct ReserveBinderSlotsRequest {
 }
 
 /// Body of `POST /api/binders/{game}/{binder_id}/cards/move`: move the copy at `from` to
-/// `to` — swapping with the copy already there, if any.
+/// `to` — swapping with the copy already there, if any. Each is a 0-based page slot or a cover
+/// pocket `-1..=-cover_slots`.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(deny_unknown_fields)]

@@ -12,6 +12,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
+import BinderCoverField from '@/components/binders/BinderCoverField.vue'
 import BinderImportConsent from '@/components/binders/BinderImportConsent.vue'
 import BinderImportFields from '@/components/binders/BinderImportFields.vue'
 import { useBinderImport } from '@/composables/useBinderImport'
@@ -48,6 +49,8 @@ export interface BinderFormValues {
   color: string
   rows: number
   cols: number
+  /** Front-cover display pockets, 0–12 (0 = no cover page). */
+  cover_slots: number
   linked: boolean
 }
 
@@ -70,6 +73,7 @@ const form = reactive<BinderFormValues>({
   color: DEFAULT_BINDER_COLOR,
   rows: BINDER_DEFAULT_DIM,
   cols: BINDER_DEFAULT_DIM,
+  cover_slots: 0,
   linked: true,
 })
 
@@ -143,6 +147,7 @@ watch(
     form.color = normalizeBinderColor(props.initial?.color)
     form.rows = props.initial?.rows ?? BINDER_DEFAULT_DIM
     form.cols = props.initial?.cols ?? BINDER_DEFAULT_DIM
+    form.cover_slots = props.initial?.cover_slots ?? 0
     form.linked = props.initial?.linked ?? true
     importOn.value = false
     createError.value = ''
@@ -264,7 +269,7 @@ const KINDS = [
           <!-- Fixed footprint whatever the shape: the miniature sits in a fixed square, and the
                count has its own line, so nothing here moves as the steppers are clicked. -->
           <div class="flex flex-wrap items-center gap-4">
-            <div class="shrink-0 space-y-2">
+            <div class="w-44 shrink-0 space-y-2">
               <div
                 v-for="dim in ['rows', 'cols'] as const"
                 :key="dim"
@@ -315,6 +320,8 @@ const KINDS = [
             </div>
           </div>
         </fieldset>
+
+        <BinderCoverField v-model="form.cover_slots" :color="form.color" />
 
         <fieldset v-if="mode === 'create'" class="space-y-2">
           <legend class="text-sm font-medium">Kind</legend>

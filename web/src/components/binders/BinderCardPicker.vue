@@ -17,7 +17,7 @@ import { useBinderGapReserve, type BinderPickerMode } from '@/composables/useBin
 import { useBinderPlacement } from '@/composables/useBinderPlacement'
 import { useVisualViewportHeight } from '@/composables/useVisualViewportHeight'
 import type { BinderDetail, Card } from '@/lib/api'
-import { pageOf, placeableFinishes } from '@/lib/binderPages'
+import { coverPocketNumber, isCoverPosition, pageOf, placeableFinishes } from '@/lib/binderPages'
 
 // The "add cards" dialog: search, pick a finish, click a card to put it in the target slot.
 // It stays open for adding several, stepping to the next free slot after each. A linked
@@ -72,8 +72,9 @@ const modeModel = computed({
   },
 })
 
-/** Open aimed at `position` (an empty slot, or in gap mode a gap to re-reserve), or at the
- * first free slot — in "Add card" mode unless `mode` says otherwise. */
+/** Open aimed at `position` (an empty slot — a cover pocket included — or in gap mode a gap to
+ * re-reserve), or at the first free page slot — in "Add card" mode unless `mode` says
+ * otherwise. Opened with no pocket ("Add cards", "Leave gaps") it never aims at the cover. */
 function openAt(position?: number | null, opts: { mode?: BinderPickerMode } = {}) {
   setMode(opts.mode ?? 'add')
   placement.aim(position)
@@ -113,8 +114,11 @@ const notice = computed(() => (gapMode.value ? gap.notice.value : placement.noti
 const targetLabel = computed(() => {
   const t = target.value
   if (t == null) return 'This binder is full.'
-  const where = `slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1})`
-  return gapMode.value ? `Next gap goes in ${where}.` : `Next card goes in ${where}.`
+  const where = isCoverPosition(t)
+    ? `the cover, pocket ${coverPocketNumber(t)}`
+    : `slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1})`
+  const goes = isCoverPosition(t) ? 'goes on' : 'goes in'
+  return gapMode.value ? `Next gap ${goes} ${where}.` : `Next card ${goes} ${where}.`
 })
 
 // Where focus lands on open — never the first focusable control (the header's X). With a

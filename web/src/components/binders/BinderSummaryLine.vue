@@ -50,6 +50,12 @@ const count = computed(() => props.binder.summary.card_count)
       <span class="bg-muted text-muted-foreground rounded-full px-2 py-0.5">
         {{ binder.rows }} × {{ binder.cols }} per page
       </span>
+      <span
+        v-if="binder.cover_slots > 0"
+        class="bg-muted text-muted-foreground rounded-full px-2 py-0.5"
+      >
+        {{ binder.cover_slots }} cover pocket{{ binder.cover_slots === 1 ? '' : 's' }}
+      </span>
     </div>
     <p class="text-muted-foreground text-sm tabular-nums">
       {{ count.toLocaleString() }} card{{ count === 1 ? '' : 's' }} · {{ pages }} page{{
