@@ -144,7 +144,7 @@ describe('useBinderPlacement', () => {
     const drake = makeCard('drake', { name: 'Blue Drake' })
     const binder = detail({
       slots: [slot(0)],
-      reserved: [{ position: 1, card: drake, fillable: false }],
+      reserved: [{ position: 1, card: drake, fill_copy: null }],
     })
     const { placement } = setup(binder)
     placement.aim()

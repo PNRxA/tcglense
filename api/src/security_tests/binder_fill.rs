@@ -1,9 +1,9 @@
 //! Filling a linked binder's reserved slots from the collection
 //! (`POST /api/binders/{game}/{binder_id}/reservations/fill`) and its dry run on the owner's
-//! detail (`summary.fillable_count`, `reserved[].fillable`): only **free** copies fill (one
-//! already in another linked binder doesn't), a held foil-★ fills its base's gap, the filled
-//! reservations end and the rest stay, the count and flags agree with the real fill before and
-//! after, the collection (and its analytics version) never moves, nothing fillable is a `200`
+//! detail (`summary.fillable_count`, `reserved[].fill_copy`): only **free** copies fill (one
+//! already in another linked binder doesn't), a held foil-★ fills its base's gap (and the
+//! gap's `fill_copy` names that ★, foil), the filled reservations end and the rest stay, the
+//! count and the per-gap copies agree with the real fill before and after, the collection (and its analytics version) never moves, nothing fillable is a `200`
 //! with `filled: 0`, a standalone binder is a 422, a foreign binder a 404, a read-only key a
 //! 403, and the public read carries no `fillable_count`.
 //!
@@ -31,13 +31,29 @@ async fn fill(app: &TestApp, token: &str, binder: i64) -> (StatusCode, Value) {
 }
 
 fn fillable_positions(detail: &Value) -> Vec<i64> {
-    detail["reserved"]
+    fill_copies(detail).into_iter().map(|(p, _)| p).collect()
+}
+
+/// Every gap's `fill_copy` that isn't null, `(position, copy)` — and `fillable_count` counts
+/// exactly these.
+fn fill_copies(detail: &Value) -> Vec<(i64, Value)> {
+    let copies: Vec<(i64, Value)> = detail["reserved"]
         .as_array()
         .expect("reserved")
         .iter()
-        .filter(|s| s["fillable"] == true)
-        .map(|s| s["position"].as_i64().expect("position"))
-        .collect()
+        .filter(|s| !s["fill_copy"].is_null())
+        .map(|s| {
+            (
+                s["position"].as_i64().expect("position"),
+                s["fill_copy"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        detail["summary"]["fillable_count"].as_i64(),
+        Some(i64::try_from(copies.len()).expect("count"))
+    );
+    copies
 }
 
 async fn reservation_rows(app: &TestApp, binder: i64) -> usize {
@@ -97,6 +113,25 @@ async fn a_fill_places_exactly_the_free_copies_into_their_gaps() {
     assert_eq!(detail["summary"]["fillable_count"], 3);
     assert_eq!(fillable_positions(&detail), [2, 3, 6]);
     assert_eq!(detail["summary"]["reserved_count"], 12);
+    // Each gap names the copy the fill will place: slot 2 (reserved for the base 0003) the
+    // held ★, in foil — not the base, which isn't held.
+    let copies = fill_copies(&detail);
+    assert_eq!(
+        copies,
+        [
+            (2, json!({ "card_id": star, "foil": true })),
+            (3, json!({ "card_id": dmu(4), "foil": false })),
+            (6, json!({ "card_id": dmu(7), "foil": false })),
+        ]
+    );
+    assert!(
+        detail["reserved"]
+            .as_array()
+            .expect("reserved")
+            .iter()
+            .filter(|s| s["position"] == 8)
+            .all(|s| s["fill_copy"].is_null())
+    );
     let version = collection_version(&app, user).await;
     let held = [
         owned(&app, &access, &dmu(4)).await,
@@ -113,6 +148,12 @@ async fn a_fill_places_exactly_the_free_copies_into_their_gaps() {
     assert_eq!(slot_positions(binder), [1, 2, 3, 6]);
     assert_eq!(slot_cards(binder), [dmu(2), star.clone(), dmu(4), dmu(7)]);
     assert_eq!(slot_at(binder, 2)["foil"], true);
+    // … exactly the copies the dry run named.
+    for (position, copy) in &copies {
+        let slot = slot_at(binder, *position);
+        assert_eq!(slot["card"]["id"], copy["card_id"], "slot {position}");
+        assert_eq!(slot["foil"], copy["foil"], "slot {position}");
+    }
     assert_eq!(reserved_positions(binder), [0, 4, 5, 7, 8, 9, 10, 11, 12]);
     assert_eq!(binder["summary"]["reserved_count"], 9);
     assert_eq!(binder["summary"]["fillable_count"], 0);

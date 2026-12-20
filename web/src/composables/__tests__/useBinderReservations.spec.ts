@@ -49,7 +49,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
       fillable_count: 0,
     },
     slots: [],
-    reserved: [{ position: 7, card: drake, fillable: false }],
+    reserved: [{ position: 7, card: drake, fill_copy: null }],
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
     ...over,
@@ -85,7 +85,7 @@ describe('useBinderReservations', () => {
   })
 
   it('tries the other finish once before asking, and asks for the finish first intended', async () => {
-    const reserved = [{ position: 7, card: both, fillable: false }]
+    const reserved = [{ position: 7, card: both, fill_copy: null }]
     // A free foil copy covers it: placed foil, no question.
     let gaps = setup({ reserved })
     mocks.place
@@ -123,6 +123,69 @@ describe('useBinderReservations', () => {
     mocks.place.mockRejectedValueOnce(new ApiError('nope', 409))
     await gaps.fill(7)
     expect(mocks.place).toHaveBeenCalledTimes(1)
+  })
+
+  it('places the copy the server named for the gap — another printing, at that slot', async () => {
+    // The gap waits for the base; the dry run names a free foil ★ of it.
+    const gaps = setup({
+      reserved: [{ position: 7, card: drake, fill_copy: { card_id: 'drake-star', foil: true } }],
+    })
+    mocks.place.mockResolvedValueOnce({ positions: [7], added_to_collection: 0, binder: detail() })
+    await gaps.fill(7)
+    expect(mocks.place).toHaveBeenCalledTimes(1)
+    expect(mocks.place).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [{ card_id: 'drake-star', foil: true, position: 7 }],
+        addToCollection: false,
+      }),
+    )
+    expect(gaps.notice.value).toBe('Added foil Blue Drake to slot 8.')
+
+    // The collection moved meanwhile: no other finish tried, the usual yes — for that copy.
+    mocks.place.mockReset()
+    mocks.place.mockRejectedValueOnce(new ApiError('not covered', 422, 'not_in_collection'))
+    await gaps.fill(7)
+    expect(mocks.place).toHaveBeenCalledTimes(1)
+    expect(gaps.placement.confirm.value).toEqual({
+      card: drake,
+      cardId: 'drake-star',
+      foil: true,
+      position: 7,
+    })
+  })
+
+  it('drops a stale placement error once a fill or clear succeeds', async () => {
+    const gaps = setup()
+    mocks.place.mockRejectedValueOnce(new ApiError('binder is full', 409))
+    await gaps.fill(7)
+    expect(gaps.error.value).toBe('binder is full')
+    mocks.fillAll.mockResolvedValueOnce({
+      filled: 1,
+      remaining: 0,
+      positions: [7],
+      binder: detail(),
+    })
+    await gaps.fillAll()
+    expect(gaps.error.value).toBe('')
+    expect(gaps.placement.error.value).toBe('')
+    expect(gaps.notice.value).toBe('Filled 1 gap from your collection.')
+
+    mocks.place.mockRejectedValueOnce(new ApiError('binder is full', 409))
+    await gaps.fill(7)
+    mocks.clear.mockResolvedValueOnce(detail())
+    await gaps.clear(7)
+    expect(gaps.error.value).toBe('')
+  })
+
+  it('drops a stale clear error once a gap placement starts', async () => {
+    const gaps = setup()
+    mocks.clear.mockRejectedValueOnce(new ApiError('not reserved', 404))
+    await gaps.clear(3)
+    expect(gaps.error.value).toBe('not reserved')
+    mocks.place.mockResolvedValueOnce({ positions: [7], added_to_collection: 0, binder: detail() })
+    await gaps.fill(7)
+    expect(gaps.error.value).toBe('')
+    expect(gaps.notice.value).toBe('Added Blue Drake to slot 8.')
   })
 
   it('clears one gap or all of them', async () => {

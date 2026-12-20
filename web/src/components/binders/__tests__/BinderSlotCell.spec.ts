@@ -147,7 +147,7 @@ describe('BinderSlotCell', () => {
 
   it('ghosts a reserved pocket with its number and name, and offers place / clear', async () => {
     const card = makeCard('drake', { name: 'Blue Drake', collector_number: '2' })
-    const wrapper = await render({ reserved: { position: 4, card, fillable: false } })
+    const wrapper = await render({ reserved: { position: 4, card, fill_copy: null } })
     const trigger = wrapper.get('[data-reserved]')
     expect(trigger.attributes('aria-label')).toBe('Gap for #2 Blue Drake — Slot 5, actions')
     expect(wrapper.text()).toContain('#2 Blue Drake')
@@ -159,7 +159,9 @@ describe('BinderSlotCell', () => {
 
   it('marks a reserved pocket the collection can fill', async () => {
     const card = makeCard('drake', { name: 'Blue Drake', collector_number: '2' })
-    const wrapper = await render({ reserved: { position: 4, card, fillable: true } })
+    const wrapper = await render({
+      reserved: { position: 4, card, fill_copy: { card_id: card.id, foil: false } },
+    })
     const trigger = wrapper.get('[data-reserved]')
     expect(trigger.attributes('aria-label')).toBe(
       'Gap for #2 Blue Drake — Slot 5, in your collection, actions',
@@ -171,7 +173,7 @@ describe('BinderSlotCell', () => {
 
   it('a reserved pocket still takes a picked-up card', async () => {
     const card = makeCard('drake', { name: 'Blue Drake' })
-    const wrapper = await render({ reserved: { position: 4, card, fillable: false }, moving: 1 })
+    const wrapper = await render({ reserved: { position: 4, card, fill_copy: null }, moving: 1 })
     await wrapper.get('button[aria-label="Move here — Slot 5"]').trigger('click')
     expect(wrapper.emitted('drop')).toEqual([[4]])
   })

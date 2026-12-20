@@ -151,9 +151,9 @@ test.describe('binder gaps', () => {
     const added: string[] = []
     try {
       // Two of its gaps' cards arrive in the collection.
-      const gaps = (binder.reserved as { card: { id: string }; fillable: boolean }[]).filter(
-        (r) => !r.fillable,
-      )
+      const gaps = (
+        binder.reserved as { card: { id: string }; fill_copy: { card_id: string } | null }[]
+      ).filter((r) => !r.fill_copy)
       test.skip(gaps.length < 2, 'the seeded collection already holds the dummy set')
       for (const gap of gaps.slice(0, 2)) {
         const res = await request.post(`/api/collection/mtg/cards/${gap.card.id}/adjust`, {

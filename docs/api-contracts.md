@@ -3063,12 +3063,14 @@ summary: BinderSummary, slots: BinderSlot[], reserved: BinderReservedSlot[], cre
 updated_at }`; `BinderSummary = { card_count, value_usd, unpriced_count, missing_count,
 reserved_count, fillable_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
 `reserved_count` = `reserved.length`, `null` publicly; `fillable_count` = the reserved slots
-`…/reservations/fill` would fill right now — the same planner, a dry run — `0` for a standalone
-binder, `null` publicly); `BinderSlot = { position, foil, card: Card | null, price_usd,
+`…/reservations/fill` would fill right now — the same planner, a dry run, = the non-null
+`fill_copy`s — `0` for a standalone binder, `null` publicly); `BinderSlot = { position, foil, card: Card | null, price_usd,
 missing_from_collection }` ordered by position (`card` `null` = the catalog row is gone;
-`price_usd` at the slot's finish); `BinderReservedSlot = { position, card: Card, fillable }`
-ordered by position (`fillable`: the fill would place a copy here — always `false` in a
-standalone binder) — **always `[]` on a public read**; a reservation whose card is gone is left
+`price_usd` at the slot's finish); `BinderReservedSlot = { position, card: Card, fill_copy:
+BinderFillCopy | null }` ordered by position (`fill_copy` = `{ card_id, foil }`: the copy the
+fill would place here — `card_id` the printing's external id, as a placement item takes it,
+which may be another printing of the gap's grid row (a held foil-★ for its base); `null` when
+the collection has no free copy, and always in a standalone binder) — **always `[]` on a public read**; a reservation whose card is gone is left
 out but still holds its slot (and the fill skips it).
 
 **Reserved slots** are the gaps an import leaves (`leave_gaps: true`) for cards the owner

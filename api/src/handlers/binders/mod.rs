@@ -63,9 +63,9 @@ mod write;
 pub use cards::{move_binder_card, place_binder_cards, remove_binder_card};
 pub use containing::binders_containing_card;
 pub use dto::{
-    BinderDetail, BinderPreviewCard, BinderReservedSlot, BinderResponse, BinderSlot, BinderSummary,
-    CardBinderRef, CreateBinderRequest, FillBinderReservationsResponse, MoveBinderCardRequest,
-    PlaceBinderCardsRequest, PlaceBinderCardsResponse, UpdateBinderRequest,
+    BinderDetail, BinderFillCopy, BinderPreviewCard, BinderReservedSlot, BinderResponse,
+    BinderSlot, BinderSummary, CardBinderRef, CreateBinderRequest, FillBinderReservationsResponse,
+    MoveBinderCardRequest, PlaceBinderCardsRequest, PlaceBinderCardsResponse, UpdateBinderRequest,
 };
 pub use fill::fill_binder_reservations;
 pub use import::{import_binder, preview_binder_import};

@@ -21,7 +21,7 @@ use crate::handlers::shared::{CardResponse, DataBody, require_game};
 use crate::state::AppState;
 
 use super::allocation::{allocated_rows, missing_slot_ids, owned_counts};
-use super::fill::{fillable_slots, gaps_of};
+use super::fill::fill_copies;
 use super::reservations::reserved_with_cards;
 use super::{
     BINDER_PREVIEW_CARDS, BinderDetail, BinderPreviewCard, BinderReservedSlot, BinderResponse,
@@ -291,31 +291,26 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
         .collect();
 
     // The owner's reserved slots (never public: in a linked binder a gap says what the
-    // owner lacks). An orphaned reservation — its card gone — is left out. Each is flagged
-    // `fillable` by the fill route's own planner, run unlocked (linked + any gap only).
+    // owner lacks). An orphaned reservation — its card gone — is left out. Each carries the
+    // copy the fill route's own planner would place there (`fill_copy`), run unlocked (linked
+    // + any gap only).
     let (reserved, fillable_count) = match viewer {
         BinderViewer::Public => (Vec::new(), None),
         BinderViewer::Owner => {
             let rows = reserved_with_cards(db, binder.id).await?;
-            let fillable: HashSet<i32> = fillable_slots(db, binder, &gaps_of(&rows), false)
-                .await?
-                .into_iter()
-                .map(|(position, _)| position)
-                .collect();
+            let mut copies = fill_copies(db, binder, &rows).await?;
             let reserved: Vec<BinderReservedSlot> = rows
                 .into_iter()
                 .filter_map(|(slot, card)| {
                     card.map(|c| BinderReservedSlot {
                         position: slot.position,
                         card: CardResponse::from(c),
-                        fillable: fillable.contains(&slot.position),
+                        fill_copy: copies.remove(&slot.position),
                     })
                 })
                 .collect();
-            (
-                reserved,
-                Some(i64::try_from(fillable.len()).unwrap_or(i64::MAX)),
-            )
+            let fillable = reserved.iter().filter(|r| r.fill_copy.is_some()).count();
+            (reserved, Some(i64::try_from(fillable).unwrap_or(i64::MAX)))
         }
     };
     let reserved_count = match viewer {

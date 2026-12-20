@@ -2320,10 +2320,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   released there), and it **never sets `add_to_collection`** — it adds nothing to the
   collection and pays no collection bump. **Linked only** (a standalone binder is a 422);
   nothing fillable is a `200` with `filled: 0` and nothing written (rolled back — not even the
-  lock's `updated_at`). The owner's detail carries its dry run — `summary.fillable_count` and
-  `reserved[].fillable` from **the same `fillable_slots`**, unlocked, queried only for a linked
-  binder with a gap (`0`/`false` standalone, like `missing_count`) — and the **public read never
-  does** (`fillable_count: null`, `reserved: []`: collection-derived). Per-user **`Import`**
+  lock's `updated_at`). The owner's detail carries its dry run — each gap's `reserved[].fill_copy`
+  (the exact copy the fill would place there: `{ card_id, foil }`, the printing's external id —
+  a held ★ for its base's gap — looked up only for a grid-row fallback; `null` when none) and
+  `summary.fillable_count` (= the non-null `fill_copy`s) from **the same `fillable_slots`**
+  (`fill::fill_copies`), unlocked, queried only for a linked binder with a gap (`0`/`null`
+  standalone, like `missing_count`) — and the **public read never does** (`fillable_count:
+  null`, `reserved: []`: collection-derived). Per-user **`Import`**
   class (`UserRoute::from_path`, `…/reservations/fill`). The SPA's "Fill N gaps"
   (`BinderFillGaps.vue`, `useBinderReservations().fillAll`) shows only the server's count and
   confirms first; the detail is `staleTime: 0`, so a collection edit elsewhere refreshes it.
@@ -2338,9 +2341,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   exact request the yes was asked about (a snapshot of spec + target; any change to either drops
   it), and the dry run feeding that decision is only ever the live form's (`plan` is null and
   submit/yes blocked while it is mid-debounce or fetching). A reserved pocket's "Place this
-  card" is the ordinary placement (its consent included; in a linked binder an uncovered finish
+  card" is the ordinary placement at that pocket, sent without `add_to_collection` (its consent
+  included): a gap with a `fill_copy` places exactly that printing and finish (a held ★ for
+  its base — what the pocket's "In collection" promised; no other finish tried, and a
+  collection that changed meanwhile gets the usual yes), never the fill route (the `Import`
+  class); one without places the gap's own card, and in a linked binder an uncovered finish
   tries the printing's other finish once before asking, the yes for the finish first
-  intended). A pick into a slot the user didn't choose goes out **without a `position`** — the
+  intended. A pick into a slot the user didn't choose goes out **without a `position`** — the
   server's own rule places it (its grid identity's gap, else the lowest free slot), never a
   client copy of that rule — and the slot is read off the answer; a clicked pocket is sent as
   that position and wins, and the next free slot skips gaps.

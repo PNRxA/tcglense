@@ -1,6 +1,6 @@
 //! Filling a linked binder's **reserved slots** from the collection
 //! (`POST …/{binder_id}/reservations/fill`), and the dry run of it the owner's detail carries
-//! (`summary.fillable_count`, `reserved[].fillable`).
+//! (`summary.fillable_count`, `reserved[].fill_copy`).
 //!
 //! The cover is the import's, never a second definition: the collection's **free** copies are
 //! [`import::inventory`] (owned − allocated across every linked binder; a held foil-★ shares
@@ -15,10 +15,13 @@
 //! `add_to_collection`: a fill places only copies the collection already has free, so it adds
 //! nothing and pays no collection bump. The detail's count is the same function, unlocked.
 
+use std::collections::HashMap;
+
 use axum::{Json, extract::State};
-use sea_orm::ConnectionTrait;
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::auth::extractor::WritableUser;
+use crate::entities::prelude::Card;
 use crate::entities::{binder, binder_reservation, card};
 use crate::error::AppError;
 use crate::extract::Path;
@@ -31,7 +34,10 @@ use super::cards::place_in;
 use super::import::{Inventory, Want, inventory};
 use super::read::{BinderViewer, binder_detail};
 use super::reservations::reserved_with_cards;
-use super::{FillBinderReservationsResponse, begin_binder_write, now};
+use super::{BinderFillCopy, FillBinderReservationsResponse, begin_binder_write, now};
+
+/// Card ids per `IN (…)` read, well under SQLite's bind limit.
+const IDS_PER_READ: usize = 500;
 
 /// The gaps the fill can cover: one per reservation whose card still resolves, `(position,
 /// want)` in the rows' order (ascending position). An orphan — its card gone — is skipped and
@@ -80,6 +86,52 @@ pub(super) async fn fillable_slots<C: ConnectionTrait>(
     let wants: Vec<Want> = gaps.iter().map(|(_, want)| *want).collect();
     let mut stock = inventory(conn, binder.user_id, &binder.game, &wants, lock).await?;
     Ok(plan_fill(gaps, &mut stock))
+}
+
+/// The detail's dry run: the copy the fill would place in each of `rows`' gaps right now,
+/// keyed by position, as the wire names it (the printing's external id — the planner's key is
+/// the internal one; a grid-row fallback, a held ★ for its base, is looked up). Unlocked.
+pub(super) async fn fill_copies<C: ConnectionTrait>(
+    conn: &C,
+    binder: &binder::Model,
+    rows: &[(binder_reservation::Model, Option<card::Model>)],
+) -> Result<HashMap<i32, BinderFillCopy>, AppError> {
+    let fills = fillable_slots(conn, binder, &gaps_of(rows), false).await?;
+    // The gaps' own cards name most copies; only a fallback printing needs a query.
+    let mut external: HashMap<i32, String> = rows
+        .iter()
+        .filter_map(|(_, card)| card.as_ref().map(|c| (c.id, c.external_id.clone())))
+        .collect();
+    let unknown: Vec<i32> = fills
+        .iter()
+        .map(|(_, (card_id, _))| *card_id)
+        .filter(|id| !external.contains_key(id))
+        .collect();
+    for chunk in unknown.chunks(IDS_PER_READ) {
+        let found: Vec<(i32, String)> = Card::find()
+            .select_only()
+            .column(card::Column::Id)
+            .column(card::Column::ExternalId)
+            .filter(card::Column::Id.is_in(chunk.iter().copied()))
+            .into_tuple()
+            .all(conn)
+            .await?;
+        external.extend(found);
+    }
+    Ok(fills
+        .into_iter()
+        .filter_map(|(position, (card_id, foil))| {
+            external.get(&card_id).map(|external_id| {
+                (
+                    position,
+                    BinderFillCopy {
+                        card_id: external_id.clone(),
+                        foil,
+                    },
+                )
+            })
+        })
+        .collect())
 }
 
 /// Fill reserved slots from collection
@@ -162,9 +214,8 @@ pub async fn fill_binder_reservations(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
+    use crate::test_support::card_model;
 
     fn want(card_id: i32, grid_id: i32) -> Want {
         Want {
@@ -206,6 +257,50 @@ mod tests {
             &HashMap::new(),
         );
         assert_eq!(plan_fill(&gaps, &mut stock), [(1, (50, true))]);
+    }
+
+    fn reservation(position: i32, card_id: i32) -> binder_reservation::Model {
+        binder_reservation::Model {
+            id: position + 1,
+            binder_id: 1,
+            position,
+            card_id,
+            created_at: chrono::DateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn two_gaps_for_one_printing_take_the_regular_copy_first_then_the_foil() {
+        let rows = [
+            (reservation(0, 7), Some(card_model(7))),
+            (reservation(1, 7), Some(card_model(7))),
+        ];
+        let mut stock = Inventory::new(
+            &[(7, 7)],
+            &HashMap::from([((7, false), 1), ((7, true), 1)]),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            plan_fill(&gaps_of(&rows), &mut stock),
+            [(0, (7, false)), (1, (7, true))]
+        );
+    }
+
+    #[test]
+    fn an_orphaned_reservation_is_no_gap() {
+        // The reservation at 3 lost its catalog row; only 5 is a gap.
+        let rows = [
+            (reservation(3, 99), None),
+            (reservation(5, 7), Some(card_model(7))),
+        ];
+        let gaps = gaps_of(&rows);
+        assert_eq!(
+            gaps.iter()
+                .map(|(position, _)| *position)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+        assert_eq!(gaps[0].1.card_id, 7);
     }
 
     #[test]

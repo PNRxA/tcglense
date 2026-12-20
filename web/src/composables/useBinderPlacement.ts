@@ -23,7 +23,11 @@ import { nextFreeSlot, usedPositions } from '@/lib/binderPages'
 // clicked — or a run continuing past the lowest free slot — is sent as that position and wins.
 
 export interface PendingPlacement {
+  /** The card placed — it names the placement in the notice and the consent. */
   card: Card
+  /** The printing actually sent, when it isn't `card` itself: a gap's `fill_copy` (a held
+   * foil-★ for its base — the same printed card, so `card` still names it). */
+  cardId?: string
   foil: boolean
   /** The slot asked for; null = the server's choice (the printing's gap, else the lowest free). */
   position: number | null
@@ -35,6 +39,8 @@ export interface PlaceOptions {
   /** On a `not_in_collection` refusal, try once more in the other finish before asking (a free
    * copy in that finish may cover it); a consent, if still needed, is for `foil` as asked. */
   orOtherFinish?: boolean
+  /** Send this printing instead of `card.id` (see `PendingPlacement.cardId`). */
+  cardId?: string
 }
 
 export function useBinderPlacement(game: Ref<string>, binder: Ref<BinderDetail | undefined>) {
@@ -68,7 +74,10 @@ export function useBinderPlacement(game: Ref<string>, binder: Ref<BinderDetail |
     addToCollection: boolean,
   ): Promise<Attempt> {
     error.value = ''
-    const item: PlaceBinderCardItem = { card_id: pending.card.id, foil: pending.foil }
+    const item: PlaceBinderCardItem = {
+      card_id: pending.cardId ?? pending.card.id,
+      foil: pending.foil,
+    }
     if (pending.position != null) item.position = pending.position
     try {
       const res = await mutation.mutateAsync({
@@ -137,6 +146,7 @@ export function useBinderPlacement(game: Ref<string>, binder: Ref<BinderDetail |
     }
     notice.value = ''
     const pending: PendingPlacement = { card, foil, position }
+    if (opts.cardId != null) pending.cardId = opts.cardId
     const alternate = opts.orOtherFinish ? { ...pending, foil: !foil } : undefined
     return send(pending, false, alternate)
   }

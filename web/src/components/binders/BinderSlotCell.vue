@@ -40,7 +40,7 @@ import {
 // Reserved (an import's gap, owner only — the public read carries none, so never an `owned`
 // chip): a dimmed, greyed ghost of the card it waits for, in a dashed pocket, numbered — its
 // menu places that card here (the normal placement flow), puts another card here instead, or
-// clears the gap. A gap the collection has a free copy for (`reserved.fillable`, the server's
+// clears the gap. A gap the collection has a free copy for (`reserved.fill_copy`, the server's
 // dry run of "Fill N gaps") gets a success-toned border and an "In collection" chip.
 const props = defineProps<{
   game: string
@@ -85,7 +85,7 @@ const ghostPath = computed(() =>
 const ghostLabel = computed(() =>
   ghost.value ? `#${ghost.value.collector_number} ${ghost.value.name}` : '',
 )
-const fillable = computed(() => !!ghost.value && !!props.reserved?.fillable)
+const fillable = computed(() => !!ghost.value && !!props.reserved?.fill_copy)
 const ghostAria = computed(
   () =>
     `Gap for ${ghostLabel.value} — ${label.value}${fillable.value ? ', in your collection' : ''}, actions`,
