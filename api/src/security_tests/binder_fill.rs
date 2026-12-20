@@ -5,7 +5,9 @@
 //! gap's `fill_copy` names that ★, foil), the filled reservations end and the rest stay, the
 //! count and the per-gap copies agree with the real fill before and after, the collection (and its analytics version) never moves, nothing fillable is a `200`
 //! with `filled: 0`, a standalone binder is a 422, a foreign binder a 404, a read-only key a
-//! 403, and the public read carries no `fillable_count`.
+//! 403, and the public read carries no `fillable_count`. A gap reserved by hand
+//! (`POST …/reservations`) fills exactly like an import's in a linked binder; in a standalone
+//! binder it is never fillable (`fillable_count: 0`, `fill_copy: null`, the fill a 422).
 //!
 //! Drives the real router over the seeded dummy catalog (set `dmu`: printings `0001`–`0013`).
 
@@ -291,4 +293,114 @@ async fn the_fill_refuses_standalone_foreign_and_read_only_and_is_a_no_op_withou
     )
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+async fn reserve(app: &TestApp, token: &str, binder: i64, items: Value) -> (StatusCode, Value) {
+    call(
+        app,
+        "POST",
+        &format!("/api/binders/mtg/{binder}/reservations"),
+        token,
+        json!({ "items": items }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_hand_reserved_gap_fills_like_an_imports_in_a_linked_binder_only() {
+    let app = test_app_with_catalog().await;
+    let star = insert_folded_star(&app, 3).await;
+    let email = "handfill@example.com";
+    let (access, _) = register(&app, email, PW).await;
+    let user = user_id(&app, email).await;
+    // Held: one 0005 and a foil ★ of 0003.
+    adjust(&app, &access, &dmu(5), 1).await;
+    let (status, out) = call(
+        &app,
+        "POST",
+        &format!("/api/collection/mtg/cards/{star}/adjust"),
+        &access,
+        json!({ "foil_quantity_delta": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+
+    // Linked: gaps reserved by hand (no import) for 0005 at 7 and for the ★ at 2 — which
+    // stores its base's grid row, like an import's gap — and for 0006 (not held) at 4.
+    let id = id_of(&create_binder(&app, &access, json!({ "name": "Hand", "linked": true })).await);
+    let (status, out) = reserve(
+        &app,
+        &access,
+        id,
+        json!([
+            { "card_id": dmu(5), "position": 7 },
+            { "card_id": star, "position": 2 },
+            { "card_id": dmu(6), "position": 4 },
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    // The reserve's own answer already carries the dry run.
+    assert_eq!(out["binder"]["summary"]["fillable_count"], 2);
+    assert_eq!(
+        fill_copies(&out["binder"]),
+        [
+            (2, json!({ "card_id": star, "foil": true })),
+            (7, json!({ "card_id": dmu(5), "foil": false })),
+        ]
+    );
+
+    // Re-reserving slot 7 for a card not held ends its old gap: one fillable left.
+    let (status, out) = reserve(
+        &app,
+        &access,
+        id,
+        json!([{ "card_id": dmu(8), "position": 7 }]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(fillable_positions(&out["binder"]), [2]);
+    assert_eq!(reservation_rows(&app, id).await, 3);
+    // … and back: 0005 again at 7.
+    let (status, out) = reserve(
+        &app,
+        &access,
+        id,
+        json!([{ "card_id": dmu(5), "position": 7 }]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(fillable_positions(&out["binder"]), [2, 7]);
+
+    let version = collection_version(&app, user).await;
+    let (status, out) = fill(&app, &access, id).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(out["filled"], 2);
+    assert_eq!(out["remaining"], 1);
+    assert_eq!(out["positions"], json!([2, 7]));
+    let binder = &out["binder"];
+    assert_eq!(slot_positions(binder), [2, 7]);
+    assert_eq!(slot_cards(binder), [star.clone(), dmu(5)]);
+    assert_eq!(slot_at(binder, 2)["foil"], true);
+    assert_eq!(reserved_positions(binder), [4]);
+    assert_eq!(binder["summary"]["fillable_count"], 0);
+    assert_eq!(binder["summary"]["missing_count"], 0);
+    assert_eq!(collection_version(&app, user).await, version);
+    assert_eq!(owned(&app, &access, &dmu(5)).await, (1, 0));
+
+    // Standalone: a hand-reserved gap for a held, free card is never fillable — the detail
+    // counts 0, no `fill_copy`, and the fill is the 422 with the gap kept.
+    let standalone =
+        id_of(&create_binder(&app, &access, json!({ "name": "S", "linked": false })).await);
+    adjust(&app, &access, &dmu(10), 1).await;
+    let (status, out) = reserve(&app, &access, standalone, json!([{ "card_id": dmu(10) }])).await;
+    assert_eq!(status, StatusCode::OK, "{out:?}");
+    assert_eq!(out["binder"]["summary"]["fillable_count"], 0);
+    assert_eq!(out["binder"]["reserved"][0]["fill_copy"], Value::Null);
+    let detail = get_binder(&app, &access, standalone).await;
+    assert_eq!(detail["summary"]["reserved_count"], 1);
+    assert!(fill_copies(&detail).is_empty());
+    let (status, out) = fill(&app, &access, standalone).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{out:?}");
+    assert_eq!(reservation_rows(&app, standalone).await, 1);
 }

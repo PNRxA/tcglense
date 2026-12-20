@@ -27,10 +27,11 @@
 //!
 //! A set or a sealed product's guaranteed contents can be laid out in one request
 //! ([`import`] — also on create), optionally leaving **reserved** slots for the cards the
-//! owner doesn't have yet ([`reservations`], their own table: a reservation is never a copy).
-//! Once the owner has more of those cards, [`fill`] places the collection's free copies into
-//! their reserved slots in one request (linked only; it never adds to the collection) — the
-//! owner's detail carries its dry-run count (`summary.fillable_count`).
+//! owner doesn't have yet; the owner can also reserve a slot by hand ([`reservations`], their
+//! own table: a reservation is never a copy). Once the owner has more of those cards, [`fill`]
+//! places the collection's free copies into the reserved slots — an import's or a hand-reserved
+//! one alike — in one request (linked only; it never adds to the collection) — the owner's
+//! detail carries its dry-run count (`summary.fillable_count`).
 //!
 //! Per-binder public sharing (`is_public`, like a deck's) is the read-only mirror in
 //! `handlers::sharing::binders`. Every route here is in the router's `private` group
@@ -65,12 +66,13 @@ pub use containing::binders_containing_card;
 pub use dto::{
     BinderDetail, BinderFillCopy, BinderPreviewCard, BinderReservedSlot, BinderResponse,
     BinderSlot, BinderSummary, CardBinderRef, CreateBinderRequest, FillBinderReservationsResponse,
-    MoveBinderCardRequest, PlaceBinderCardsRequest, PlaceBinderCardsResponse, UpdateBinderRequest,
+    MoveBinderCardRequest, PlaceBinderCardsRequest, PlaceBinderCardsResponse,
+    ReserveBinderSlotsRequest, ReserveBinderSlotsResponse, UpdateBinderRequest,
 };
 pub use fill::fill_binder_reservations;
 pub use import::{import_binder, preview_binder_import};
 pub use read::{get_binder, list_binders};
-pub use reservations::{clear_binder_reservation, clear_binder_reservations};
+pub use reservations::{clear_binder_reservation, clear_binder_reservations, reserve_binder_slots};
 pub use write::{create_binder, delete_binder, update_binder};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
@@ -80,7 +82,9 @@ pub use containing::__path_binders_containing_card;
 pub use fill::__path_fill_binder_reservations;
 pub use import::{__path_import_binder, __path_preview_binder_import};
 pub use read::{__path_get_binder, __path_list_binders};
-pub use reservations::{__path_clear_binder_reservation, __path_clear_binder_reservations};
+pub use reservations::{
+    __path_clear_binder_reservation, __path_clear_binder_reservations, __path_reserve_binder_slots,
+};
 pub use write::{__path_create_binder, __path_delete_binder, __path_update_binder};
 
 // The shaping cores the public mirror (`handlers::sharing::binders`) reads through, so a

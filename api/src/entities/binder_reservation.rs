@@ -2,8 +2,9 @@ use sea_orm::entity::prelude::*;
 
 /// SeaORM entity for the `binder_reservations` table.
 ///
-/// **One row is one reserved, empty slot** of a binder — a gap a set/product import left for
-/// a card the owner doesn't have yet (`handlers::binders::import`). It is deliberately **not**
+/// **One row is one reserved, empty slot** of a binder — a gap for a card the owner doesn't have
+/// yet, left by a set/product import (`handlers::binders::import`) or reserved by hand
+/// (`handlers::binders::reservations`; the same row — there is no kind). It is deliberately **not**
 /// a `binder_cards` row: a reservation is not a copy, so every copy reader (counts, value, the
 /// linked allocation, the containing lookup, the list previews) never sees it. A slot is
 /// filled **xor** reserved **xor** empty: anything landing on a reserved slot (an

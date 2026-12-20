@@ -98,8 +98,8 @@ pub struct BinderSummary {
     pub fillable_count: Option<i64>,
 }
 
-/// A reserved, empty slot: a gap a set/product import left for a printing the owner doesn't
-/// have yet. Not a copy — it counts toward nothing but itself, and the first copy of that
+/// A reserved, empty slot: a gap for a printing the owner doesn't have yet — left by a
+/// set/product import or reserved by hand (`POST …/reservations`). Not a copy — it counts toward nothing but itself, and the first copy of that
 /// printing placed without a position (or any card placed or moved onto it) takes it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -174,6 +174,15 @@ pub struct FillBinderReservationsResponse {
     pub filled: i64,
     /// Reserved slots left (`binder.summary.reserved_count`).
     pub remaining: i64,
+    pub positions: Vec<i32>,
+    pub binder: BinderDetail,
+}
+
+/// The result of reserving slots by hand: the slots reserved (in request order) and the binder
+/// as it now stands. A reservation is not a copy, so nothing is ever added to the collection.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ReserveBinderSlotsResponse {
     pub positions: Vec<i32>,
     pub binder: BinderDetail,
 }
@@ -287,6 +296,27 @@ pub struct PlaceBinderCardsRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub add_to_collection: Option<bool>,
+}
+
+/// One slot to reserve: the card (external id) of the binder's game the gap waits for, and
+/// optionally the slot (absent = the lowest slot neither filled nor reserved).
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct ReserveBinderSlotItem {
+    pub card_id: String,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub position: Option<i32>,
+}
+
+/// Body of `POST /api/binders/{game}/{binder_id}/reservations`: 1–100 slots, reserved all or
+/// nothing. Works in a linked and a standalone binder alike — a gap is not a copy.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct ReserveBinderSlotsRequest {
+    pub items: Vec<ReserveBinderSlotItem>,
 }
 
 /// Body of `POST /api/binders/{game}/{binder_id}/cards/move`: move the copy at `from` to

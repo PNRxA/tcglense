@@ -2,6 +2,11 @@
 //! (`POST …/{binder_id}/reservations/fill`), and the dry run of it the owner's detail carries
 //! (`summary.fillable_count`, `reserved[].fill_copy`).
 //!
+//! A gap is any `binder_reservations` row — one an import left or one reserved by hand
+//! (`reservations::reserve_binder_slots`); both store the card's grid row, so the fill reads
+//! them alike. A standalone binder may hold reservations too (by hand), but never reads the
+//! collection: its fill is a `422` and its dry run empty.
+//!
 //! The cover is the import's, never a second definition: the collection's **free** copies are
 //! [`import::inventory`] (owned − allocated across every linked binder; a held foil-★ shares
 //! its base's grid row), covered by `Inventory::cover` (every gap's exact printing first, then

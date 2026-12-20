@@ -7,12 +7,13 @@ import { useBinderPlacement } from '@/composables/useBinderPlacement'
 import { ApiError, type BinderDetail } from '@/lib/api'
 import { placeableFinishes } from '@/lib/binderPages'
 
-// The owner's reserved pockets (an import's gaps): "Place this card" puts a copy into the gap
-// through the normal placement flow — the copy the server's dry run named for it
-// (`reserved[].fill_copy`, possibly a held foil-★ for its base) when there is one, else the
-// printing the gap waits for — through its own `useBinderPlacement`, so a linked binder that
-// can't cover the copy stops at the same explicit collection yes (`placement.confirm`) — and "Clear gap" / "Clear all gaps" end reservations without touching
-// any card. Moving a card onto a gap is the editor's ordinary move (the server ends the gap).
+// The owner's reserved pockets (gaps, an import's or reserved by hand): "Place this card" puts
+// a copy into the gap through the normal placement flow — the copy the server's dry run named
+// for it (`reserved[].fill_copy`, possibly a held foil-★ for its base) when there is one, else
+// the printing the gap waits for — through its own `useBinderPlacement`, so a linked binder
+// that can't cover the copy stops at the same explicit collection yes (`placement.confirm`) —
+// and "Clear gap" / "Clear all gaps" end reservations without touching any card. Moving a card
+// onto a gap is the editor's ordinary move (the server ends the gap).
 // "Fill N gaps" (linked binders) fills every gap the collection has a free copy for in one
 // request — the count is the server's own dry run (`summary.fillable_count`), never a client
 // copy of the cover, and it never adds to the collection, so it needs no collection yes.

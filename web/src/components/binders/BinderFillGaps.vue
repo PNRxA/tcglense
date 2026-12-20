@@ -12,12 +12,13 @@ import {
 import type { BinderDetail } from '@/lib/api'
 
 // "Fill N gaps" on the owner's linked binder: a callout saying how many of the reserved pockets
-// the collection can fill right now (`summary.fillable_count`, the server's dry run of the fill)
-// with the action, and its confirmation — what the fill does and doesn't do. Renders nothing
-// when no gap is fillable (a standalone binder's count is 0). The fill itself is the caller's
-// (`useBinderReservations().fillAll`). The dialog words the counts as they were when it opened:
-// a successful fill updates the binder before the close animation ends, so the live count
-// would flash "Fill 0 gaps"; the callout reads the live count.
+// (an import's gaps or ones reserved by hand, alike) the collection can fill right now
+// (`summary.fillable_count`, the server's dry run of the fill) with the action, and its
+// confirmation — what the fill does and doesn't do. Renders nothing when no gap is fillable (a
+// standalone binder's count is 0, even with hand-reserved gaps). The fill itself is the
+// caller's (`useBinderReservations().fillAll`). The dialog words the counts as they were when
+// it opened: a successful fill updates the binder before the close animation ends, so the live
+// count would flash "Fill 0 gaps"; the callout reads the live count.
 const props = defineProps<{ binder: BinderDetail; busy?: boolean }>()
 const open = defineModel<boolean>('open', { default: false })
 const emit = defineEmits<{ confirm: [] }>()

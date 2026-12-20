@@ -11,6 +11,8 @@ import type {
   PlaceBinderCardItem,
   PlaceBinderCardsResponse,
   PreviewBinderImportRequest,
+  ReserveBinderSlotItem,
+  ReserveBinderSlotsResponse,
   UpdateBinderRequest,
 } from './generated'
 
@@ -48,6 +50,9 @@ export type {
   PlaceBinderCardsRequest,
   PlaceBinderCardsResponse,
   PreviewBinderImportRequest,
+  ReserveBinderSlotItem,
+  ReserveBinderSlotsRequest,
+  ReserveBinderSlotsResponse,
   UpdateBinderRequest,
 } from './generated'
 
@@ -161,6 +166,22 @@ export function previewBinderImport(
   return request<BinderImportPlan>(`${base(game)}/import/preview`, {
     method: 'POST',
     body,
+    token,
+  })
+}
+
+/** Reserve gaps by hand, all or nothing: each slot waits for its card (a filled slot is a
+ * `409`; an already reserved one is re-reserved for the new card). A gap is not a copy — it
+ * never touches the collection, linked binder or not. */
+export function reserveBinderSlots(
+  token: string,
+  game: string,
+  binderId: number,
+  items: ReserveBinderSlotItem[],
+): Promise<ReserveBinderSlotsResponse> {
+  return request<ReserveBinderSlotsResponse>(`${binderBase(game, binderId)}/reservations`, {
+    method: 'POST',
+    body: { items },
     token,
   })
 }

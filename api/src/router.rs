@@ -34,7 +34,7 @@ use crate::{
             binders_containing_card, clear_binder_reservation, clear_binder_reservations,
             create_binder, delete_binder, fill_binder_reservations, get_binder, import_binder,
             list_binders, move_binder_card, place_binder_cards, preview_binder_import,
-            remove_binder_card, update_binder,
+            remove_binder_card, reserve_binder_slots, update_binder,
         },
         cache::{
             conditional_request_layer, no_store_layer, public_cache_layer,
@@ -677,9 +677,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         // A set's / sealed product's contents in one request (the per-user Import class, by
         // path), its dry run (Analytics; the static `import` segment wins over `{binder_id}`),
-        // and the reserved gaps an import leaves (clearing them General; filling them from the
-        // collection the Import class, by path — up to the slot cap in one transaction; the
-        // static `fill` segment wins over `{position}`, so `DELETE …/reservations/fill` is a 405).
+        // and the reserved gaps — an import's or reserved by hand (reserving and clearing them
+        // General; filling them from the collection the Import class, by path — up to the slot
+        // cap in one transaction; the static `fill` segment wins over `{position}`, so `DELETE
+        // …/reservations/fill` is a 405).
         .route(
             "/api/binders/{game}/import/preview",
             post(preview_binder_import),
@@ -690,7 +691,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/binders/{game}/{binder_id}/reservations",
-            delete(clear_binder_reservations),
+            post(reserve_binder_slots).delete(clear_binder_reservations),
         )
         .route(
             "/api/binders/{game}/{binder_id}/reservations/fill",

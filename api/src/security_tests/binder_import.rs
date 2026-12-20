@@ -70,7 +70,7 @@ pub(super) fn slot_cards(detail: &Value) -> Vec<String> {
         .collect()
 }
 
-fn reserved_card_at(detail: &Value, position: i64) -> String {
+pub(super) fn reserved_card_at(detail: &Value, position: i64) -> String {
     detail["reserved"]
         .as_array()
         .expect("reserved")

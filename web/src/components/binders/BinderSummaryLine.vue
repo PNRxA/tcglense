@@ -7,9 +7,9 @@ import { binderInk, normalizeBinderColor } from '@/lib/binderColor'
 import { filledPageCount, usedPositions } from '@/lib/binderPages'
 
 // A binder page's header facts: the colour swatch and kind/public chips, then the counts, the
-// gaps an import left (owner only) and the value — and, on the owner's linked binder, how many
-// copies the collection no longer covers, with what that means. The public page passes a detail
-// whose `missing_count`/`reserved_count` are null, so neither renders there.
+// gaps (an import's or reserved by hand; owner only) and the value — and, on the owner's linked
+// binder, how many copies the collection no longer covers, with what that means. The public
+// page passes a detail whose `missing_count`/`reserved_count` are null, so neither renders there.
 const props = defineProps<{ binder: BinderDetail; readonly?: boolean }>()
 const money = useCurrency()
 const value = computed(() => money.formatUsd(props.binder.summary.value_usd))

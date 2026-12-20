@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use axum::{Json, extract::State};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect,
+    Set,
+};
 
 use crate::analytics_cache::HoldingsSurface;
 use crate::auth::extractor::WritableUser;
@@ -69,47 +72,12 @@ pub async fn place_binder_cards(
     require_game(&game)?;
     let add_to_collection = payload.add_to_collection.unwrap_or(false);
     let items = payload.items;
-    if items.is_empty() || items.len() > MAX_PLACE_ITEMS {
-        return Err(AppError::Validation(format!(
-            "place between 1 and {MAX_PLACE_ITEMS} cards at a time"
-        )));
-    }
-    let mut requested: HashSet<i32> = HashSet::new();
-    for item in &items {
-        if let Some(position) = item.position {
-            validate_position(position, "position")?;
-            if !requested.insert(position) {
-                return Err(AppError::Validation(format!(
-                    "position {position} is requested twice"
-                )));
-            }
-        }
-    }
-
-    // Resolve every card (external id → catalog row of this game) before locking anything.
-    let external_ids: Vec<String> = items
-        .iter()
-        .map(|i| i.card_id.clone())
-        .collect::<HashSet<String>>()
-        .into_iter()
-        .collect();
-    let resolved: HashMap<String, i32> = Card::find()
-        .select_only()
-        .column(card::Column::ExternalId)
-        .column(card::Column::Id)
-        .filter(card::Column::Game.eq(&game))
-        .filter(card::Column::ExternalId.is_in(external_ids.iter().cloned()))
-        .into_tuple::<(String, i32)>()
-        .all(&state.db)
-        .await?
-        .into_iter()
-        .collect();
+    check_batch(items.iter().map(|i| i.position), "place", "cards")?;
+    let resolved =
+        resolve_cards(&state.db, &game, items.iter().map(|i| i.card_id.as_str())).await?;
     let mut placements: Vec<(Option<i32>, FinishKey)> = Vec::with_capacity(items.len());
     for item in &items {
-        let card_id = resolved
-            .get(&item.card_id)
-            .copied()
-            .ok_or_else(|| AppError::NotFound(format!("card '{}' not found", item.card_id)))?;
+        let card_id = resolved_card(&resolved, &item.card_id)?;
         placements.push((item.position, (card_id, item.foil.unwrap_or(false))));
     }
 
@@ -142,6 +110,95 @@ pub async fn place_binder_cards(
     }))
 }
 
+/// A batch's shape, checked before anything is read: 1–[`MAX_PLACE_ITEMS`] items (`verb`/`noun`
+/// word the 422, e.g. "place … cards"), each explicit position in range and requested once.
+/// Shared by the placement and the manual reserve.
+pub(super) fn check_batch(
+    positions: impl ExactSizeIterator<Item = Option<i32>>,
+    verb: &str,
+    noun: &str,
+) -> Result<(), AppError> {
+    if !(1..=MAX_PLACE_ITEMS).contains(&positions.len()) {
+        return Err(AppError::Validation(format!(
+            "{verb} between 1 and {MAX_PLACE_ITEMS} {noun} at a time"
+        )));
+    }
+    let mut requested: HashSet<i32> = HashSet::new();
+    for position in positions.flatten() {
+        validate_position(position, "position")?;
+        if !requested.insert(position) {
+            return Err(AppError::Validation(format!(
+                "position {position} is requested twice"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve external card ids to the catalog rows of `game` (`external id → cards.id`); an
+/// id not in the map is unknown ([`resolved_card`]). Read before the binder is locked.
+pub(super) async fn resolve_cards<'a>(
+    db: &DatabaseConnection,
+    game: &str,
+    external_ids: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, i32>, AppError> {
+    let external_ids: Vec<String> = external_ids
+        .map(str::to_owned)
+        .collect::<HashSet<String>>()
+        .into_iter()
+        .collect();
+    Ok(Card::find()
+        .select_only()
+        .column(card::Column::ExternalId)
+        .column(card::Column::Id)
+        .filter(card::Column::Game.eq(game))
+        .filter(card::Column::ExternalId.is_in(external_ids))
+        .into_tuple::<(String, i32)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+/// One item's resolved `cards.id`, or the unknown-card `404`.
+pub(super) fn resolved_card(
+    resolved: &HashMap<String, i32>,
+    external_id: &str,
+) -> Result<i32, AppError> {
+    resolved
+        .get(external_id)
+        .copied()
+        .ok_or_else(|| AppError::NotFound(format!("card '{external_id}' not found")))
+}
+
+/// The filled positions of `binder_id`, read under the binder lock.
+pub(super) async fn filled_positions(
+    txn: &DatabaseTransaction,
+    binder_id: i32,
+) -> Result<BTreeSet<i32>, AppError> {
+    Ok(BinderCard::find()
+        .select_only()
+        .column(binder_card::Column::Position)
+        .filter(binder_card::Column::BinderId.eq(binder_id))
+        .into_tuple::<i32>()
+        .all(txn)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+/// The `409` for an explicit position on a filled slot.
+pub(super) fn slot_filled(position: i32) -> AppError {
+    AppError::Conflict(format!("slot {position} is already filled"))
+}
+
+/// The `422` for a binder with no slot left for a position-less item.
+pub(super) fn binder_full() -> AppError {
+    AppError::Validation(format!(
+        "the binder is full ({MAX_BINDER_SLOTS} slots, reserved slots included)"
+    ))
+}
+
 /// The placement's statements on the binder's write transaction: assign slots, run the
 /// linked allocation (refusing, or adding the uncovered copies to the collection), release
 /// the reservations the copies land on, insert. Returns the filled positions in request order
@@ -165,23 +222,13 @@ pub(super) async fn place_in(
     }
 
     // Occupancy and reservations, read under the binder lock.
-    let occupied: BTreeSet<i32> = BinderCard::find()
-        .select_only()
-        .column(binder_card::Column::Position)
-        .filter(binder_card::Column::BinderId.eq(binder.id))
-        .into_tuple::<i32>()
-        .all(txn)
-        .await?
-        .into_iter()
-        .collect();
+    let occupied = filled_positions(txn, binder.id).await?;
     let reserved: BTreeMap<i32, i32> = reserved_slots(txn, binder.id).await?.into_iter().collect();
     let mut taken: HashSet<i32> = occupied.iter().copied().collect();
     for (position, _) in placements {
         if let Some(position) = position {
             if occupied.contains(position) {
-                return Err(AppError::Conflict(format!(
-                    "slot {position} is already filled"
-                )));
+                return Err(slot_filled(*position));
             }
             taken.insert(*position);
         }
@@ -235,10 +282,7 @@ pub(super) async fn place_in(
                             next_free += 1;
                         }
                         if next_free >= MAX_BINDER_SLOTS {
-                            return Err(AppError::Validation(format!(
-                                "the binder is full ({MAX_BINDER_SLOTS} slots, reserved slots \
-                                 included)"
-                            )));
+                            return Err(binder_full());
                         }
                         next_free
                     }
@@ -289,7 +333,10 @@ pub(super) async fn place_in(
 const INSERT_CHUNK: usize = 500;
 
 /// `(card id → grid id)` for `ids` (a card whose row is gone is absent).
-async fn grid_ids(txn: &DatabaseTransaction, ids: &[i32]) -> Result<HashMap<i32, i32>, AppError> {
+pub(super) async fn grid_ids(
+    txn: &DatabaseTransaction,
+    ids: &[i32],
+) -> Result<HashMap<i32, i32>, AppError> {
     let mut grids = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(INSERT_CHUNK) {
         let rows: Vec<(i32, Option<i32>)> = Card::find()

@@ -13,8 +13,8 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // rows × cols pockets, framed in the binder's own colour, with page turning under it (and on
 // the arrow keys). Owner and public pages share it; `readonly` drops every control, and
 // `owned` (a signed-in visitor on someone else's public binder) hands each pocket the
-// visitor's own copies of its printing. Reserved pockets (an import's gaps — the owner's read
-// only) count toward the pages like filled ones.
+// visitor's own copies of its printing. Reserved pockets (gaps — an import's or reserved by
+// hand; the owner's read only) count toward the pages like filled ones.
 const props = defineProps<{
   game: string
   binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots' | 'reserved'>
@@ -33,6 +33,7 @@ const emit = defineEmits<{
   drop: [position: number]
   fill: [position: number]
   clear: [position: number]
+  reserve: [position: number]
 }>()
 
 const bySlot = computed(() => {
@@ -103,6 +104,7 @@ const gridStyle = computed(() => ({
             @drop="emit('drop', $event)"
             @fill="emit('fill', $event)"
             @clear="emit('clear', $event)"
+            @reserve="emit('reserve', $event)"
           />
         </div>
         <p v-if="!leaf.blank" class="text-muted-foreground mt-2 text-center text-xs tabular-nums">
