@@ -119,8 +119,9 @@ const targetLabel = computed(() => {
 
 // Where focus lands on open — never the first focusable control (the header's X). With a
 // mouse, the search box (no `autofocus` attribute: WebKit would honour it and take focus back
-// from the panel). On a touch screen, the panel itself: focusing the input would raise the on-screen keyboard over half the
-// dialog every time it opens, and a linked binder's cards are already listed to tap.
+// from the panel). On a touch screen, the panel itself: focusing the input would raise the
+// on-screen keyboard over half the dialog every time it opens, and a linked binder's cards
+// are already listed to tap.
 const searchInput = useTemplateRef<{ $el: HTMLInputElement }>('searchInput')
 function focusOnOpen(event: Event) {
   const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false
