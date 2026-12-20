@@ -44,6 +44,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
       unpriced_count: 0,
       missing_count: 0,
       reserved_count: 0,
+      fillable_count: 0,
     },
     slots: [],
     reserved: [],
@@ -142,7 +143,10 @@ describe('useBinderPlacement', () => {
 
   it('leaves the slot to the server unless the user picked a pocket, and skips gaps', async () => {
     const drake = makeCard('drake', { name: 'Blue Drake' })
-    const binder = detail({ slots: [slot(0)], reserved: [{ position: 1, card: drake }] })
+    const binder = detail({
+      slots: [slot(0)],
+      reserved: [{ position: 1, card: drake, fill_copy: null }],
+    })
     const { placement } = setup(binder)
     placement.aim()
     // The gap at 1 is not free.
@@ -234,7 +238,7 @@ describe('useBinderPlacement', () => {
 
   it('steps past a reserved cover pocket after a cover placement', async () => {
     const drake = makeCard('drake', { name: 'Blue Drake' })
-    const reserved = [{ position: -2, card: drake }]
+    const reserved = [{ position: -2, card: drake, fill_copy: null }]
     const { placement } = setup(detail({ cover_slots: 3, reserved }))
     placement.aim(-1)
     mocks.place.mockResolvedValueOnce({
@@ -248,7 +252,7 @@ describe('useBinderPlacement', () => {
   })
 
   it('stays on the pages when a position-less card fills its reserved cover pocket', async () => {
-    const reserved = [{ position: -1, card: sol }]
+    const reserved = [{ position: -1, card: sol, fill_copy: null }]
     const { placement } = setup(detail({ cover_slots: 2, slots: [slot(0)], reserved }))
     placement.aim()
     expect(placement.target.value).toBe(1)

@@ -3,7 +3,8 @@
 //! sees it — and a slot is filled xor reserved xor empty: every write that lands a card on a
 //! reserved slot deletes the reservation in its own transaction (placement in `cards.rs`, the
 //! move, the import). This file holds the shared reads/deletes, the manual reserve and the two
-//! clear routes.
+//! clear routes; filling the gaps (either origin) from the collection in one request is
+//! [`super::fill`].
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -14,8 +15,8 @@ use sea_orm::{
 };
 
 use crate::auth::extractor::WritableUser;
-use crate::entities::prelude::BinderReservation;
-use crate::entities::{binder, binder_reservation};
+use crate::entities::prelude::{BinderReservation, Card};
+use crate::entities::{binder, binder_reservation, card};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
@@ -46,6 +47,20 @@ pub(super) async fn reserved_slots<C: ConnectionTrait>(
         .filter(binder_reservation::Column::BinderId.eq(binder_id))
         .order_by_asc(binder_reservation::Column::Position)
         .into_tuple()
+        .all(conn)
+        .await?)
+}
+
+/// Every reservation of `binder_id` with its card (`None` for an orphan), ascending position —
+/// the owner's detail lists these and the fill covers them.
+pub(super) async fn reserved_with_cards<C: ConnectionTrait>(
+    conn: &C,
+    binder_id: i32,
+) -> Result<Vec<(binder_reservation::Model, Option<card::Model>)>, AppError> {
+    Ok(BinderReservation::find()
+        .find_also_related(Card)
+        .filter(binder_reservation::Column::BinderId.eq(binder_id))
+        .order_by_asc(binder_reservation::Column::Position)
         .all(conn)
         .await?)
 }

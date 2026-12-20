@@ -75,6 +75,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
       unpriced_count: 0,
       missing_count: 0,
       reserved_count: 0,
+      fillable_count: 0,
     },
     slots: [],
     reserved: [],
@@ -154,7 +155,7 @@ describe('BinderCardPicker', () => {
 
     mocks.reserve.mockResolvedValue({
       positions: [2],
-      binder: detail({ reserved: [{ position: 2, card: sol }] }),
+      binder: detail({ reserved: [{ position: 2, card: sol, fill_copy: null }] }),
     })
     button('Reserve a gap for Sol Ring (CMD #7)').click()
     await flushPromises()
@@ -186,7 +187,7 @@ describe('BinderCardPicker', () => {
 
     mocks.reserve.mockResolvedValue({
       positions: [-2],
-      binder: detail({ cover_slots: 2, reserved: [{ position: -2, card: sol }] }),
+      binder: detail({ cover_slots: 2, reserved: [{ position: -2, card: sol, fill_copy: null }] }),
     })
     button('Reserve a gap for Sol Ring (CMD #7)').click()
     await flushPromises()
@@ -229,7 +230,7 @@ describe('BinderCardPicker', () => {
     expect(reserveBtn.disabled).toBe(false)
     mocks.reserve.mockResolvedValue({
       positions: [2],
-      binder: detail({ reserved: [{ position: 2, card: sol }] }),
+      binder: detail({ reserved: [{ position: 2, card: sol, fill_copy: null }] }),
     })
     reserveBtn.click()
     await flushPromises()
@@ -262,7 +263,10 @@ describe('BinderCardPicker', () => {
     expect(dialog().textContent).toContain('Leave gaps in')
     expect(modeToggle('Leave a gap').getAttribute('aria-pressed')).toBe('true')
 
-    settle({ positions: [2], binder: detail({ reserved: [{ position: 2, card: sol }] }) })
+    settle({
+      positions: [2],
+      binder: detail({ reserved: [{ position: 2, card: sol, fill_copy: null }] }),
+    })
     await flushPromises()
     expect(modeToggle('Add card').disabled).toBe(false)
     modeToggle('Add card').click()

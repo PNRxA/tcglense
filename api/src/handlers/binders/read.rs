@@ -12,8 +12,8 @@ use sea_orm::{
 };
 
 use crate::auth::extractor::AuthUser;
-use crate::entities::prelude::{Binder, BinderCard, BinderReservation, Card};
-use crate::entities::{binder, binder_card, binder_reservation, card};
+use crate::entities::prelude::{Binder, BinderCard, Card};
+use crate::entities::{binder, binder_card, card};
 use crate::error::AppError;
 use crate::extract::Path;
 use crate::handlers::shared::valuation::{Valuation, format_cents, price_cents};
@@ -21,6 +21,8 @@ use crate::handlers::shared::{CardResponse, DataBody, require_game};
 use crate::state::AppState;
 
 use super::allocation::{allocated_rows, missing_slot_ids, owned_counts};
+use super::fill::fill_copies;
+use super::reservations::reserved_with_cards;
 use super::{
     BINDER_PREVIEW_CARDS, BinderDetail, BinderPreviewCard, BinderReservedSlot, BinderResponse,
     BinderSlot, BinderSummary, MAX_BINDER_COVER_SLOTS, load_binder,
@@ -311,23 +313,27 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
         .collect();
 
     // The owner's reserved slots (never public: in a linked binder a gap says what the
-    // owner lacks). An orphaned reservation — its card gone — is left out.
-    let reserved: Vec<BinderReservedSlot> = match viewer {
-        BinderViewer::Public => Vec::new(),
-        BinderViewer::Owner => BinderReservation::find()
-            .find_also_related(Card)
-            .filter(binder_reservation::Column::BinderId.eq(binder.id))
-            .order_by_asc(binder_reservation::Column::Position)
-            .all(db)
-            .await?
-            .into_iter()
-            .filter_map(|(slot, card)| {
-                card.map(|c| BinderReservedSlot {
-                    position: slot.position,
-                    card: CardResponse::from(c),
+    // owner lacks). An orphaned reservation — its card gone — is left out. Each carries the
+    // copy the fill route's own planner would place there (`fill_copy`), run unlocked (linked
+    // + any gap only).
+    let (reserved, fillable_count) = match viewer {
+        BinderViewer::Public => (Vec::new(), None),
+        BinderViewer::Owner => {
+            let rows = reserved_with_cards(db, binder.id).await?;
+            let mut copies = fill_copies(db, binder, &rows).await?;
+            let reserved: Vec<BinderReservedSlot> = rows
+                .into_iter()
+                .filter_map(|(slot, card)| {
+                    card.map(|c| BinderReservedSlot {
+                        position: slot.position,
+                        card: CardResponse::from(c),
+                        fill_copy: copies.remove(&slot.position),
+                    })
                 })
-            })
-            .collect(),
+                .collect();
+            let fillable = reserved.iter().filter(|r| r.fill_copy.is_some()).count();
+            (reserved, Some(i64::try_from(fillable).unwrap_or(i64::MAX)))
+        }
     };
     let reserved_count = match viewer {
         BinderViewer::Public => None,
@@ -352,6 +358,7 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
             unpriced_count,
             missing_count: missing.as_ref().map(|_| missing_count),
             reserved_count,
+            fillable_count,
         },
         slots,
         reserved,

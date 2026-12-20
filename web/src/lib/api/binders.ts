@@ -4,6 +4,7 @@ import type {
   BinderDetail,
   CardBinderRef,
   CreateBinderRequest,
+  FillBinderReservationsResponse,
   ImportBinderRequest,
   ImportBinderResponse,
   BinderImportPlan,
@@ -28,6 +29,7 @@ import type {
 export type {
   Binder,
   BinderDetail,
+  BinderFillCopy,
   BinderImportFill,
   BinderImportOrder,
   BinderImportPlan,
@@ -40,6 +42,7 @@ export type {
   BinderSummary,
   CardBinderRef,
   CreateBinderRequest,
+  FillBinderReservationsResponse,
   ImportBinderRequest,
   ImportBinderResponse,
   MoveBinderCardRequest,
@@ -206,6 +209,20 @@ export function clearBinderReservations(
     method: 'DELETE',
     token,
   })
+}
+
+/** Fill the linked binder's reserved gaps from the collection's free copies (owned, and not
+ * already in one of the user's linked binders). Adds nothing to the collection; nothing
+ * fillable is `filled: 0`. */
+export function fillBinderReservations(
+  token: string,
+  game: string,
+  binderId: number,
+): Promise<FillBinderReservationsResponse> {
+  return request<FillBinderReservationsResponse>(
+    `${binderBase(game, binderId)}/reservations/fill`,
+    { method: 'POST', token },
+  )
 }
 
 /** The caller's binders holding this exact printing, for the card page. */

@@ -3066,6 +3066,7 @@ reserved — clear it before …"`) — nothing is hidden or deleted.
 | `POST /api/binders/{game}/{binder_id}/reservations` | `ReserveBinderSlotsRequest { items: { card_id, position? }[] }` | `ReserveBinderSlotsResponse { positions, binder: BinderDetail }` — reserve gaps by hand, all or nothing, in a linked **or** standalone binder (a gap is never a copy: no collection read or write, no `add_to_collection`); `positions` in request order. An explicit `position` — a page slot or one of the binder's cover pockets — on an already reserved slot **replaces** that reservation (the gap now waits for the new card); an item without `position` takes the lowest **page** slot neither filled nor reserved (after the explicit ones are claimed) — never a cover pocket. Stores the card's grid row (a foil-★ reserves its base, like an import's gap). General class. `404` unknown card (`card '<id>' not found`) or binder; `409` a filled slot (`slot N is already filled`); `422` empty/oversized batch (`reserve between 1 and 100 slots at a time`), a position out of range (a cover pocket the binder doesn't have included) or repeated, the binder's page slots full (reserved slots counted as taken), unknown field (`foil` included) |
 | `DELETE /api/binders/{game}/{binder_id}/reservations/{position}` | — | `BinderDetail` (`position` may be a cover pocket, e.g. `…/reservations/-1`). `404` slot not reserved |
 | `DELETE /api/binders/{game}/{binder_id}/reservations` | — | `BinderDetail` — every reservation cleared (none is fine) |
+| `POST /api/binders/{game}/{binder_id}/reservations/fill` | — (no body) | `FillBinderReservationsResponse { filled, remaining, positions, binder: BinderDetail }` — fills each reserved slot (an import's or reserved by hand, a reserved cover pocket included, alike) of a **linked** binder that the collection has a **free** copy for (owned, not already in one of your linked binders; a held foil-★ fills its base's gap; either finish) at that slot; the rest stay reserved (`remaining` = `binder.summary.reserved_count`), `positions` in display order (cover pockets first, `-1`, `-2`, …, then page slots ascending) — the order gaps are covered in, so when free copies are scarcer than one printing's gaps the earlier gaps get them (the detail's `fill_copy`s name the same ones). Never adds to or removes from the collection. One transaction; nothing fillable is `200` with `filled: 0` (nothing written). Per-user **Import** class. `404` unknown game/binder; `422` a standalone binder (even one holding hand-reserved gaps) |
 | `GET /api/binders/{game}/containing/{id}` | — | `{ data: CardBinderRef[] }` — your binders holding this **exact printing** (external id), newest-updated first. `404` unknown card |
 | `GET /api/u/{handle}/binders` | — | `{ data: Binder[] }` — public, across games (`public_holdings` group, CDN-cached). `404` unknown handle or nothing public |
 | `GET /api/u/{handle}/binders/{binder_id}` | — | `BinderDetail` with `missing_from_collection` / `summary.missing_count` **`null`**. `404` unknown handle, private or absent |
@@ -3081,13 +3082,19 @@ by position — catalog-resolved slots only (`BinderPreviewCard = { position, fo
 `BinderDetail = { id, game, name, description, color, rows, cols, cover_slots, linked, is_public, handle,
 summary: BinderSummary, slots: BinderSlot[], reserved: BinderReservedSlot[], created_at,
 updated_at }`; `BinderSummary = { card_count, value_usd, unpriced_count, missing_count,
-reserved_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
-`reserved_count` = `reserved.length`, `null` publicly); `BinderSlot = { position, foil, card:
-Card | null, price_usd, missing_from_collection }` ordered ascending by position — so the cover
-pockets (negative) come first, the last pocket first; key slots by `position` (`card` `null` = the
-catalog row is gone; `price_usd` at the slot's finish); `BinderReservedSlot = { position, card:
-Card }` ordered by position — **always `[]` on a public read**; a reservation whose card is gone
-is left out but still holds its slot.
+reserved_count, fillable_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
+`reserved_count` = `reserved.length`, `null` publicly; `fillable_count` = the reserved slots
+`…/reservations/fill` would fill right now, reserved cover pockets included — the same planner,
+a dry run, = the non-null `fill_copy`s — `0` for a standalone binder, `null` publicly);
+`BinderSlot = { position, foil, card: Card | null, price_usd, missing_from_collection }`
+ordered ascending by position — so the cover pockets (negative) come first, the last pocket
+first; key slots by `position` (`card` `null` = the catalog row is gone; `price_usd` at the
+slot's finish); `BinderReservedSlot = { position, card: Card, fill_copy: BinderFillCopy | null }`
+ordered by position (`fill_copy` = `{ card_id, foil }`: the copy the fill would place here —
+`card_id` the printing's external id, as a placement item takes it, which may be another
+printing of the gap's grid row (a held foil-★ for its base); `null` when the collection has no
+free copy, and always in a standalone binder) — **always `[]` on a public read**; a reservation
+whose card is gone is left out but still holds its slot (and the fill skips it).
 
 **Reserved slots** are the gaps an import leaves (`leave_gaps: true`) — or the owner reserves
 by hand (`POST …/reservations`) — for cards the owner doesn't have: an empty slot that remembers its printing. Never a copy — not in `card_count`,

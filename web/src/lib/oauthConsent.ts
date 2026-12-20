@@ -186,7 +186,8 @@ export type OAuthAccessDescriptions = {
  *   simulated sealed opening as a deck, adding a deck to the collection, deck visibility,
  *   and deck snapshots — taking, restoring [overwriting a deck's cards], deleting), binders
  *   (create / edit / delete, placing and moving cards, importing a set or a sealed product —
- *   also on create — reserving and clearing slots, binder visibility, and placing or importing
+ *   also on create — reserving and clearing slots or filling them from the collection's free
+ *   copies (which adds nothing to it), binder visibility, and placing or importing
  *   cards into a linked binder with `add_to_collection`, which adds them to the collection), the
  *   life counter and leagues (rosters, rounds, matches — starting a match records a
  *   life-counter game), and catalog search / photo scan. With printers on, the printer

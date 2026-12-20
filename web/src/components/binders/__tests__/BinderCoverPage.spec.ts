@@ -26,7 +26,7 @@ async function render(props: Record<string, unknown> = {}) {
     history: createMemoryHistory(),
     routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],
   })
-  const reserved: BinderReservedSlot = { position: -2, card: drake }
+  const reserved: BinderReservedSlot = { position: -2, card: drake, fill_copy: null }
   const wrapper = mount(BinderCoverPage, {
     props: {
       game: 'mtg',
@@ -64,7 +64,7 @@ describe('BinderCoverPage', () => {
     const wrapper = await render()
     const cells = wrapper.findAllComponents(BinderSlotCell)
     const gap = cells.find((c) => c.props('position') === -2)!
-    expect(gap.props('reserved')).toEqual({ position: -2, card: drake })
+    expect(gap.props('reserved')).toEqual({ position: -2, card: drake, fill_copy: null })
     gap.vm.$emit('fill', -2)
     gap.vm.$emit('reserve', -2)
     gap.vm.$emit('clear', -2)
@@ -75,6 +75,23 @@ describe('BinderCoverPage', () => {
     expect(wrapper.emitted('clear')).toEqual([[-2]])
     expect(wrapper.emitted('add')).toEqual([[-2]])
     expect(wrapper.emitted('drop')).toEqual([[-2]])
+  })
+
+  it('marks a reserved cover pocket the fill can cover "In collection"', async () => {
+    const fillable: BinderReservedSlot = {
+      position: -2,
+      card: drake,
+      fill_copy: { card_id: 'drake', foil: false },
+    }
+    const wrapper = await render({ reservedBySlot: new Map([[-2, fillable]]) })
+    const gap = cell(wrapper, -2)
+    expect(gap.find('[data-reserved]').attributes('data-fillable')).toBe('')
+    expect(gap.get('[data-testid="binder-slot-fillable"]').text()).toBe('In collection')
+    expect(gap.find('[data-reserved]').attributes('aria-label')).toContain('in your collection')
+    const ghost = wrapper.findAllComponents(BinderSlotCell).find((c) => c.props('position') === -2)!
+    expect(ghost.props('reserved')).toEqual(fillable)
+    ghost.vm.$emit('fill', -2)
+    expect(wrapper.emitted('fill')).toEqual([[-2]])
   })
 
   it('shows no gap without the reserved map (a public read carries none)', async () => {
