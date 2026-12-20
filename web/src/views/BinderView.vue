@@ -22,12 +22,12 @@ import { useBinderQuery } from '@/composables/binderQueries'
 import { useBinderEditor } from '@/composables/useBinderEditor'
 import { useBinderReservations } from '@/composables/useBinderReservations'
 import type { ImportBinderResponse } from '@/lib/api'
-import { pageOf } from '@/lib/binderPages'
+import { pageOf, pageQueryValue } from '@/lib/binderPages'
 import { usePageMeta } from '@/lib/seo'
 
 // The owner's binder: header (facts, import, share, edit, delete) over the open binder. Adding
-// goes through the picker (an empty pocket aims it at that slot, "Add cards" at the first free
-// one); moving, removing, editing and deleting are `useBinderEditor`'s; an import's gaps (fill,
+// goes through the picker (an empty pocket — a cover pocket included — aims it at that slot,
+// "Add cards" at the first free page slot, never the cover); moving, removing, editing and deleting are `useBinderEditor`'s; an import's gaps (fill,
 // clear) are `useBinderReservations`'; a finished import turns to the page it starts on.
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
@@ -53,8 +53,10 @@ const router = useRouter()
 function onImported({ plan, binder: b }: ImportBinderResponse) {
   const gapsLeft = plan.reserved > 0 ? `, ${plan.reserved} gaps left` : ''
   importNotice.value = `Imported ${plan.placed} cards from ${plan.source_name}${gapsLeft}.`
-  const page = pageOf(plan.start_position, b.rows, b.cols) + 1
-  void router.replace({ query: { ...route.query, page: page === 1 ? undefined : String(page) } })
+  // An import never lands on the cover, so this is a page (an explicit `?page=1` when the
+  // binder opens on its cover).
+  const page = pageQueryValue(pageOf(plan.start_position, b.rows, b.cols), b.cover_slots)
+  void router.replace({ query: { ...route.query, page } })
 }
 </script>
 

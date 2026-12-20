@@ -31,7 +31,8 @@ export interface BinderOwnershipSummary {
   matched: number
   /** Filled slots with a card (an orphaned `card: null` slot is not counted). */
   total: number
-  /** 0-based pages holding at least one slot whose printing the viewer owns, ascending. */
+  /** 0-based pages holding at least one slot whose printing the viewer owns, ascending — the
+   * front cover as `COVER_PAGE` (-1), so first. */
   pages: number[]
 }
 

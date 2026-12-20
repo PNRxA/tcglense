@@ -35,6 +35,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
     color: '#64748b',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked: true,
     is_public: false,
     handle: null,

@@ -29,6 +29,7 @@ function ref_(over: Partial<CardBinderRef>): CardBinderRef {
     color: '#0f766e',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked: true,
     is_public: false,
     quantity: 2,
@@ -85,5 +86,23 @@ describe('CardBinderRefs', () => {
     h.data.value = { data: [ref_({ positions: [20] })] }
     const wrapper = await render()
     expect(wrapper.get('a').attributes('href')).toBe('/binders/mtg/5?page=3')
+  })
+
+  it('names the cover and links to it — or to an explicit page 1 on a covered binder', async () => {
+    h.data.value = {
+      data: [
+        ref_({ positions: [-1, 20, 40], cover_slots: 2 }),
+        ref_({ binder_id: 6, positions: [3], cover_slots: 2 }),
+        ref_({ binder_id: 7, positions: [-2], cover_slots: 2 }),
+      ],
+    }
+    const wrapper = await render()
+    const links = wrapper.findAll('a')
+    expect(links[0]!.text()).toContain('cover, pages 3, 5')
+    // The cover is the binder's landing view: a bare link.
+    expect(links[0]!.attributes('href')).toBe('/binders/mtg/5')
+    expect(links[1]!.text()).toContain('page 1')
+    expect(links[1]!.attributes('href')).toBe('/binders/mtg/6?page=1')
+    expect(links[2]!.text()).toMatch(/· cover$/)
   })
 })

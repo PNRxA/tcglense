@@ -52,6 +52,7 @@ async function createBinder(values: BinderFormValues, request?: ImportBinderRequ
       color: values.color,
       rows: values.rows,
       cols: values.cols,
+      cover_slots: values.cover_slots,
       linked: values.linked,
       ...(request ? { import: request } : {}),
     },

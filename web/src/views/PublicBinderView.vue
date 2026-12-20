@@ -8,7 +8,7 @@ import BinderSummaryLine from '@/components/binders/BinderSummaryLine.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import { usePublicBinderQuery } from '@/composables/binderQueries'
 import { useBinderOwnership } from '@/composables/useBinderOwnership'
-import { filledPageCount } from '@/lib/binderPages'
+import { filledPageCount, isCoverPosition } from '@/lib/binderPages'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -33,15 +33,16 @@ const ownership = useBinderOwnership(
   binder,
   computed(() => auth.isAuthenticated && !!auth.user && !!binder.value && !isOwn.value),
 )
-const multiPage = computed(() =>
-  binder.value
-    ? filledPageCount(
-        binder.value.slots.map((s) => s.position),
-        binder.value.rows,
-        binder.value.cols,
-      ) > 1
-    : false,
-)
+// More than one view holds cards (the front cover counts as one), so a page list helps.
+const multiPage = computed(() => {
+  const b = binder.value
+  if (!b) return false
+  const positions = b.slots.map((s) => s.position)
+  const pages = positions.some((p) => !isCoverPosition(p))
+    ? filledPageCount(positions, b.rows, b.cols)
+    : 0
+  return pages + (positions.some(isCoverPosition) ? 1 : 0) > 1
+})
 
 usePageMeta({
   title: () => (binder.value ? `${binder.value.name} · ${props.handle}` : 'Binder'),
@@ -84,6 +85,7 @@ usePageMeta({
           v-if="ownership.ready.value"
           :summary="ownership.summary.value"
           :multi-page="multiPage"
+          :cover-slots="binder.cover_slots"
         />
         <p v-if="isOwn" class="text-sm">
           This is your binder —

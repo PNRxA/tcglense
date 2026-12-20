@@ -28,14 +28,16 @@ use super::reservations::{release_slots, reserved_slots};
 use super::{
     BinderDetail, MAX_BINDER_SLOTS, MAX_PLACE_ITEMS, MoveBinderCardRequest,
     PlaceBinderCardsRequest, PlaceBinderCardsResponse, begin_binder_write, now, validate_position,
+    validate_slot,
 };
 
 /// Place cards in binder
 ///
 /// `POST /api/binders/{game}/{binder_id}/cards` -> place 1–100 copies, all or nothing. An
-/// item's `position` is its slot (`409` if filled; a reserved slot is taken, ending its
-/// reservation); absent = the lowest slot reserved for that printing (a foil-★ takes its
-/// base's), else the lowest slot neither filled nor reserved, in request order. In a
+/// item's `position` is its slot — a page slot `0..1080`, or a cover pocket `-1..=-cover_slots`
+/// (`409` if filled; a reserved slot is taken, ending its reservation); absent = the lowest
+/// page slot reserved for that printing (a foil-★ takes its base's), else the lowest page slot
+/// neither filled nor reserved, in request order — never a cover pocket. In a
 /// **linked** binder each copy must be covered by the collection (the copies
 /// already in the caller's linked binders count against it) — else `422` with code
 /// `not_in_collection`, unless `add_to_collection: true`, which adds exactly the uncovered
@@ -57,7 +59,7 @@ use super::{
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, the binder is not the caller's, or an unknown card."),
         (status = 409, description = "A requested position is already filled."),
-        (status = 422, description = "An empty or oversized batch, a position out of range or repeated, the binder full, `add_to_collection` on a standalone binder, or (code `not_in_collection`) a linked placement the collection doesn't cover."),
+        (status = 422, description = "An empty or oversized batch, a position out of range (a cover pocket the binder doesn't have included) or repeated, the binder's page slots full, `add_to_collection` on a standalone binder, or (code `not_in_collection`) a linked placement the collection doesn't cover."),
     ),
 )]
 pub async fn place_binder_cards(
@@ -147,11 +149,15 @@ pub async fn place_binder_cards(
 /// the reservations the copies land on, insert. Returns the filled positions in request order
 /// and the copies added to the collection.
 ///
-/// Slot assignment: an explicit position must be unfilled (`409`) and takes its slot whether
-/// reserved or not; a position-less item takes the lowest still-unclaimed slot **reserved for
+/// Slot assignment: an explicit position must be one of this binder's slots — a page slot or
+/// one of its `cover_slots` cover pockets, checked against the row read under the binder lock
+/// (`422`) — and unfilled (`409`), and takes its slot whether reserved or not; a position-less
+/// item takes the lowest still-unclaimed slot **reserved for
 /// its grid identity** (`COALESCE(folded_onto_id, id)` of the placed card equal to the
-/// reserved card's — a foil-★ fills its base's gap), else the lowest slot neither filled nor
-/// reserved (a binder whose free slots are all reserved is full for it).
+/// reserved card's — a foil-★ fills its base's gap), else the lowest **page** slot neither
+/// filled nor reserved (a binder whose free page slots are all reserved is full for it). A
+/// position-less item never lands on the cover: the scan starts at `0` and only counts up,
+/// and reservations (made only by the import) are never on the cover.
 pub(super) async fn place_in(
     txn: &DatabaseTransaction,
     binder: &binder::Model,
@@ -178,6 +184,7 @@ pub(super) async fn place_in(
     let mut taken: HashSet<i32> = occupied.iter().copied().collect();
     for (position, _) in placements {
         if let Some(position) = position {
+            validate_slot(*position, binder.cover_slots, "position")?;
             if occupied.contains(position) {
                 return Err(AppError::Conflict(format!(
                     "slot {position} is already filled"
@@ -236,8 +243,8 @@ pub(super) async fn place_in(
                         }
                         if next_free >= MAX_BINDER_SLOTS {
                             return Err(AppError::Validation(format!(
-                                "the binder is full ({MAX_BINDER_SLOTS} slots, reserved slots \
-                                 included)"
+                                "the binder is full ({MAX_BINDER_SLOTS} page slots, reserved \
+                                 slots included; cover pockets are filled only by position)"
                             )));
                         }
                         next_free
@@ -394,7 +401,7 @@ async fn cover_linked_placement(
     params(
         ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
         ("binder_id" = i32, Path, description = "Binder id"),
-        ("position" = i32, Path, description = "The 0-based slot to empty"),
+        ("position" = i32, Path, description = "The slot to empty: a 0-based page slot, or a cover pocket `-1..=-cover_slots`"),
     ),
     responses(
         (status = 200, description = "The binder after the removal.", body = BinderDetail),
@@ -429,8 +436,9 @@ pub async fn remove_binder_card(
 /// Move card in binder
 ///
 /// `POST /api/binders/{game}/{binder_id}/cards/move` -> move the copy at `from` to `to`; when
-/// `to` is filled the two copies swap. One transaction. `404` for an empty `from`; `422` for a
-/// position out of range or `from == to`.
+/// `to` is filled the two copies swap. Either may be a page slot or one of the binder's cover
+/// pockets (`-1..=-cover_slots`). One transaction. `404` for an empty `from`; `422` for a
+/// position out of range (a cover pocket the binder doesn't have included) or `from == to`.
 #[utoipa::path(
     post,
     path = "/api/binders/{game}/{binder_id}/cards/move",
@@ -446,7 +454,7 @@ pub async fn remove_binder_card(
         (status = 401, description = "Missing or invalid API key."),
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, the binder is not the caller's, or `from` is empty."),
-        (status = 422, description = "A position out of range, or `from` equal to `to`."),
+        (status = 422, description = "A position out of range (a cover pocket the binder doesn't have included), or `from` equal to `to`."),
     ),
 )]
 pub async fn move_binder_card(
@@ -464,6 +472,13 @@ pub async fn move_binder_card(
         ));
     }
     let (txn, binder) = begin_binder_write(&state.db, user.id, &game, binder_id, now()).await?;
+    // The per-binder cover bound, against the row read under the binder lock.
+    let checked = validate_slot(from, binder.cover_slots, "from")
+        .and_then(|_| validate_slot(to, binder.cover_slots, "to"));
+    if let Err(error) = checked {
+        txn.rollback().await?;
+        return Err(error);
+    }
     if let Err(error) = move_in(&txn, binder.id, from, to).await {
         txn.rollback().await?;
         return Err(error);
@@ -474,6 +489,11 @@ pub async fn move_binder_card(
         binder_detail(&state.db, &binder, handle, BinderViewer::Owner).await?,
     ))
 }
+
+/// Where a swap parks its source for one statement. `i32::MIN` can never be a slot: page slots
+/// are `0..MAX_BINDER_SLOTS` and cover pockets `-1..=-MAX_BINDER_COVER_SLOTS` (`-1` was the
+/// parking spot before covers existed — it is now cover pocket 1).
+const PARKED: i32 = i32::MIN;
 
 /// Set the slot at `from` to `to` in `binder_id`, returning how many rows moved.
 async fn set_position(
@@ -491,16 +511,15 @@ async fn set_position(
         .rows_affected)
 }
 
-/// The move/swap on the binder's write transaction (a reservation on `to` is released). A swap parks the source on a slot no
-/// real position uses (`-1`) so the unique `(binder_id, position)` index — checked per
-/// statement on both backends — never sees two rows on one slot.
+/// The move/swap on the binder's write transaction (a reservation on `to` is released). A
+/// swap parks the source on [`PARKED`] so the unique `(binder_id, position)` index — checked
+/// per statement on both backends — never sees two rows on one slot.
 async fn move_in(
     txn: &DatabaseTransaction,
     binder_id: i32,
     from: i32,
     to: i32,
 ) -> Result<(), AppError> {
-    const PARKED: i32 = -1;
     let target_filled = BinderCard::find()
         .filter(binder_card::Column::BinderId.eq(binder_id))
         .filter(binder_card::Column::Position.eq(to))

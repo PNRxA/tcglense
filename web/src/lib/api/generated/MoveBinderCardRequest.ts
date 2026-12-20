@@ -2,6 +2,7 @@
 
 /**
  * Body of `POST /api/binders/{game}/{binder_id}/cards/move`: move the copy at `from` to
- * `to` — swapping with the copy already there, if any.
+ * `to` — swapping with the copy already there, if any. Each is a 0-based page slot or a cover
+ * pocket `-1..=-cover_slots`.
  */
 export type MoveBinderCardRequest = { from: number, to: number, };

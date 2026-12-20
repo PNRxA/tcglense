@@ -42,6 +42,7 @@ const binder: BinderDetail = {
   color: '#334155',
   rows: 2,
   cols: 2,
+  cover_slots: 0,
   linked: false,
   is_public: true,
   handle: 'alice-0001',

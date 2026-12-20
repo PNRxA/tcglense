@@ -23,7 +23,7 @@ use crate::state::AppState;
 use super::allocation::{allocated_rows, missing_slot_ids, owned_counts};
 use super::{
     BINDER_PREVIEW_CARDS, BinderDetail, BinderPreviewCard, BinderReservedSlot, BinderResponse,
-    BinderSlot, BinderSummary, load_binder,
+    BinderSlot, BinderSummary, MAX_BINDER_COVER_SLOTS, load_binder,
 };
 
 /// Who a binder detail is shaped for: its owner (collection-derived fields filled) or the
@@ -107,10 +107,12 @@ pub async fn get_binder(
 /// SQL so a list never reads every slot — the counts one `GROUP BY binder_id`, the value one
 /// `GROUP BY (binder, card, finish, prices)` folded through [`Valuation`] with the group's
 /// copy count (duplicates collapse; an orphaned slot joins no card and values nothing), and
-/// the preview the lowest [`BINDER_PREVIEW_CARDS`] catalog-resolved positions per non-empty
-/// binder (`ORDER BY position LIMIT n` on the `(binder_id, position)` index — orphans skipped,
-/// as the detail's `card: null` slots are never previewed). Every surface returning a
-/// `Binder` goes through here.
+/// the preview per non-empty binder: its filled cover pockets in cover order (`position` in
+/// `-cover_slots..=-1`, `ORDER BY position DESC LIMIT` [`MAX_BINDER_COVER_SLOTS`] — only read
+/// when the binder has a cover), else the lowest [`BINDER_PREVIEW_CARDS`] catalog-resolved page
+/// slots (`position >= 0 ORDER BY position LIMIT n`) — both on the `(binder_id, position)`
+/// index, orphans skipped as the detail's `card: null` slots are never previewed. Every
+/// surface returning a `Binder` goes through here.
 pub(crate) async fn binder_headers<C: ConnectionTrait>(
     db: &C,
     binders: &[binder::Model],
@@ -167,18 +169,37 @@ pub(crate) async fn binder_headers<C: ConnectionTrait>(
         );
     }
 
-    // Preview: the lowest catalog-resolved positions, one small indexed query per non-empty
-    // binder (≤ MAX_BINDERS_PER_GAME per game).
+    // Preview: the filled cover pockets when there are any, else the lowest catalog-resolved
+    // page slots — one or two small indexed queries per non-empty binder (≤
+    // MAX_BINDERS_PER_GAME per game; the cover one only for a binder with a cover).
     let mut previews: HashMap<i32, Vec<BinderPreviewCard>> = HashMap::new();
-    for &binder_id in ids.iter().filter(|id| counts.contains_key(id)) {
-        let rows: Vec<(binder_card::Model, Option<card::Model>)> = BinderCard::find()
-            .find_also_related(Card)
-            .filter(binder_card::Column::BinderId.eq(binder_id))
-            .filter(card::Column::Id.is_not_null())
-            .order_by_asc(binder_card::Column::Position)
-            .limit(BINDER_PREVIEW_CARDS as u64)
-            .all(db)
-            .await?;
+    for binder in binders.iter().filter(|b| counts.contains_key(&b.id)) {
+        let binder_id = binder.id;
+        let mut rows: Vec<(binder_card::Model, Option<card::Model>)> = Vec::new();
+        if binder.cover_slots > 0 {
+            // Cover order is -1, -2, …: descending position.
+            rows = BinderCard::find()
+                .find_also_related(Card)
+                .filter(binder_card::Column::BinderId.eq(binder_id))
+                .filter(binder_card::Column::Position.lt(0))
+                .filter(binder_card::Column::Position.gte(-binder.cover_slots))
+                .filter(card::Column::Id.is_not_null())
+                .order_by_desc(binder_card::Column::Position)
+                .limit(MAX_BINDER_COVER_SLOTS as u64)
+                .all(db)
+                .await?;
+        }
+        if rows.is_empty() {
+            rows = BinderCard::find()
+                .find_also_related(Card)
+                .filter(binder_card::Column::BinderId.eq(binder_id))
+                .filter(binder_card::Column::Position.gte(0))
+                .filter(card::Column::Id.is_not_null())
+                .order_by_asc(binder_card::Column::Position)
+                .limit(BINDER_PREVIEW_CARDS as u64)
+                .all(db)
+                .await?;
+        }
         previews.insert(
             binder_id,
             rows.into_iter()
@@ -203,6 +224,7 @@ pub(crate) async fn binder_headers<C: ConnectionTrait>(
             color: b.color.clone(),
             rows: b.rows,
             cols: b.cols,
+            cover_slots: b.cover_slots,
             linked: b.linked,
             is_public: b.is_public,
             card_count: counts.get(&b.id).copied().unwrap_or(0),
@@ -320,6 +342,7 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
         color: binder.color.clone(),
         rows: binder.rows,
         cols: binder.cols,
+        cover_slots: binder.cover_slots,
         linked: binder.linked,
         is_public: binder.is_public,
         handle,

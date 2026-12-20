@@ -5,29 +5,28 @@ import { NotebookTabs } from '@lucide/vue'
 import { useBindersContainingQuery } from '@/composables/binderQueries'
 import type { CardBinderRef } from '@/lib/api'
 import { normalizeBinderColor } from '@/lib/binderColor'
-import { pagesLabel } from '@/lib/binderPages'
+import { pageOf, pageQueryValue, placesText } from '@/lib/binderPages'
 import { useAuthStore } from '@/stores/auth'
 
 // The card page's "In your binders": which of the signed-in user's binders hold a copy of
 // THIS printing (a binder pocket is a physical copy, so the match is exact), how many and in
-// which finish, and on which page — each a link to the binder opened at that page. Renders
+// which finish, and on which page (or the front cover) — each a link to the binder opened at
+// the first of them (the cover before any page). Renders
 // nothing signed out, while loading, on an error, or when no binder holds it.
 const props = defineProps<{ game: string; id: string }>()
 const auth = useAuthStore()
 const query = useBindersContainingQuery(toRef(props, 'game'), toRef(props, 'id'))
 const refs = computed<CardBinderRef[]>(() => query.data.value?.data ?? [])
 
-function pages(entry: CardBinderRef): number[] {
-  return pagesLabel(entry.positions, entry.rows, entry.cols)
-}
 function link(entry: CardBinderRef): string {
-  const first = pages(entry)[0] ?? 1
+  const views = entry.positions.map((p) => pageOf(p, entry.rows, entry.cols))
+  const first = views.length ? Math.min(...views) : 0
+  const value = pageQueryValue(first, entry.cover_slots)
   const base = `/binders/${props.game}/${entry.binder_id}`
-  return first > 1 ? `${base}?page=${first}` : base
+  return value ? `${base}?page=${value}` : base
 }
 function pagesText(entry: CardBinderRef): string {
-  const list = pages(entry)
-  return `${list.length === 1 ? 'page' : 'pages'} ${list.join(', ')}`
+  return placesText(entry.positions, entry.rows, entry.cols)
 }
 </script>
 

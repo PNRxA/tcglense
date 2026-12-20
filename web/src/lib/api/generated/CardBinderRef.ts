@@ -3,9 +3,14 @@
 /**
  * One of the caller's binders holding a card (this exact printing), for the card page's
  * "in your binders" indicator: enough of the binder to name and colour it and derive pages
- * (`position / (rows * cols)`), plus the copies by finish and their slots.
+ * (`position / (rows * cols)` for a page slot; a negative position is a cover pocket), plus the
+ * copies by finish and their slots.
  */
-export type CardBinderRef = { binder_id: number, name: string, color: string, rows: number, cols: number, linked: boolean, is_public: boolean, 
+export type CardBinderRef = { binder_id: number, name: string, color: string, rows: number, cols: number, 
+/**
+ * Display pockets on the front cover; cover pockets are positions `-1..=-cover_slots`.
+ */
+cover_slots: number, linked: boolean, is_public: boolean, 
 /**
  * Regular copies of the printing in the binder.
  */
@@ -15,6 +20,6 @@ quantity: number,
  */
 foil_quantity: number, 
 /**
- * The slots holding it, ascending.
+ * The slots holding it, ascending — cover pockets (negative) first.
  */
 positions: Array<number>, };

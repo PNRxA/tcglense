@@ -2210,8 +2210,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   every route. Reads take `AuthUser`, writes `WritableUser` (a read-only key is 403
   `read_only_credential`), all in the router's `private` group (no-store, General class).
 - **One row is one physical copy in one slot.** `binder_cards.position` is the 0-based linear
-  slot (`< MAX_BINDER_SLOTS`, 1,080), unique per binder; a page is `position / (rows * cols)`
-  and is **derived client-side** — re-shaping (`rows`/`cols`, each 1–6) never rewrites a slot.
+  page slot (`0..MAX_BINDER_SLOTS`, 1,080) **or a cover pocket at a negative position** (see
+  the cover page below), unique per binder; a page is `position / (rows * cols)` and is
+  **derived client-side** — re-shaping (`rows`/`cols`, each 1–6) never rewrites a slot.
   `card_id` is the internal `cards.id`, **FK-less and orphan-tolerant** (a slot whose card is
   gone reads `card: null`, counts as a copy, values nothing and stays removable).
 - **Every slot write is one transaction that locks the binder row by a write first**
@@ -2219,8 +2220,46 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   load through that transaction — `begin_league_write`'s shape), so the occupancy read, "lowest
   free slot" assignment and the insert can't interleave with another writer on either backend.
   A placement is all or nothing (≤ 100 items; a filled slot 409, a repeated/out-of-range slot
-  422, a full binder 422). A swap parks the source at `-1` so the unique `(binder_id, position)`
-  index never sees two rows on one slot.
+  422, a full binder 422). A swap parks the source at **`i32::MIN`** (`cards.rs` `PARKED` —
+  never a slot: it was `-1` until that became cover pocket 1) so the unique
+  `(binder_id, position)` index never sees two rows on one slot.
+- **The cover page is `binders.cover_slots` (0–12, `MAX_BINDER_COVER_SLOTS`; `0` = none, the
+  default) display pockets in the same address space at negative positions**: cover pocket `i`
+  (0-based) is `position = -(i + 1)`, so the cover is `-1..=-cover_slots` — no second table and
+  no new route (place, remove, move/swap all take a cover position). The shape check
+  (`validate_position`: `-12..1080`) may run before the transaction; the bound against *this*
+  binder's cover (`validate_slot`, a 422 naming its pocket count) is judged on the row read
+  through the write transaction after `begin_binder_write`, so it can't race a PATCH shrinking
+  the cover. **A cover copy is a full copy** — `card_count`, value, `unpriced_count`, the
+  linked allocation / `not_in_collection` / `add_to_collection` / `missing_from_collection`,
+  the containing lookup's `positions` (negative included) — no reader excludes it; the 1,080
+  page-slot cap does not count the cover (≤ 1,080 + 12 rows). **A position-less placement and
+  an import never land on the cover**: "lowest free slot", the reserved-gap rule and "binder
+  full" scan page slots only, and the import's "last taken slot" reads `position >= 0` (a
+  binder holding only cover cards imports from 0; `start_position` is never negative), so a
+  reservation never sits on the cover. **A PATCH that shrinks the cover below a filled (or,
+  defensively, reserved) pocket is a 422** naming the pocket — never a silent hide or delete —
+  and every PATCH runs under `begin_binder_write`, reading the occupied pockets through that
+  transaction; growing it, and re-shaping the pages, move nothing. `BinderDetail.slots` stays
+  ascending by position (the cover first, its **last** pocket first — clients key by
+  position). **The list preview** (`binder_headers`): every filled cover pocket in cover order
+  (`-1`, `-2`, …), else the first four filled page slots — still one or two small indexed
+  queries per non-empty binder, the cover one only when `cover_slots > 0`. `cover_slots` rides
+  `Binder`, `BinderDetail` and `CardBinderRef`, public reads included (it is shape, not
+  collection data).
+- **The SPA derives the cover view from `cover_slots`, like a page** (`web/src/lib/binderPages.ts`,
+  `composables/useBinderPages.ts`): a cover position's page is the sentinel `COVER_PAGE` (never a
+  numbered page — `pageCount`/`filledPageCount`/`nextFreeSlot`/`pagesLabel` read page slots
+  only; a cover copy is worded "cover", e.g. "cover, page 3, 5"); a binder with a cover has one
+  view before page 1, shown alone even on the two-page layout, linked as `?page=cover` and opened
+  with no `?page=` (so its page 1 is an explicit `?page=1`; a coverless binder's links are
+  unchanged and `?page=cover` there reads page 1). The cover layout rule (`coverColumns`: ≤ 3 in
+  one row, else `ceil(sqrt(n))` columns) lives there once, shared by the open cover
+  (`BinderCoverPage`), the shelf tile's display window (`BinderCover`, when the preview leads with
+  a negative position) and the form's miniature. **The SPA never targets the cover without an
+  explicit position**: only a clicked cover pocket sends one (`-1`…); a run steps to the cover's
+  next free pocket, then falls back to the position-less rule; "Add cards" never aims there. The
+  cover is drawn in the binder colour — the same one inline-style exception (`lib/binderColor.ts`).
 - **`linked` is fixed at creation** (the PATCH body is `deny_unknown_fields`, so sending it is a
   422). A **linked** binder's copies are the collection's, decided once in
   `binders/allocation.rs`: per `(card, finish)` *allocated* = slots across **all** the owner's
@@ -2276,8 +2315,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   deletes the reservation **in its own transaction**. A **position-less** placement item first
   takes the lowest still-unclaimed slot reserved for its **grid identity**
   (`COALESCE(folded_onto_id, id)` of the placed card equal to the reserved card's, so a foil-★
-  fills its base's gap), else the lowest slot neither filled nor reserved ("binder full" counts
-  reservations as taken). A reservation never reaches a copy reader — `card_count`, value, the
+  fills its base's gap), else the lowest page slot neither filled nor reserved ("binder full"
+  counts reservations as taken; the cover is never a candidate). A reservation never reaches a copy reader — `card_count`, value, the
   allocation, `missing_*`, the containing lookup and the list previews read `binder_cards` only.
   The owner's detail lists them (`reserved`, `summary.reserved_count`); **the public read
   never** (`reserved: []`, `reserved_count: null` — in a linked binder a gap says what the owner

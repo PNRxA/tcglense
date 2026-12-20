@@ -3029,20 +3029,35 @@ linked binders, the excess slots (the oldest placed — a copy just placed alway
 read `missing_from_collection: true`.
 
 **Bounds:** name 1–200 chars (trimmed), description ≤ 2000 (blank clears), `color` `#rrggbb`
-(any case, stored lowercase; default `#64748b`), `rows`/`cols` 1–6 (default 3), position
-`0..1080`, a placement 1–100 items, 100 binders per game. Making a binder public needs a
-username first (`409`).
+(any case, stored lowercase; default `#64748b`), `rows`/`cols` 1–6 (default 3), `cover_slots`
+0–12 (default 0 = no cover page), position a page slot `0..1080` or a cover pocket
+`-1..=-cover_slots`, a placement 1–100 items, 100 binders per game. Making a binder public
+needs a username first (`409`).
+
+**Cover page.** A binder may have a cover page of `cover_slots` display pockets (real binders
+often have pockets on the front cover). Cover pocket `i` (0-based) is **`position = -(i + 1)`**
+— the first pocket is `-1`, the last `-cover_slots` — so every position-taking route (place,
+remove, move/swap) addresses it with no new endpoint. A cover position the binder doesn't have
+is a `422` (`"position -3 is not a cover pocket: this binder has 2 cover pockets (-1 to -2)"`;
+`"… this binder has no cover page"` with none); beyond `-12` (or `≥ 1080`) is the plain range
+`422`. A cover copy is a **full copy**: counted, valued, allocated in a linked binder
+(`not_in_collection` / `add_to_collection` / `missing_from_collection` exactly as a page slot),
+listed by the containing lookup. A placement item **without** a `position` and an import
+**never** land on the cover (they fill page slots; "binder full" is about the 1,080 page slots,
+which don't count the pockets). `PATCH { cover_slots }` grows freely and moves nothing;
+shrinking it below a filled pocket is a `422` (`"cover pocket 2 (position -2) still holds a
+card — move or remove it before shrinking the cover to 1"`) — nothing is hidden or deleted.
 
 | Method & path | Body | Returns |
 |---------------|------|---------|
 | `GET /api/binders/{game}` | — | `{ data: Binder[] }` — newest-updated first |
-| `POST /api/binders/{game}` | `CreateBinderRequest { name, description?, color?, rows?, cols?, linked, is_public?, import?: ImportBinderRequest }` | `BinderDetail` (empty, or filled by `import` in the **same transaction** — a refused import creates nothing). `422` bounds / unknown field / cap / any import refusal (below, `not_in_collection` included); `404` the import's unknown set/product; `409` public without a username; `429` with `import` past the per-user import budget (charged in-handler) |
+| `POST /api/binders/{game}` | `CreateBinderRequest { name, description?, color?, rows?, cols?, cover_slots?, linked, is_public?, import?: ImportBinderRequest }` | `BinderDetail` (empty, or filled by `import` in the **same transaction** — a refused import creates nothing; it never fills the cover). `422` bounds (`cover_slots` outside 0–12 included) / unknown field / cap / any import refusal (below, `not_in_collection` included); `404` the import's unknown set/product; `409` public without a username; `429` with `import` past the per-user import budget (charged in-handler) |
 | `GET /api/binders/{game}/{binder_id}` | — | `BinderDetail` |
-| `PATCH /api/binders/{game}/{binder_id}` | `UpdateBinderRequest { name?, description?, color?, rows?, cols?, is_public? }` | `BinderDetail`. Absent = unchanged; `linked` (or any unknown field) is `422`; `409` public without a username. Re-shaping moves no card |
+| `PATCH /api/binders/{game}/{binder_id}` | `UpdateBinderRequest { name?, description?, color?, rows?, cols?, cover_slots?, is_public? }` | `BinderDetail`. Absent = unchanged; `linked` (or any unknown field) is `422`; `cover_slots` outside 0–12, or shrunk below a filled cover pocket, is `422` (nothing changed); `409` public without a username. Re-shaping and growing the cover move no card. Runs under the binder write lock |
 | `DELETE /api/binders/{game}/{binder_id}` | — | `204` |
-| `POST /api/binders/{game}/{binder_id}/cards` | `PlaceBinderCardsRequest { items: { card_id, foil?, position? }[], add_to_collection? }` | `PlaceBinderCardsResponse { positions, added_to_collection, binder: BinderDetail }` — all or nothing; `positions` in request order; an item without `position` takes the lowest free slot (after the explicit ones are claimed). `404` unknown card; `409` a filled slot; `422` empty/oversized batch, a position out of range or repeated, the binder full, `add_to_collection` on a standalone binder, `not_in_collection` |
-| `DELETE /api/binders/{game}/{binder_id}/cards/{position}` | — | `BinderDetail`. `404` empty slot |
-| `POST /api/binders/{game}/{binder_id}/cards/move` | `MoveBinderCardRequest { from, to }` | `BinderDetail` — moves the copy; a filled `to` swaps. `404` empty `from`; `422` out of range or `from == to` |
+| `POST /api/binders/{game}/{binder_id}/cards` | `PlaceBinderCardsRequest { items: { card_id, foil?, position? }[], add_to_collection? }` | `PlaceBinderCardsResponse { positions, added_to_collection, binder: BinderDetail }` — all or nothing; `positions` in request order; `position` a page slot or one of the binder's cover pockets; an item without `position` takes the lowest free **page** slot (after the explicit ones are claimed) — never a cover pocket. `404` unknown card; `409` a filled slot; `422` empty/oversized batch, a position out of range (a cover pocket the binder doesn't have included) or repeated, the binder's page slots full, `add_to_collection` on a standalone binder, `not_in_collection` |
+| `DELETE /api/binders/{game}/{binder_id}/cards/{position}` | — | `BinderDetail` (`position` may be a cover pocket, e.g. `…/cards/-1`). `404` empty slot |
+| `POST /api/binders/{game}/{binder_id}/cards/move` | `MoveBinderCardRequest { from, to }` | `BinderDetail` — moves the copy; a filled `to` swaps; either may be a cover pocket. `404` empty `from`; `422` out of range (a cover pocket the binder doesn't have included) or `from == to` |
 | `POST /api/binders/{game}/{binder_id}/import` | `ImportBinderRequest { source, order?, fill?, leave_gaps?, start?, add_to_collection? }` | `ImportBinderResponse { plan: BinderImportPlan, added_to_collection, binder: BinderDetail }` — per-user **Import** class. `404` unknown set/product (or binder); `422` a product with no fixed card list, nothing to import, `fits: false` (needed vs available in the message — never truncated), `fill: "owned"` or `add_to_collection` on a standalone binder, `add_to_collection` with `fill: "owned"`, unknown field, or code `not_in_collection` |
 | `POST /api/binders/{game}/import/preview` | `PreviewBinderImportRequest { import: BinderImportSpec, binder_id?, linked?, rows?, cols? }` — exactly one of `binder_id` (an existing binder, `AuthUser`) / `linked` (a new empty binder, shape `rows`/`cols` default 3) | `BinderImportPlan` — writes nothing; per-user **Analytics** class. The import refuses exactly when this reports `placed + reserved == 0`, `fits: false`, or `uncovered > 0` without `add_to_collection`. `422` neither/both, `rows`/`cols` with `binder_id`, the option refusals above |
 | `DELETE /api/binders/{game}/{binder_id}/reservations/{position}` | — | `BinderDetail`. `404` slot not reserved |
@@ -3051,18 +3066,21 @@ username first (`409`).
 | `GET /api/u/{handle}/binders` | — | `{ data: Binder[] }` — public, across games (`public_holdings` group, CDN-cached). `404` unknown handle or nothing public |
 | `GET /api/u/{handle}/binders/{binder_id}` | — | `BinderDetail` with `missing_from_collection` / `summary.missing_count` **`null`**. `404` unknown handle, private or absent |
 
-`Binder = { id, game, name, description, color, rows, cols, linked, is_public, card_count,
-value_usd, preview: BinderPreviewCard[], created_at, updated_at }` — `card_count` every filled
-slot (orphans included), `value_usd` the priced slots at their finish (`null` when none is
-priced, never `"0.00"`), `preview` the first four filled slots by position
-(`BinderPreviewCard = { position, foil, card: Card }`).
+`Binder = { id, game, name, description, color, rows, cols, cover_slots, linked, is_public,
+card_count, value_usd, preview: BinderPreviewCard[], created_at, updated_at }` — `card_count`
+every filled slot (orphans and cover pockets included), `value_usd` the priced slots at their
+finish (`null` when none is priced, never `"0.00"`), `preview` **every filled cover pocket in
+cover order** (`-1`, `-2`, …; ≤ 12) when any is filled, else the first four filled page slots
+by position — catalog-resolved slots only (`BinderPreviewCard = { position, foil, card: Card
+}`).
 
-`BinderDetail = { id, game, name, description, color, rows, cols, linked, is_public, handle,
+`BinderDetail = { id, game, name, description, color, rows, cols, cover_slots, linked, is_public, handle,
 summary: BinderSummary, slots: BinderSlot[], reserved: BinderReservedSlot[], created_at,
 updated_at }`; `BinderSummary = { card_count, value_usd, unpriced_count, missing_count,
 reserved_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
 `reserved_count` = `reserved.length`, `null` publicly); `BinderSlot = { position, foil, card:
-Card | null, price_usd, missing_from_collection }` ordered by position (`card` `null` = the
+Card | null, price_usd, missing_from_collection }` ordered ascending by position — so the cover
+pockets (negative) come first, the last pocket first; key slots by `position` (`card` `null` = the
 catalog row is gone; `price_usd` at the slot's finish); `BinderReservedSlot = { position, card:
 Card }` ordered by position — **always `[]` on a public read**; a reservation whose card is gone
 is left out but still holds its slot.
@@ -3097,14 +3115,17 @@ default and its only option: every entry; on a linked binder the copies not cove
 reserved slot, else the placed entries pack from the start; `start` `next_page` (default — the
 first slot of the page after the one holding the last filled or reserved slot, pages at the
 binder's current `rows × cols`) | `next_slot` (right after it); an empty binder starts at 0.
+Only **page** slots count here — the cover is never read or filled by an import, so a binder
+holding only cover cards starts at 0 and `start_position` is never negative.
 `ImportBinderRequest` = the spec + `add_to_collection?`. `BinderImportPlan = { source_name,
 total, placed, reserved, uncovered, start_position, slots_needed, slots_available, fits }`
 (`slots_needed` = `total` with gaps, else `placed`; `slots_available` = `1080 −
 start_position`, never negative). All or nothing in one transaction; with copies added, the
 collection's analytics bump follows as for any `add_to_collection`.
 
-`CardBinderRef = { binder_id, name, color, rows, cols, linked, is_public, quantity,
-foil_quantity, positions }` — `positions` ascending; page = `position / (rows * cols)`.
+`CardBinderRef = { binder_id, name, color, rows, cols, cover_slots, linked, is_public, quantity,
+foil_quantity, positions }` — `positions` ascending (cover pockets, negative, first); page =
+`position / (rows * cols)` for a page slot, a negative position is cover pocket `-position`.
 
 The public profile (`GET /api/u/{handle}`) resolves for a user whose only public thing is a
 binder; its shape is unchanged (binders are listed at `/api/u/{handle}/binders`).

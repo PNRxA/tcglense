@@ -55,7 +55,8 @@ pub enum BinderImportFill {
 }
 
 /// Where the import starts in a binder that isn't empty: the first slot of the page after
-/// the last filled or reserved slot (`next_page`), or the slot right after it (`next_slot`).
+/// the last filled or reserved page slot (`next_page`), or the slot right after it
+/// (`next_slot`). An import never reads or fills the cover pockets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -164,7 +165,7 @@ pub struct BinderImportPlan {
     /// Placed copies the collection can't cover — what `add_to_collection` would add (linked
     /// binder, `fill: "all"`); `0` otherwise.
     pub uncovered: i64,
-    /// The first slot the import uses.
+    /// The first page slot the import uses (never negative — an import never fills the cover).
     pub start_position: i32,
     /// Slots the import needs from `start_position` on.
     pub slots_needed: i64,

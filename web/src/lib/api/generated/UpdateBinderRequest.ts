@@ -3,6 +3,11 @@
 /**
  * Body of `PATCH /api/binders/{game}/{binder_id}`: each field optional (absent = unchanged);
  * a blank `description` clears it. `linked` is not patchable — sending it is a `422` (unknown
- * fields are refused).
+ * fields are refused). `cover_slots` may grow freely; shrinking it below a filled pocket is a
+ * `422` (move or remove that card first) — never a silent hide.
  */
-export type UpdateBinderRequest = { name?: string, description?: string, color?: string, rows?: number, cols?: number, is_public?: boolean, };
+export type UpdateBinderRequest = { name?: string, description?: string, color?: string, rows?: number, cols?: number, 
+/**
+ * Display pockets on the front cover, `0..=12`.
+ */
+cover_slots?: number, is_public?: boolean, };

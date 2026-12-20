@@ -1,18 +1,18 @@
-//! Binder header writes: create, patch (name / description / colour / page shape / sharing —
-//! never `linked`), delete. All take [`WritableUser`] (a read-only key is `403`).
+//! Binder header writes: create, patch (name / description / colour / page shape / cover page
+//! / sharing — never `linked`), delete. All take [`WritableUser`] (a read-only key is `403`).
 
 use axum::{Json, extract::State, http::StatusCode};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter,
-    Set, TransactionTrait,
+    QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 
 use crate::analytics_cache::HoldingsSurface;
 use crate::ratelimit::{StricterClass, charge_user_class};
 
 use crate::auth::extractor::WritableUser;
-use crate::entities::prelude::Binder;
-use crate::entities::{binder, user};
+use crate::entities::prelude::{Binder, BinderCard, BinderReservation};
+use crate::entities::{binder, binder_card, binder_reservation, user};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{require_game, validate_name, validate_optional};
@@ -23,7 +23,8 @@ use super::read::{BinderViewer, binder_detail};
 use super::{
     BinderDetail, CreateBinderRequest, DEFAULT_BINDER_COLOR, DEFAULT_BINDER_DIM,
     MAX_BINDER_DESCRIPTION, MAX_BINDER_NAME, MAX_BINDERS_PER_GAME, UpdateBinderRequest,
-    load_binder, now, validate_color, validate_dim,
+    begin_binder_write, cover_pocket_number, load_binder, now, validate_color,
+    validate_cover_slots, validate_dim,
 };
 
 /// `409` when making a binder public before the owner has a username (a public binder is
@@ -42,9 +43,11 @@ fn require_handle_to_publish(user: &user::Model, public: bool) -> Result<(), App
 /// `POST /api/binders/{game}` -> create a binder and return its detail. `linked` is required
 /// and fixed for the binder's life. With `import` the new binder is filled from a set or a
 /// sealed product in the same transaction (the import route's rules and refusals — a refused
-/// import creates nothing; the per-user import budget applies, `429` past it). `422` for a
-/// blank/oversized name, a bad colour or page shape, or over the per-game cap (100); `409`
-/// making it public without a username.
+/// import creates nothing; the per-user import budget applies, `429` past it — an import never
+/// fills the cover). `cover_slots` (`0..=12`, default `0`) gives it a cover page of that many
+/// display pockets, addressed as positions `-1..=-cover_slots`. `422` for a blank/oversized
+/// name, a bad colour, page shape or cover size, or over the per-game cap (100); `409` making
+/// it public without a username.
 #[utoipa::path(
     post,
     path = "/api/binders/{game}",
@@ -60,7 +63,7 @@ fn require_handle_to_publish(user: &user::Model, public: bool) -> Result<(), App
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, or the import's unknown set or product."),
         (status = 409, description = "`is_public: true` without a username set."),
-        (status = 422, description = "Blank/oversized name or description, a colour that isn't `#rrggbb`, rows/cols outside 1–6, over the per-game binder cap, or a refused import (as `POST …/{binder_id}/import`, code `not_in_collection` included)."),
+        (status = 422, description = "Blank/oversized name or description, a colour that isn't `#rrggbb`, rows/cols outside 1–6, cover_slots outside 0–12, over the per-game binder cap, or a refused import (as `POST …/{binder_id}/import`, code `not_in_collection` included)."),
         (status = 429, description = "`import` past the per-user import budget."),
     ),
 )]
@@ -80,6 +83,7 @@ pub async fn create_binder(
     };
     let rows = validate_dim(payload.rows.unwrap_or(DEFAULT_BINDER_DIM), "rows")?;
     let cols = validate_dim(payload.cols.unwrap_or(DEFAULT_BINDER_DIM), "cols")?;
+    let cover_slots = validate_cover_slots(payload.cover_slots.unwrap_or(0))?;
     let is_public = payload.is_public.unwrap_or(false);
     require_handle_to_publish(&user, is_public)?;
 
@@ -120,6 +124,7 @@ pub async fn create_binder(
             color,
             rows,
             cols,
+            cover_slots,
             is_public,
         },
     )
@@ -162,6 +167,7 @@ struct BinderFields {
     color: String,
     rows: i32,
     cols: i32,
+    cover_slots: i32,
     is_public: bool,
 }
 
@@ -193,6 +199,7 @@ async fn create_in(
         color: Set(fields.color),
         rows: Set(fields.rows),
         cols: Set(fields.cols),
+        cover_slots: Set(fields.cover_slots),
         linked: Set(linked),
         is_public: Set(fields.is_public),
         created_at: Set(now),
@@ -206,9 +213,12 @@ async fn create_in(
 /// Update binder
 ///
 /// `PATCH /api/binders/{game}/{binder_id}` -> change any of name, description (blank
-/// clears), colour, rows, cols and `is_public`; absent fields are unchanged. `linked` can't be
-/// changed (an unknown field is a `422`). Re-shaping never moves a card: a slot keeps its
-/// position, so its page follows the new shape.
+/// clears), colour, rows, cols, `cover_slots` and `is_public`; absent fields are unchanged.
+/// `linked` can't be changed (an unknown field is a `422`). Re-shaping never moves a card: a
+/// slot keeps its position, so its page follows the new shape. Growing the cover moves
+/// nothing; shrinking it below a filled cover pocket is a `422` (move or remove the card
+/// first) — never a silent hide. Runs under the binder write lock, so it can't interleave with
+/// a placement into a pocket being removed.
 #[utoipa::path(
     patch,
     path = "/api/binders/{game}/{binder_id}",
@@ -225,7 +235,7 @@ async fn create_in(
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, or the binder is not the caller's."),
         (status = 409, description = "`is_public: true` without a username set."),
-        (status = 422, description = "A bad field (as on create), or a field that can't be patched (`linked`)."),
+        (status = 422, description = "A bad field (as on create), a field that can't be patched (`linked`), or `cover_slots` shrunk below a filled cover pocket."),
     ),
 )]
 pub async fn update_binder(
@@ -235,8 +245,34 @@ pub async fn update_binder(
     JsonBody(payload): JsonBody<UpdateBinderRequest>,
 ) -> Result<Json<BinderDetail>, AppError> {
     require_game(&game)?;
-    let binder = load_binder(&state.db, user.id, &game, binder_id).await?;
+    // The binder write lock first (a foreign/unknown binder is the 404 before any field is
+    // judged), so a cover shrink reads the occupied pockets through the same transaction a
+    // concurrent placement would have to queue behind.
+    let (txn, binder) = begin_binder_write(&state.db, user.id, &game, binder_id, now()).await?;
+    let updated = match update_in(&txn, &user, binder, payload).await {
+        Ok(updated) => updated,
+        Err(error) => {
+            txn.rollback().await?;
+            return Err(error);
+        }
+    };
+    txn.commit().await?;
 
+    let handle = crate::auth::username::handle_of(&user);
+    Ok(Json(
+        binder_detail(&state.db, &updated, handle, BinderViewer::Owner).await?,
+    ))
+}
+
+/// The PATCH's validation and write on the binder's write transaction.
+async fn update_in(
+    txn: &DatabaseTransaction,
+    user: &user::Model,
+    binder: binder::Model,
+    payload: UpdateBinderRequest,
+) -> Result<binder::Model, AppError> {
+    let binder_id = binder.id;
+    let current_cover = binder.cover_slots;
     let mut active: binder::ActiveModel = binder.into();
     if let Some(name) = payload.name {
         active.name = Set(validate_name(&name, "name", MAX_BINDER_NAME)?);
@@ -257,17 +293,60 @@ pub async fn update_binder(
     if let Some(cols) = payload.cols {
         active.cols = Set(validate_dim(cols, "cols")?);
     }
+    if let Some(cover_slots) = payload.cover_slots {
+        let cover_slots = validate_cover_slots(cover_slots)?;
+        if cover_slots < current_cover {
+            refuse_cover_shrink(txn, binder_id, cover_slots).await?;
+        }
+        active.cover_slots = Set(cover_slots);
+    }
     if let Some(public) = payload.is_public {
-        require_handle_to_publish(&user, public)?;
+        require_handle_to_publish(user, public)?;
         active.is_public = Set(public);
     }
     active.updated_at = Set(now());
-    let updated = active.update(&state.db).await?;
+    Ok(active.update(txn).await?)
+}
 
-    let handle = crate::auth::username::handle_of(&user);
-    Ok(Json(
-        binder_detail(&state.db, &updated, handle, BinderViewer::Owner).await?,
-    ))
+/// `422` when shrinking the cover to `cover_slots` would cut off a cover pocket that still
+/// holds a card (or, defensively, a reservation — the import never makes one on the cover):
+/// any position below `-cover_slots`. Names the first such pocket (`-1` = pocket 1).
+async fn refuse_cover_shrink(
+    txn: &DatabaseTransaction,
+    binder_id: i32,
+    cover_slots: i32,
+) -> Result<(), AppError> {
+    let filled: Option<i32> = BinderCard::find()
+        .select_only()
+        .column(binder_card::Column::Position)
+        .filter(binder_card::Column::BinderId.eq(binder_id))
+        .filter(binder_card::Column::Position.lt(-cover_slots))
+        .order_by_desc(binder_card::Column::Position)
+        .into_tuple()
+        .one(txn)
+        .await?;
+    let reserved: Option<i32> = BinderReservation::find()
+        .select_only()
+        .column(binder_reservation::Column::Position)
+        .filter(binder_reservation::Column::BinderId.eq(binder_id))
+        .filter(binder_reservation::Column::Position.lt(-cover_slots))
+        .order_by_desc(binder_reservation::Column::Position)
+        .into_tuple()
+        .one(txn)
+        .await?;
+    let Some(position) = filled.max(reserved) else {
+        return Ok(());
+    };
+    let what = if filled == Some(position) {
+        "still holds a card"
+    } else {
+        "is still reserved"
+    };
+    Err(AppError::Validation(format!(
+        "cover pocket {} (position {position}) {what} — move or remove it before shrinking the \
+         cover to {cover_slots}",
+        cover_pocket_number(position)
+    )))
 }
 
 /// Delete binder

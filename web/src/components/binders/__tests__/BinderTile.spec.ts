@@ -21,6 +21,7 @@ function binder(over: Partial<Binder> = {}): Binder {
     color: '#1f2937',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked: true,
     is_public: true,
     card_count: 2,
@@ -80,5 +81,34 @@ describe('BinderTile', () => {
     expect(light.get('[data-testid="binder-cover"]').attributes('style')).toContain(
       'color: rgb(15, 23, 42)',
     )
+  })
+
+  it('fans the first cards when the preview is the pages', async () => {
+    const wrapper = await render({ binder: binder({ cover_slots: 2 }) })
+    expect(wrapper.find('[data-testid="binder-cover-window"]').exists()).toBe(false)
+    expect(wrapper.findAll('card-image-stub')).toHaveLength(1)
+  })
+
+  it("shows the cover's display window when the preview leads with cover pockets", async () => {
+    const wrapper = await render({
+      binder: binder({
+        cover_slots: 4,
+        preview: [
+          { position: -1, foil: false, card: makeCard('a') },
+          { position: -3, foil: true, card: makeCard('b') },
+        ],
+      }),
+    })
+    const window = wrapper.get('[data-testid="binder-cover-window"]')
+    const pockets = window.findAll('[data-cover-pocket]')
+    // Every pocket is drawn, in its 2 × 2 layout; the empty ones as empty windows.
+    expect(pockets.map((p) => p.attributes('data-cover-pocket'))).toEqual(['1', '2', '3', '4'])
+    expect(pockets.map((p) => p.find('card-image-stub').exists())).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ])
+    expect(window.find('.grid').attributes('style')).toContain('repeat(2,')
   })
 })

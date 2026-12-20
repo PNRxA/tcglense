@@ -9,7 +9,7 @@ import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import { useBinderCardSearch, type BinderPickerSource } from '@/composables/useBinderCardSearch'
 import { useBinderPlacement } from '@/composables/useBinderPlacement'
 import type { BinderDetail, Card } from '@/lib/api'
-import { pageOf, placeableFinishes } from '@/lib/binderPages'
+import { coverPocketNumber, isCoverPosition, pageOf, placeableFinishes } from '@/lib/binderPages'
 
 // The "add cards" dialog: search, pick a finish, click a card to put it in the target slot.
 // It stays open for adding several, stepping to the next free slot after each. A linked
@@ -24,7 +24,8 @@ const gameRef = computed(() => props.game)
 const binderRef = computed<BinderDetail | undefined>(() => props.binder)
 const placement = useBinderPlacement(gameRef, binderRef)
 
-/** Open aimed at `position` (an empty slot), or at the first free slot. */
+/** Open aimed at `position` (an empty slot — a cover pocket included), or at the first free
+ * page slot ("Add cards" never aims at the cover). */
 function openAt(position?: number | null) {
   placement.aim(position)
   placement.error.value = ''
@@ -62,6 +63,7 @@ function finishFor(card: Card): boolean {
 const targetLabel = computed(() => {
   const t = placement.target.value
   if (t == null) return 'This binder is full.'
+  if (isCoverPosition(t)) return `Next card goes on the cover, pocket ${coverPocketNumber(t)}.`
   return `Next card goes in slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1}).`
 })
 

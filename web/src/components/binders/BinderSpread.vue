@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import BinderCoverPage from '@/components/binders/BinderCoverPage.vue'
 import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
 import { useBinderPages } from '@/composables/useBinderPages'
 import type { BinderDetail, BinderReservedSlot, BinderSlot } from '@/lib/api'
@@ -14,10 +15,14 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // the arrow keys). Owner and public pages share it; `readonly` drops every control, and
 // `owned` (a signed-in visitor on someone else's public binder) hands each pocket the
 // visitor's own copies of its printing. Reserved pockets (an import's gaps — the owner's read
-// only) count toward the pages like filled ones.
+// only) count toward the pages like filled ones. A binder with a front cover opens on it — the
+// cover alone (`BinderCoverPage`), before page 1, even on a wide screen.
 const props = defineProps<{
   game: string
-  binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots' | 'reserved'>
+  binder: Pick<
+    BinderDetail,
+    'name' | 'rows' | 'cols' | 'cover_slots' | 'color' | 'slots' | 'reserved'
+  >
   readonly?: boolean
   moving?: number | null
   busy?: boolean
@@ -48,6 +53,7 @@ const reservedBySlot = computed(() => {
 const pages = useBinderPages({
   rows: computed(() => props.binder.rows),
   cols: computed(() => props.binder.cols),
+  coverSlots: computed(() => props.binder.cover_slots),
   positions: computed(() => usedPositions(props.binder)),
 })
 
@@ -70,7 +76,24 @@ const gridStyle = computed(() => ({
 
 <template>
   <div>
+    <BinderCoverPage
+      v-if="pages.onCover.value"
+      :game="game"
+      :binder="binder"
+      :by-slot="bySlot"
+      :readonly="readonly"
+      :moving="moving"
+      :busy="busy"
+      :owned="owned"
+      @add="emit('add', $event)"
+      @remove="emit('remove', $event)"
+      @pick-up="emit('pickUp', $event)"
+      @drag-start="emit('dragStart', $event)"
+      @drag-end="emit('dragEnd')"
+      @drop="emit('drop', $event)"
+    />
     <div
+      v-else
       class="mx-auto flex w-full justify-center gap-1 rounded-xl border-4 p-1.5 shadow-card sm:p-2"
       :style="frame"
       data-testid="binder-spread"
