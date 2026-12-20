@@ -21,15 +21,17 @@ import {
 // request as `confirm` so the UI can ask "add it to your collection too?" — only an explicit
 // yes resends it with `add_to_collection`. Nothing is ever added to the collection silently.
 //
-// Reserved slots (an import's gaps) are never "free": the next slot skips them. When the user
+// Reserved slots (gaps — an import's or reserved by hand) are never "free": the next slot skips them. When the user
 // didn't pick the pocket — the target is just the lowest free slot — the item goes out with no
 // `position`, so the server applies its own rule (the slot reserved for the printing's grid
 // identity — a held foil-★ fills its base's gap — else the lowest slot neither filled nor
 // reserved, i.e. the target) and the slot is read back off the answer. A pocket the user
 // clicked — or a run continuing past the lowest free slot — is sent as that position and wins.
 // The front cover (negative positions) is only ever a clicked pocket: after placing there the
-// run steps to the cover's next free pocket, and once the cover is full falls back to the
-// position-less rule above — a card never lands on the cover unasked.
+// run steps to the cover's next free pocket (a reserved one is taken, like a page gap), and
+// once the cover is full falls back to the position-less rule above — a card never lands on
+// the cover unasked, bar the server's own rule filling a cover pocket reserved for its printing
+// (that reservation is the asking).
 
 export interface PendingPlacement {
   card: Card
@@ -94,10 +96,11 @@ export function useBinderPlacement(game: Ref<string>, binder: Ref<BinderDetail |
           ? `Added ${finish}${pending.card.name} to ${slotName(placed)} — and to your collection.`
           : `Added ${finish}${pending.card.name} to ${slotName(placed)}.`
       // Advance to the next free slot after the one just filled, for adding several in a row —
-      // or, when the card went to its own gap (not the target), stay where the user was. On
-      // the cover: its next free pocket, else the lowest free page slot.
+      // or, when the card went to its own gap (not the target — a reserved cover pocket
+      // included), stay where the user was. After an aimed cover pocket: the cover's next free
+      // pocket (a reserved one is taken), else the lowest free page slot.
       const used = new Set(usedPositions(res.binder))
-      if (isCoverPosition(placed)) {
+      if (isCoverPosition(placed) && placed === target.value) {
         target.value =
           nextFreeCoverPocket(used, res.binder.cover_slots, placed) ?? nextFreeSlot(used)
       } else {

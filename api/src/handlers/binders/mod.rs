@@ -11,9 +11,11 @@
 //! slot. An optional **cover page** of `cover_slots` (`0..=`[`MAX_BINDER_COVER_SLOTS`])
 //! display pockets shares the same address space at **negative** positions — cover pocket
 //! `i` (0-based) is `-(i + 1)`, so `-1..=-cover_slots` — and so every position-taking route
-//! (place, remove, move/swap) works on it unchanged. A cover copy is a full copy (counted,
-//! valued, allocated like any slot); only a position-less placement and an import never land
-//! there (they scan page slots), and shrinking the cover below a filled pocket is refused
+//! (place, remove, move/swap, reserve, clear) works on it unchanged. A cover copy is a full
+//! copy (counted, valued, allocated like any slot), and a cover pocket can be reserved by
+//! explicit position like any slot; a position-less placement reaches the cover only to fill
+//! a pocket reserved for that printing, a position-less reserve and an import never (they
+//! scan page slots), and shrinking the cover below a filled or reserved pocket is refused
 //! under the binder write lock. Two kinds, fixed at creation (`linked` is immutable):
 //!
 //! - a **linked** binder holds copies of the owner's collection. Placing a copy the
@@ -33,7 +35,8 @@
 //!
 //! A set or a sealed product's guaranteed contents can be laid out in one request
 //! ([`import`] — also on create), optionally leaving **reserved** slots for the cards the
-//! owner doesn't have yet ([`reservations`], their own table: a reservation is never a copy).
+//! owner doesn't have yet; the owner can also reserve a slot by hand ([`reservations`], their
+//! own table: a reservation is never a copy).
 //!
 //! Per-binder public sharing (`is_public`, like a deck's) is the read-only mirror in
 //! `handlers::sharing::binders`. Every route here is in the router's `private` group
@@ -66,11 +69,12 @@ pub use containing::binders_containing_card;
 pub use dto::{
     BinderDetail, BinderPreviewCard, BinderReservedSlot, BinderResponse, BinderSlot, BinderSummary,
     CardBinderRef, CreateBinderRequest, MoveBinderCardRequest, PlaceBinderCardsRequest,
-    PlaceBinderCardsResponse, UpdateBinderRequest,
+    PlaceBinderCardsResponse, ReserveBinderSlotsRequest, ReserveBinderSlotsResponse,
+    UpdateBinderRequest,
 };
 pub use import::{import_binder, preview_binder_import};
 pub use read::{get_binder, list_binders};
-pub use reservations::{clear_binder_reservation, clear_binder_reservations};
+pub use reservations::{clear_binder_reservation, clear_binder_reservations, reserve_binder_slots};
 pub use write::{create_binder, delete_binder, update_binder};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
@@ -79,7 +83,9 @@ pub use cards::{__path_move_binder_card, __path_place_binder_cards, __path_remov
 pub use containing::__path_binders_containing_card;
 pub use import::{__path_import_binder, __path_preview_binder_import};
 pub use read::{__path_get_binder, __path_list_binders};
-pub use reservations::{__path_clear_binder_reservation, __path_clear_binder_reservations};
+pub use reservations::{
+    __path_clear_binder_reservation, __path_clear_binder_reservations, __path_reserve_binder_slots,
+};
 pub use write::{__path_create_binder, __path_delete_binder, __path_update_binder};
 
 // The shaping cores the public mirror (`handlers::sharing::binders`) reads through, so a

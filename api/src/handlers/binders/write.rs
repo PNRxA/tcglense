@@ -216,8 +216,8 @@ async fn create_in(
 /// clears), colour, rows, cols, `cover_slots` and `is_public`; absent fields are unchanged.
 /// `linked` can't be changed (an unknown field is a `422`). Re-shaping never moves a card: a
 /// slot keeps its position, so its page follows the new shape. Growing the cover moves
-/// nothing; shrinking it below a filled cover pocket is a `422` (move or remove the card
-/// first) — never a silent hide. Runs under the binder write lock, so it can't interleave with
+/// nothing; shrinking it below a filled or reserved cover pocket is a `422` (move or remove
+/// the card, or clear the reservation, first) — never a silent hide. Runs under the binder write lock, so it can't interleave with
 /// a placement into a pocket being removed.
 #[utoipa::path(
     patch,
@@ -235,7 +235,7 @@ async fn create_in(
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, or the binder is not the caller's."),
         (status = 409, description = "`is_public: true` without a username set."),
-        (status = 422, description = "A bad field (as on create), a field that can't be patched (`linked`), or `cover_slots` shrunk below a filled cover pocket."),
+        (status = 422, description = "A bad field (as on create), a field that can't be patched (`linked`), or `cover_slots` shrunk below a filled or reserved cover pocket."),
     ),
 )]
 pub async fn update_binder(
@@ -309,8 +309,8 @@ async fn update_in(
 }
 
 /// `422` when shrinking the cover to `cover_slots` would cut off a cover pocket that still
-/// holds a card (or, defensively, a reservation — the import never makes one on the cover):
-/// any position below `-cover_slots`. Names the first such pocket (`-1` = pocket 1).
+/// holds a card or a reservation (a cover pocket can be reserved by hand): any position below
+/// `-cover_slots`. Names the first such pocket (`-1` = pocket 1).
 async fn refuse_cover_shrink(
     txn: &DatabaseTransaction,
     binder_id: i32,
@@ -338,13 +338,13 @@ async fn refuse_cover_shrink(
         return Ok(());
     };
     let what = if filled == Some(position) {
-        "still holds a card"
+        "still holds a card — move or remove it"
     } else {
-        "is still reserved"
+        "is still reserved — clear it"
     };
     Err(AppError::Validation(format!(
-        "cover pocket {} (position {position}) {what} — move or remove it before shrinking the \
-         cover to {cover_slots}",
+        "cover pocket {} (position {position}) {what} before shrinking the cover to \
+         {cover_slots}",
         cover_pocket_number(position)
     )))
 }

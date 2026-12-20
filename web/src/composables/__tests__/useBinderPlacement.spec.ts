@@ -232,6 +232,41 @@ describe('useBinderPlacement', () => {
     )
   })
 
+  it('steps past a reserved cover pocket after a cover placement', async () => {
+    const drake = makeCard('drake', { name: 'Blue Drake' })
+    const reserved = [{ position: -2, card: drake }]
+    const { placement } = setup(detail({ cover_slots: 3, reserved }))
+    placement.aim(-1)
+    mocks.place.mockResolvedValueOnce({
+      positions: [-1],
+      added_to_collection: 0,
+      binder: detail({ cover_slots: 3, slots: [slot(-1)], reserved }),
+    })
+    await placement.place(sol, false)
+    // Pocket 2 waits for its own card: the run skips it.
+    expect(placement.target.value).toBe(-3)
+  })
+
+  it('stays on the pages when a position-less card fills its reserved cover pocket', async () => {
+    const reserved = [{ position: -1, card: sol }]
+    const { placement } = setup(detail({ cover_slots: 2, slots: [slot(0)], reserved }))
+    placement.aim()
+    expect(placement.target.value).toBe(1)
+    // The server's own rule puts the card in its gap on the cover…
+    mocks.place.mockResolvedValueOnce({
+      positions: [-1],
+      added_to_collection: 0,
+      binder: detail({ cover_slots: 2, slots: [slot(-1), slot(0)] }),
+    })
+    await placement.place(sol, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', foil: false }] }),
+    )
+    expect(placement.notice.value).toBe('Added Sol Ring to cover pocket 1.')
+    // …and the run stays where the user was, never jumping to the cover.
+    expect(placement.target.value).toBe(1)
+  })
+
   it('"Add cards" never aims at the cover', () => {
     const { placement } = setup(detail({ cover_slots: 3 }))
     placement.aim()

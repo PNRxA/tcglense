@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
-import type { BinderDetail, BinderSlot } from '@/lib/api'
+import type { BinderDetail, BinderReservedSlot, BinderSlot } from '@/lib/api'
 import { binderCoverStyle } from '@/lib/binderColor'
 import {
   CARD_ASPECT,
@@ -20,13 +20,16 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // (data — the one inline-style colour, lib/binderColor.ts) with the spine and rings of the
 // shelf's `BinderCover`, the name in the derived ink, and a display window of `cover_slots`
 // pockets laid out by `coverColumns`. The pockets are the pages' own `BinderSlotCell`, so add,
-// remove, pick up, drag, drop, the "you own" chip and the not-in-collection badge work here
-// unchanged. Sized near one page of the binder so turning to page 1 doesn't jump, but grown
+// remove, pick up, drag, drop, a reserved gap (fill / reserve for another / clear — a cover
+// pocket is reserved only by its explicit position), the "you own" chip and the
+// not-in-collection badge work here unchanged. Sized near one page of the binder so turning to page 1 doesn't jump, but grown
 // when a small page would leave its pockets unreadable (`coverFootprint`).
 const props = defineProps<{
   game: string
   binder: Pick<BinderDetail, 'name' | 'color' | 'rows' | 'cols' | 'cover_slots'>
   bySlot: ReadonlyMap<number, BinderSlot>
+  /** The owner's reserved pockets by position (a public read carries none). */
+  reservedBySlot?: ReadonlyMap<number, BinderReservedSlot>
   readonly?: boolean
   moving?: number | null
   busy?: boolean
@@ -39,6 +42,9 @@ const emit = defineEmits<{
   dragStart: [position: number]
   dragEnd: []
   drop: [position: number]
+  fill: [position: number]
+  clear: [position: number]
+  reserve: [position: number]
 }>()
 
 const positions = computed(() => coverPositions(props.binder.cover_slots))
@@ -126,6 +132,7 @@ const gridStyle = computed(() => {
               :game="game"
               :position="position"
               :pocket="bySlot.get(position)"
+              :reserved="reservedBySlot?.get(position)"
               :readonly="readonly"
               :moving="moving"
               :busy="busy"
@@ -136,6 +143,9 @@ const gridStyle = computed(() => {
               @drag-start="emit('dragStart', $event)"
               @drag-end="emit('dragEnd')"
               @drop="emit('drop', $event)"
+              @fill="emit('fill', $event)"
+              @clear="emit('clear', $event)"
+              @reserve="emit('reserve', $event)"
             />
           </div>
         </div>

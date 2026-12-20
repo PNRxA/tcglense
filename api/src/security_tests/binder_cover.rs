@@ -4,7 +4,7 @@
 //! swap's parking spot no longer colliding with pocket `-1`), a cover pocket the binder doesn't
 //! have refused, the linked allocation applying to a cover copy exactly like a page slot, the
 //! list preview's cover rule, the public read carrying the cover, a foreign binder still a 404,
-//! the import and a position-less placement never landing on the cover (and "full" being about
+//! the import and a position-less placement never landing on an unreserved cover pocket (and "full" being about
 //! page slots), and the containing lookup listing a negative position.
 //!
 //! Drives the real router over the seeded dummy catalog.

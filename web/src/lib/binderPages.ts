@@ -165,10 +165,10 @@ export function maxPages(rows: number, cols: number): number {
   return Math.ceil(BINDER_MAX_SLOTS / pageSize(rows, cols))
 }
 
-/** Every slot in use — filled or reserved (an import's gap), cover pockets included. The page
- * count and the last page read these (ignoring the cover), so a trailing run of gaps is
- * reachable; and a slot picked for a new card skips them (a gap waits for its own printing). A
- * public read carries no reservations. */
+/** Every slot in use — filled or reserved (a gap: an import's or reserved by hand), cover
+ * pockets included. The page count and the last page read these (ignoring the cover), so a
+ * trailing run of gaps is reachable; and a slot picked for a new card skips them (a gap waits
+ * for its own printing). A public read carries no reservations. */
 export function usedPositions(binder: Pick<BinderDetail, 'slots' | 'reserved'>): number[] {
   return [...binder.slots.map((s) => s.position), ...binder.reserved.map((r) => r.position)]
 }

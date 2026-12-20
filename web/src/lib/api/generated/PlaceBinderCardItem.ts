@@ -2,7 +2,8 @@
 
 /**
  * One copy to place: a card (external id) of the binder's game, its finish, and optionally
- * the slot — a 0-based page slot, or a cover pocket `-1..=-cover_slots` (absent = the lowest
- * free page slot; a position-less copy never lands on the cover).
+ * the slot — a 0-based page slot, or a cover pocket `-1..=-cover_slots` (absent = the first
+ * slot reserved for its printing, cover pockets first, else the lowest free page slot; a
+ * position-less copy reaches the cover only through a pocket reserved for it).
  */
 export type PlaceBinderCardItem = { card_id: string, foil?: boolean, position?: number, };

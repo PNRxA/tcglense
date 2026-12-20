@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use axum::{Json, extract::State};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect,
+    Set,
+};
 
 use crate::analytics_cache::HoldingsSurface;
 use crate::auth::extractor::WritableUser;
@@ -35,9 +38,10 @@ use super::{
 ///
 /// `POST /api/binders/{game}/{binder_id}/cards` -> place 1–100 copies, all or nothing. An
 /// item's `position` is its slot — a page slot `0..1080`, or a cover pocket `-1..=-cover_slots`
-/// (`409` if filled; a reserved slot is taken, ending its reservation); absent = the lowest
-/// page slot reserved for that printing (a foil-★ takes its base's), else the lowest page slot
-/// neither filled nor reserved, in request order — never a cover pocket. In a
+/// (`409` if filled; a reserved slot is taken, ending its reservation); absent = the first slot
+/// reserved for that printing (a foil-★ takes its base's) — cover pockets first, in cover
+/// order, then page slots ascending — else the lowest page slot neither filled nor reserved,
+/// in request order (never an unreserved cover pocket). In a
 /// **linked** binder each copy must be covered by the collection (the copies
 /// already in the caller's linked binders count against it) — else `422` with code
 /// `not_in_collection`, unless `add_to_collection: true`, which adds exactly the uncovered
@@ -71,47 +75,12 @@ pub async fn place_binder_cards(
     require_game(&game)?;
     let add_to_collection = payload.add_to_collection.unwrap_or(false);
     let items = payload.items;
-    if items.is_empty() || items.len() > MAX_PLACE_ITEMS {
-        return Err(AppError::Validation(format!(
-            "place between 1 and {MAX_PLACE_ITEMS} cards at a time"
-        )));
-    }
-    let mut requested: HashSet<i32> = HashSet::new();
-    for item in &items {
-        if let Some(position) = item.position {
-            validate_position(position, "position")?;
-            if !requested.insert(position) {
-                return Err(AppError::Validation(format!(
-                    "position {position} is requested twice"
-                )));
-            }
-        }
-    }
-
-    // Resolve every card (external id → catalog row of this game) before locking anything.
-    let external_ids: Vec<String> = items
-        .iter()
-        .map(|i| i.card_id.clone())
-        .collect::<HashSet<String>>()
-        .into_iter()
-        .collect();
-    let resolved: HashMap<String, i32> = Card::find()
-        .select_only()
-        .column(card::Column::ExternalId)
-        .column(card::Column::Id)
-        .filter(card::Column::Game.eq(&game))
-        .filter(card::Column::ExternalId.is_in(external_ids.iter().cloned()))
-        .into_tuple::<(String, i32)>()
-        .all(&state.db)
-        .await?
-        .into_iter()
-        .collect();
+    check_batch(items.iter().map(|i| i.position), "place", "cards")?;
+    let resolved =
+        resolve_cards(&state.db, &game, items.iter().map(|i| i.card_id.as_str())).await?;
     let mut placements: Vec<(Option<i32>, FinishKey)> = Vec::with_capacity(items.len());
     for item in &items {
-        let card_id = resolved
-            .get(&item.card_id)
-            .copied()
-            .ok_or_else(|| AppError::NotFound(format!("card '{}' not found", item.card_id)))?;
+        let card_id = resolved_card(&resolved, &item.card_id)?;
         placements.push((item.position, (card_id, item.foil.unwrap_or(false))));
     }
 
@@ -144,6 +113,96 @@ pub async fn place_binder_cards(
     }))
 }
 
+/// A batch's shape, checked before anything is read: 1–[`MAX_PLACE_ITEMS`] items (`verb`/`noun`
+/// word the 422, e.g. "place … cards"), each explicit position in range and requested once.
+/// Shared by the placement and the manual reserve.
+pub(super) fn check_batch(
+    positions: impl ExactSizeIterator<Item = Option<i32>>,
+    verb: &str,
+    noun: &str,
+) -> Result<(), AppError> {
+    if !(1..=MAX_PLACE_ITEMS).contains(&positions.len()) {
+        return Err(AppError::Validation(format!(
+            "{verb} between 1 and {MAX_PLACE_ITEMS} {noun} at a time"
+        )));
+    }
+    let mut requested: HashSet<i32> = HashSet::new();
+    for position in positions.flatten() {
+        validate_position(position, "position")?;
+        if !requested.insert(position) {
+            return Err(AppError::Validation(format!(
+                "position {position} is requested twice"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve external card ids to the catalog rows of `game` (`external id → cards.id`); an
+/// id not in the map is unknown ([`resolved_card`]). Read before the binder is locked.
+pub(super) async fn resolve_cards<'a>(
+    db: &DatabaseConnection,
+    game: &str,
+    external_ids: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, i32>, AppError> {
+    let external_ids: Vec<String> = external_ids
+        .map(str::to_owned)
+        .collect::<HashSet<String>>()
+        .into_iter()
+        .collect();
+    Ok(Card::find()
+        .select_only()
+        .column(card::Column::ExternalId)
+        .column(card::Column::Id)
+        .filter(card::Column::Game.eq(game))
+        .filter(card::Column::ExternalId.is_in(external_ids))
+        .into_tuple::<(String, i32)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+/// One item's resolved `cards.id`, or the unknown-card `404`.
+pub(super) fn resolved_card(
+    resolved: &HashMap<String, i32>,
+    external_id: &str,
+) -> Result<i32, AppError> {
+    resolved
+        .get(external_id)
+        .copied()
+        .ok_or_else(|| AppError::NotFound(format!("card '{external_id}' not found")))
+}
+
+/// The filled positions of `binder_id`, read under the binder lock.
+pub(super) async fn filled_positions(
+    txn: &DatabaseTransaction,
+    binder_id: i32,
+) -> Result<BTreeSet<i32>, AppError> {
+    Ok(BinderCard::find()
+        .select_only()
+        .column(binder_card::Column::Position)
+        .filter(binder_card::Column::BinderId.eq(binder_id))
+        .into_tuple::<i32>()
+        .all(txn)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+/// The `409` for an explicit position on a filled slot.
+pub(super) fn slot_filled(position: i32) -> AppError {
+    AppError::Conflict(format!("slot {position} is already filled"))
+}
+
+/// The `422` for a binder with no slot left for a position-less item.
+pub(super) fn binder_full() -> AppError {
+    AppError::Validation(format!(
+        "the binder is full ({MAX_BINDER_SLOTS} page slots, reserved slots included; cover \
+         pockets are taken only by position)"
+    ))
+}
+
 /// The placement's statements on the binder's write transaction: assign slots, run the
 /// linked allocation (refusing, or adding the uncovered copies to the collection), release
 /// the reservations the copies land on, insert. Returns the filled positions in request order
@@ -152,12 +211,12 @@ pub async fn place_binder_cards(
 /// Slot assignment: an explicit position must be one of this binder's slots — a page slot or
 /// one of its `cover_slots` cover pockets, checked against the row read under the binder lock
 /// (`422`) — and unfilled (`409`), and takes its slot whether reserved or not; a position-less
-/// item takes the lowest still-unclaimed slot **reserved for
-/// its grid identity** (`COALESCE(folded_onto_id, id)` of the placed card equal to the
-/// reserved card's — a foil-★ fills its base's gap), else the lowest **page** slot neither
-/// filled nor reserved (a binder whose free page slots are all reserved is full for it). A
-/// position-less item never lands on the cover: the scan starts at `0` and only counts up,
-/// and reservations (made only by the import) are never on the cover.
+/// item takes the first still-unclaimed slot **reserved for its grid identity**
+/// (`COALESCE(folded_onto_id, id)` of the placed card equal to the reserved card's — a foil-★
+/// fills its base's gap) in [`display_order`] — a cover pocket reserved for it by hand
+/// included, cover pockets first — else the lowest **page** slot neither filled nor reserved
+/// (a binder whose free page slots are all reserved is full for it). A position-less item
+/// never lands on an unreserved cover pocket: that scan starts at `0` and only counts up.
 pub(super) async fn place_in(
     txn: &DatabaseTransaction,
     binder: &binder::Model,
@@ -171,24 +230,14 @@ pub(super) async fn place_in(
     }
 
     // Occupancy and reservations, read under the binder lock.
-    let occupied: BTreeSet<i32> = BinderCard::find()
-        .select_only()
-        .column(binder_card::Column::Position)
-        .filter(binder_card::Column::BinderId.eq(binder.id))
-        .into_tuple::<i32>()
-        .all(txn)
-        .await?
-        .into_iter()
-        .collect();
+    let occupied = filled_positions(txn, binder.id).await?;
     let reserved: BTreeMap<i32, i32> = reserved_slots(txn, binder.id).await?.into_iter().collect();
     let mut taken: HashSet<i32> = occupied.iter().copied().collect();
     for (position, _) in placements {
         if let Some(position) = position {
             validate_slot(*position, binder.cover_slots, "position")?;
             if occupied.contains(position) {
-                return Err(AppError::Conflict(format!(
-                    "slot {position} is already filled"
-                )));
+                return Err(slot_filled(*position));
             }
             taken.insert(*position);
         }
@@ -205,7 +254,12 @@ pub(super) async fn place_in(
         ids.dedup();
         let grids = grid_ids(txn, &ids).await?;
         let grid = |id: i32| grids.get(&id).copied().unwrap_or(id);
-        for (&position, &card_id) in &reserved {
+        // Display order, so a printing fills its gaps the way the binder reads: cover
+        // pockets first in cover order (`-1`, `-2`, …), then page slots ascending.
+        let mut in_display_order: Vec<(i32, i32)> =
+            reserved.iter().map(|(&p, &c)| (p, c)).collect();
+        in_display_order.sort_unstable_by_key(|&(position, _)| display_order(position));
+        for (position, card_id) in in_display_order {
             reserved_by_grid
                 .entry(grid(card_id))
                 .or_default()
@@ -223,7 +277,7 @@ pub(super) async fn place_in(
         let position = match position {
             Some(position) => *position,
             None => {
-                // A slot reserved for this printing's grid row, lowest first.
+                // A slot reserved for this printing's grid row, in display order.
                 let mut claimed = None;
                 if let Some(grid) = placed_grids.get(card_id)
                     && let Some(queue) = reserved_by_grid.get_mut(grid)
@@ -242,10 +296,7 @@ pub(super) async fn place_in(
                             next_free += 1;
                         }
                         if next_free >= MAX_BINDER_SLOTS {
-                            return Err(AppError::Validation(format!(
-                                "the binder is full ({MAX_BINDER_SLOTS} page slots, reserved \
-                                 slots included; cover pockets are filled only by position)"
-                            )));
+                            return Err(binder_full());
                         }
                         next_free
                     }
@@ -291,12 +342,21 @@ pub(super) async fn place_in(
     Ok((positions, added))
 }
 
+/// The sort key putting slots in the order a reader meets them: the cover's pockets first, in
+/// cover order (`-1`, `-2`, …), then the page slots ascending.
+pub(super) fn display_order(position: i32) -> (bool, i32) {
+    (position >= 0, position.saturating_abs())
+}
+
 /// Rows per multi-row statement (and ids per `IN (…)` read) — under SQLite's bind limit
 /// with room to spare.
 const INSERT_CHUNK: usize = 500;
 
 /// `(card id → grid id)` for `ids` (a card whose row is gone is absent).
-async fn grid_ids(txn: &DatabaseTransaction, ids: &[i32]) -> Result<HashMap<i32, i32>, AppError> {
+pub(super) async fn grid_ids(
+    txn: &DatabaseTransaction,
+    ids: &[i32],
+) -> Result<HashMap<i32, i32>, AppError> {
     let mut grids = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(INSERT_CHUNK) {
         let rows: Vec<(i32, Option<i32>)> = Card::find()
@@ -538,4 +598,16 @@ async fn move_in(
     // A copy now fills `to`: a reservation there ends (`from` was filled, so it had none).
     release_slots(txn, binder_id, &[to]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_order;
+
+    #[test]
+    fn display_order_is_the_cover_in_cover_order_then_the_pages_ascending() {
+        let mut slots = vec![5, -2, 0, -12, -1, 1079, 3];
+        slots.sort_unstable_by_key(|&p| display_order(p));
+        assert_eq!(slots, [-1, -2, -12, 0, 3, 5, 1079]);
+    }
 }

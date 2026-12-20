@@ -2226,19 +2226,22 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **The cover page is `binders.cover_slots` (0–12, `MAX_BINDER_COVER_SLOTS`; `0` = none, the
   default) display pockets in the same address space at negative positions**: cover pocket `i`
   (0-based) is `position = -(i + 1)`, so the cover is `-1..=-cover_slots` — no second table and
-  no new route (place, remove, move/swap all take a cover position). The shape check
+  no new route (place, remove, move/swap, reserve and clear all take a cover position). The shape check
   (`validate_position`: `-12..1080`) may run before the transaction; the bound against *this*
   binder's cover (`validate_slot`, a 422 naming its pocket count) is judged on the row read
   through the write transaction after `begin_binder_write`, so it can't race a PATCH shrinking
   the cover. **A cover copy is a full copy** — `card_count`, value, `unpriced_count`, the
   linked allocation / `not_in_collection` / `add_to_collection` / `missing_from_collection`,
   the containing lookup's `positions` (negative included) — no reader excludes it; the 1,080
-  page-slot cap does not count the cover (≤ 1,080 + 12 rows). **A position-less placement and
-  an import never land on the cover**: "lowest free slot", the reserved-gap rule and "binder
+  page-slot cap does not count the cover (≤ 1,080 + 12 rows). **A cover pocket is just a
+  pocket**: it can be reserved by hand, by explicit position only (the same two-step bound).
+  **A position-less placement reaches the cover only to fill a pocket reserved for that
+  printing; a position-less reserve and the import never**: "lowest free slot" and "binder
   full" scan page slots only, and the import's "last taken slot" reads `position >= 0` (a
-  binder holding only cover cards imports from 0; `start_position` is never negative), so a
-  reservation never sits on the cover. **A PATCH that shrinks the cover below a filled (or,
-  defensively, reserved) pocket is a 422** naming the pocket — never a silent hide or delete —
+  binder holding only cover cards or cover gaps imports from 0; `start_position` is never
+  negative), so the import never places or reserves on the cover. **A PATCH that shrinks the
+  cover below a filled or reserved pocket is a 422** naming the pocket ("still holds a card —
+  move or remove it" / "is still reserved — clear it") — never a silent hide or delete —
   and every PATCH runs under `begin_binder_write`, reading the occupied pockets through that
   transaction; growing it, and re-shaping the pages, move nothing. `BinderDetail.slots` stays
   ascending by position (the cover first, its **last** pocket first — clients key by
@@ -2257,8 +2260,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   one row, else `ceil(sqrt(n))` columns) lives there once, shared by the open cover
   (`BinderCoverPage`), the shelf tile's display window (`BinderCover`, when the preview leads with
   a negative position) and the form's miniature. **The SPA never targets the cover without an
-  explicit position**: only a clicked cover pocket sends one (`-1`…); a run steps to the cover's
-  next free pocket, then falls back to the position-less rule; "Add cards" never aims there. The
+  explicit position**: only a clicked cover pocket sends one (`-1`…) — to place a card or, in the
+  picker's "Leave a gap" mode, to reserve that pocket; a run steps to the cover's next free
+  pocket (a reserved one counts as taken), then falls back to the position-less rule; "Add cards"
+  and "Leave gaps" never aim there, and a position-less card the server drops into its reserved
+  cover pocket leaves the run where it was. The open cover (`BinderCoverPage`) gets the reserved
+  map and forwards every page cell's event (a gap's fill / reserve for another / clear included);
+  the shelf tile's window shows a reserved pocket as empty (`preview` is filled pockets only). The
   cover is drawn in the binder colour — the same one inline-style exception (`lib/binderColor.ts`).
 - **`linked` is fixed at creation** (the PATCH body is `deny_unknown_fields`, so sending it is a
   422). A **linked** binder's copies are the collection's, decided once in
@@ -2310,13 +2318,28 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
 - **The containing lookup** (`…/containing/{id}`) matches the **exact printing** (a slot is a
   physical copy), not gameplay identity as the deck lookup does.
 - **Reserved slots are their own table, never copies** (`binder_reservations`,
-  `binders/reservations.rs`). A slot is **filled xor reserved xor empty**; anything that lands a
+  `binders/reservations.rs`), left by a set/product import (below) **or reserved by hand**
+  (`POST …/{binder_id}/reservations` — the same row, no kind column, so everything here applies
+  to both). The manual reserve is **one `begin_binder_write` transaction**, all or nothing
+  (≤ 100 items, the placement's batch check and card resolution): an explicit position — a page
+  slot, or a cover pocket judged by `validate_slot` against the row `begin_binder_write` read
+  (`reserve_in` takes the binder) — on a filled slot is a `409`, on a reserved slot it
+  **replaces** that reservation in the same transaction (never two rows for one slot); a
+  position-less item takes the lowest **page** slot neither filled nor reserved (the scan starts
+  at 0 — never the cover; full = `422`, as the placement counts it); it stores the requested card's
+  **grid row** (`COALESCE(folded_onto_id, id)`, the import's own choice, so a foil-★ reserves
+  its base); it works in a linked **and** a standalone binder and **never reads or writes the
+  collection** (a gap is not a copy — no allocation, no `add_to_collection`, no collection lock).
+  A slot is **filled xor reserved xor empty**; anything that lands a
   card on a reserved slot — an explicit-position placement of *any* card, a move/swap target —
   deletes the reservation **in its own transaction**. A **position-less** placement item first
-  takes the lowest still-unclaimed slot reserved for its **grid identity**
+  takes the first still-unclaimed slot reserved for its **grid identity**
   (`COALESCE(folded_onto_id, id)` of the placed card equal to the reserved card's, so a foil-★
-  fills its base's gap), else the lowest page slot neither filled nor reserved ("binder full"
-  counts reservations as taken; the cover is never a candidate). A reservation never reaches a copy reader — `card_count`, value, the
+  fills its base's gap) in **display order** (`cards.rs` `display_order`: cover pockets first,
+  in cover order `-1`, `-2`, …, then page slots ascending — never the `BTreeMap`'s numeric
+  order, which would put `-2` before `-1`), else the lowest page slot neither filled nor
+  reserved ("binder full" counts reservations as taken; an unreserved cover pocket is never a
+  candidate). A reservation never reaches a copy reader — `card_count`, value, the
   allocation, `missing_*`, the containing lookup and the list previews read `binder_cards` only.
   The owner's detail lists them (`reserved`, `summary.reserved_count`); **the public read
   never** (`reserved: []`, `reserved_count: null` — in a linked binder a gap says what the owner
@@ -2363,7 +2386,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   intended). A pick into a slot the user didn't choose goes out **without a `position`** — the
   server's own rule places it (its grid identity's gap, else the lowest free slot), never a
   client copy of that rule — and the slot is read off the answer; a clicked pocket is sent as
-  that position and wins, and the next free slot skips gaps.
+  that position and wins, and the next free slot skips gaps. The picker's **"Leave a gap"**
+  mode (`composables/useBinderGapReserve.ts`) always sends its target as an explicit position
+  and has no finish and no consent step — a gap never touches the collection.
   Pages are derived client-side only (`lib/binderPages.ts`, reserved slots counted via
   `usedPositions`, so trailing gap pages are reachable); a placement or removal marks every
   other binder's detail stale (the missing flags span all linked binders) and a placement that
