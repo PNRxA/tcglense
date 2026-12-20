@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
 import {
   ArrowRightLeft,
   Eraser,
-  ExternalLink,
+  Eye,
   ImageOff,
   Plus,
   SquareDashed,
@@ -20,6 +19,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import CardImage from '@/components/cards/CardImage.vue'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
+import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderReservedSlot, BinderSlot } from '@/lib/api'
 import {
@@ -30,21 +31,24 @@ import {
 } from '@/lib/binderOwnership'
 
 // One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
-// dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil sheen, its price, and for the owner a menu — view,
-// move (pick it up, then click where it goes; or drag it there), remove. While a card is
-// picked up, every other pocket is a drop target and a click lands it there (swapping with a
-// card already in it). `missing_from_collection` (owner's linked binder only) gets the warning
-// badge. Public binders pass `readonly`: a filled pocket is just a link to the card — and, for
-// a signed-in visitor, `owned` (the visitor's own collection, `useBinderOwnership`) adds the
-// `success` "You own N" chip when they hold the printing (one line, input-transparent like the
-// other badges, so a tap reaches the card link — which carries the ownership tooltip).
+// dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil
+// sheen, its price, and for the owner a menu — view, move (pick it up, then click where it goes;
+// or drag it there), remove. "View card" opens the shared card modal over the binder
+// (`useDetailModalLink`), so the open page underneath stays put. While a card is picked up,
+// every other pocket is a drop target and a click lands it there (swapping with a card already
+// in it). `missing_from_collection` (owner's linked binder only) gets the warning badge. Public
+// binders pass `readonly`: a filled pocket is just a link to the card (`CardModalLink` — the
+// modal on a plain click, the card page as its href) — and, for a signed-in visitor, `owned`
+// (the visitor's own collection, `useBinderOwnership`) adds the `success` "You own N" chip when
+// they hold the printing (one line, input-transparent like the other badges, so a tap reaches
+// the card link — which carries the ownership tooltip).
 // Reserved (a gap — an import's, or one the owner reserved; owner only — the public read
 // carries none, so never an `owned` chip): a dimmed, greyed ghost of the card it waits for, in
 // a dashed pocket, numbered — its menu places that card here (the normal placement flow), puts
-// another card here instead, re-reserves the gap for another card, or clears it. A gap the
-// collection has a free copy for (`reserved.fill_copy`, the server's dry run of "Fill N gaps";
-// linked binders only, whichever way the gap was made) gets a success-toned border and an "In
-// collection" chip.
+// another card here instead, re-reserves the gap for another card, views it, or clears it. A gap
+// the collection has a free copy for (`reserved.fill_copy`, the server's dry run of "Fill N
+// gaps"; linked binders only, whichever way the gap was made) gets a success-toned border and an
+// "In collection" chip.
 const props = defineProps<{
   game: string
   position: number
@@ -75,18 +79,18 @@ const emit = defineEmits<{
   reserve: [position: number]
 }>()
 
-const router = useRouter()
+const detail = useDetailModalLink()
 const money = useCurrency()
 const price = computed(() => money.formatUsd(props.pocket?.price_usd ?? null))
 const card = computed(() => props.pocket?.card ?? null)
 const isSource = computed(() => props.moving != null && props.moving === props.position)
 const isTarget = computed(() => props.moving != null && props.moving !== props.position)
-const cardPath = computed(() => (card.value ? `/cards/${props.game}/cards/${card.value.id}` : ''))
 const label = computed(() => `Slot ${props.position + 1}`)
 const ghost = computed(() => (props.pocket ? null : (props.reserved?.card ?? null)))
-const ghostPath = computed(() =>
-  ghost.value ? `/cards/${props.game}/cards/${ghost.value.id}` : '',
-)
+// "View card": the filled pocket's card, or the card a reserved gap waits for, in the modal.
+function view(target: { id: string } | null) {
+  if (target) detail.open('card', props.game, target.id)
+}
 const ghostLabel = computed(() =>
   ghost.value ? `#${ghost.value.collector_number} ${ghost.value.name}` : '',
 )
@@ -189,8 +193,8 @@ function onDrop(event: DragEvent) {
           <DropdownMenuItem @click="emit('reserve', position)">
             <SquareDashed class="size-4" /> Reserve for another card
           </DropdownMenuItem>
-          <DropdownMenuItem @click="router.push(ghostPath)">
-            <ExternalLink class="size-4" /> View card
+          <DropdownMenuItem @click="view(ghost)">
+            <Eye class="size-4" /> View card
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem @click="emit('clear', position)">
@@ -233,14 +237,15 @@ function onDrop(event: DragEvent) {
         @dragstart="onDragStart"
         @dragend="onDragEnd"
       >
-        <RouterLink
+        <CardModalLink
           v-if="readonly && card"
-          :to="cardPath"
+          :game="game"
+          :id="card.id"
           :title="ownedChip?.title"
           class="block rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <CardImage :game="game" :id="card.id" :name="card.name" :has-image="card.has_image" />
-        </RouterLink>
+        </CardModalLink>
         <DropdownMenu v-else-if="!readonly">
           <DropdownMenuTrigger
             class="block w-full rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -266,8 +271,8 @@ function onDrop(event: DragEvent) {
               card?.name ?? 'Missing card'
             }}</DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem v-if="card" @click="router.push(cardPath)">
-              <ExternalLink class="size-4" /> View card
+            <DropdownMenuItem v-if="card" @click="view(card)">
+              <Eye class="size-4" /> View card
             </DropdownMenuItem>
             <DropdownMenuItem @click="emit('pickUp', position)">
               <ArrowRightLeft class="size-4" /> Move…

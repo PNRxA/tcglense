@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import CardImage from '@/components/cards/CardImage.vue'
-import ReprintCardLink from '@/components/stats/reprints/ReprintCardLink.vue'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import type { Card } from '@/lib/api'
 
 // One row of a reprint ranking: the printing's thumbnail and name (both linking to it), a
@@ -12,7 +12,7 @@ defineProps<{ game: string; card: Card }>()
 
 <template>
   <div class="flex items-center gap-3 py-1.5">
-    <ReprintCardLink :game="game" :id="card.id" class="shrink-0" tabindex="-1" aria-hidden="true">
+    <CardModalLink :game="game" :id="card.id" class="shrink-0" tabindex="-1" aria-hidden="true">
       <CardImage
         :game="game"
         :id="card.id"
@@ -21,16 +21,16 @@ defineProps<{ game: string; card: Card }>()
         size="small"
         class="w-10"
       />
-    </ReprintCardLink>
+    </CardModalLink>
     <div class="min-w-0 flex-1">
-      <ReprintCardLink
+      <CardModalLink
         :game="game"
         :id="card.id"
         class="block truncate text-sm font-medium hover:underline"
         :title="card.name"
       >
         {{ card.name }}
-      </ReprintCardLink>
+      </CardModalLink>
       <p class="text-muted-foreground truncate text-xs tabular-nums">
         <slot name="meta" />
       </p>

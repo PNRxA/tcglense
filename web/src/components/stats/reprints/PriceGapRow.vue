@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import ReprintCardLink from '@/components/stats/reprints/ReprintCardLink.vue'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import ReprintCardRow from '@/components/stats/reprints/ReprintCardRow.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { PriceGapCard } from '@/lib/api'
@@ -23,25 +23,25 @@ const label = (set: string, number: string) => `${set.toUpperCase()} #${number}`
 <template>
   <ReprintCardRow :game="game" :card="gap.high">
     <template #meta>
-      <ReprintCardLink
+      <CardModalLink
         :game="game"
         :id="gap.low.id"
         class="hover:text-foreground underline-offset-2 hover:underline"
         :title="`${gap.low.set_name} #${gap.low.collector_number}`"
       >
         {{ label(gap.low.set_code, gap.low.collector_number) }}
-      </ReprintCardLink>
+      </CardModalLink>
       {{ low }}
       <span aria-hidden="true">{{ ' → ' }}</span
       ><span class="sr-only"> to </span>
-      <ReprintCardLink
+      <CardModalLink
         :game="game"
         :id="gap.high.id"
         class="hover:text-foreground underline-offset-2 hover:underline"
         :title="`${gap.high.set_name} #${gap.high.collector_number}`"
       >
         {{ label(gap.high.set_code, gap.high.collector_number) }}
-      </ReprintCardLink>
+      </CardModalLink>
       {{ high }}
     </template>
     <template #value>

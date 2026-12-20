@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
+import { useCardNavStore } from '@/stores/cardNav'
 import { makeCard } from '@/test/fixtures'
 import type { BinderDetail, BinderSlot, OwnedCountsMap } from '@/lib/api'
 
@@ -103,9 +105,12 @@ async function mountView() {
   })
   await router.push('/u/alice-0001/binders/5')
   await router.isReady()
+  // The spread publishes its cards to the card modal's prev/next registry (a Pinia store).
+  const pinia = createPinia()
+  setActivePinia(pinia)
   const wrapper = mount(PublicBinderView, {
     props: { handle: 'alice-0001', id: '5' },
-    global: { plugins: [router], stubs: { CardImage: true } },
+    global: { plugins: [router, pinia], stubs: { CardImage: true } },
   })
   await flushPromises()
   return { wrapper, router }
@@ -190,5 +195,25 @@ describe('PublicBinderView ownership overlay', () => {
     expect(wrapper.text()).not.toContain('None of these cards')
     expect(chips(wrapper)).toEqual([])
     wrapper.unmount()
+  })
+
+  it('a pocket opens its card in the modal over the binder, stepping through its cards', async () => {
+    authState.isAuthenticated = false
+    authState.user = null
+    const { wrapper, router } = await mountView()
+    // Page 1 holds slots 0 and 1 — both `a`.
+    await wrapper.get('[data-testid="binder-spread"] a').trigger('click', { button: 0 })
+    await flushPromises()
+    const route = router.currentRoute.value
+    expect(route.path).toBe('/u/alice-0001/binders/5')
+    // No `:game` path param here, so the game rides along for the dialog.
+    expect(route.query).toMatchObject({ card: 'a', game: 'mtg' })
+    // The binder's cards in slot order, each printing once, across every page.
+    const nav = useCardNavStore()
+    expect(nav.locate('mtg', 'a')).toEqual({ prev: null, next: 'b', index: 0, total: 3 })
+    expect(nav.locate('mtg', 'c')).toMatchObject({ prev: 'b', next: null, index: 2 })
+    wrapper.unmount()
+    // Torn down with the binder: no stale stepping.
+    expect(nav.locate('mtg', 'a').index).toBe(-1)
   })
 })

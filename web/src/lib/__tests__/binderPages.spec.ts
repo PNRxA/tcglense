@@ -5,6 +5,7 @@ import {
   BINDER_MIN_DIM,
   CARD_ASPECT,
   MINIATURE_BOX,
+  binderCardIds,
   clampPage,
   filledPageCount,
   maxPages,
@@ -117,6 +118,26 @@ describe('binderPages', () => {
     // 3×3 pages: slot 20 is on page 3, so three pages hold something, plus one to add to.
     expect(filledPageCount(usedPositions(binder), 3, 3)).toBe(3)
     expect(pageCount(usedPositions(binder), 3, 3)).toBe(4)
+  })
+
+  it('lists the filled cards in slot order, each printing once, for the modal to step through', () => {
+    const slot = (position: number, card: ReturnType<typeof makeCard> | null) => ({
+      position,
+      foil: false,
+      card,
+      price_usd: null,
+      missing_from_collection: false,
+    })
+    // Out of order on the wire, a repeated printing, and a card gone from the catalog.
+    const slots = [
+      slot(7, makeCard('c')),
+      slot(0, makeCard('a')),
+      slot(3, makeCard('b')),
+      slot(5, makeCard('a')),
+      slot(4, null),
+    ]
+    expect(binderCardIds(slots)).toEqual(['a', 'b', 'c'])
+    expect(binderCardIds([])).toEqual([])
   })
 
   it('fits every page shape inside the same miniature box, card-shaped', () => {

@@ -4,9 +4,10 @@ import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
 import { useBinderPages } from '@/composables/useBinderPages'
+import { useCardNavList } from '@/composables/useCardNavList'
 import type { BinderDetail, BinderReservedSlot, BinderSlot } from '@/lib/api'
 import { normalizeBinderColor, shadeColor } from '@/lib/binderColor'
-import { usedPositions } from '@/lib/binderPages'
+import { binderCardIds, usedPositions } from '@/lib/binderPages'
 import type { SlotOwnership } from '@/lib/binderOwnership'
 
 // The open binder: the current page — or, on a wide screen, the two-page spread — as
@@ -14,7 +15,9 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // the arrow keys). Owner and public pages share it; `readonly` drops every control, and
 // `owned` (a signed-in visitor on someone else's public binder) hands each pocket the
 // visitor's own copies of its printing. Reserved pockets (gaps — an import's or reserved by
-// hand; the owner's read only) count toward the pages like filled ones.
+// hand; the owner's read only) count toward the pages like filled ones. A card opened in the
+// shared card modal from a pocket steps prev/next through the binder's cards in slot order —
+// every page, not just the spread on show (the whole binder is already loaded).
 const props = defineProps<{
   game: string
   binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots' | 'reserved'>
@@ -46,6 +49,10 @@ const reservedBySlot = computed(() => {
   for (const slot of props.binder.reserved) map.set(slot.position, slot)
   return map
 })
+useCardNavList(
+  () => props.game,
+  computed(() => binderCardIds(props.binder.slots)),
+)
 const pages = useBinderPages({
   rows: computed(() => props.binder.rows),
   cols: computed(() => props.binder.cols),

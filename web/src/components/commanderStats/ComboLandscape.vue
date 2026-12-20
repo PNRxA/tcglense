@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import type { CommanderComboStats } from '@/lib/api'
 import {
@@ -120,13 +120,14 @@ const maxBracket = computed(() => Math.max(0, ...props.combos.by_bracket.map((r)
                 <span class="text-muted-foreground w-5 shrink-0 text-xs tabular-nums">
                   {{ i + 1 }}
                 </span>
-                <RouterLink
+                <CardModalLink
                   v-if="card.card_id"
-                  :to="`/cards/${game}/cards/${card.card_id}`"
+                  :game="game"
+                  :id="card.card_id"
                   class="min-w-0 flex-1 truncate hover:underline"
                 >
                   {{ card.name }}
-                </RouterLink>
+                </CardModalLink>
                 <span v-else class="min-w-0 flex-1 truncate">{{ card.name }}</span>
                 <span class="text-muted-foreground shrink-0 text-xs tabular-nums">
                   {{ plural(card.combos, 'combo') }}
