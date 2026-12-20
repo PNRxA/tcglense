@@ -1,16 +1,23 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { Info, LoaderCircle, Search, TriangleAlert } from '@lucide/vue'
 import { Input } from '@/components/ui/input'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogCloseButton,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.vue'
 import CardImage from '@/components/cards/CardImage.vue'
 import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import { useBinderCardSearch, type BinderPickerSource } from '@/composables/useBinderCardSearch'
 import { useBinderGapReserve, type BinderPickerMode } from '@/composables/useBinderGapReserve'
 import { useBinderPlacement } from '@/composables/useBinderPlacement'
+import { useVisualViewportHeight } from '@/composables/useVisualViewportHeight'
 import type { BinderDetail, Card } from '@/lib/api'
-import { pageOf, placeableFinishes } from '@/lib/binderPages'
+import { coverPocketNumber, isCoverPosition, pageOf, placeableFinishes } from '@/lib/binderPages'
 
 // The "add cards" dialog: search, pick a finish, click a card to put it in the target slot.
 // It stays open for adding several, stepping to the next free slot after each. A linked
@@ -65,8 +72,9 @@ const modeModel = computed({
   },
 })
 
-/** Open aimed at `position` (an empty slot, or in gap mode a gap to re-reserve), or at the
- * first free slot — in "Add card" mode unless `mode` says otherwise. */
+/** Open aimed at `position` (an empty slot — a cover pocket included — or in gap mode a gap to
+ * re-reserve), or at the first free page slot — in "Add card" mode unless `mode` says
+ * otherwise. Opened with no pocket ("Add cards", "Leave gaps") it never aims at the cover. */
 function openAt(position?: number | null, opts: { mode?: BinderPickerMode } = {}) {
   setMode(opts.mode ?? 'add')
   placement.aim(position)
@@ -106,9 +114,34 @@ const notice = computed(() => (gapMode.value ? gap.notice.value : placement.noti
 const targetLabel = computed(() => {
   const t = target.value
   if (t == null) return 'This binder is full.'
-  const where = `slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1})`
-  return gapMode.value ? `Next gap goes in ${where}.` : `Next card goes in ${where}.`
+  const where = isCoverPosition(t)
+    ? `the cover, pocket ${coverPocketNumber(t)}`
+    : `slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1})`
+  const goes = isCoverPosition(t) ? 'goes on' : 'goes in'
+  return gapMode.value ? `Next gap ${goes} ${where}.` : `Next card ${goes} ${where}.`
 })
+
+// Where focus lands on open — never the first focusable control (the header's X). With a
+// mouse, the search box (no `autofocus` attribute: WebKit would honour it and take focus back
+// from the panel). On a touch screen, the panel itself: focusing the input would raise the
+// on-screen keyboard over half the dialog every time it opens, and a linked binder's cards
+// are already listed to tap.
+const searchInput = useTemplateRef<{ $el: HTMLInputElement }>('searchInput')
+function focusOnOpen(event: Event) {
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false
+  const el = coarse ? (event.currentTarget as HTMLElement | null) : searchInput.value?.$el
+  if (!el) return
+  event.preventDefault()
+  el.focus()
+}
+
+// The panel fits what is actually on screen: pinned under the top inset, capped to the visible
+// height (the visual viewport, so it stays above Chrome's on-screen keyboard — equal to the
+// layout viewport on a desktop, where it changes nothing) less that inset and a bottom margin.
+const visibleHeight = useVisualViewportHeight()
+const panelStyle = computed(() =>
+  visibleHeight.value == null ? undefined : { '--picker-visible-h': `${visibleHeight.value}px` },
+)
 
 function pickLabel(card: Card): string {
   const name = `${card.name} (${card.set_code.toUpperCase()} #${card.collector_number})`
@@ -127,13 +160,24 @@ async function pick(card: Card) {
 <template>
   <Dialog v-model:open="open">
     <DialogContent
-      class="bg-background flex max-h-[92vh] w-[min(96vw,48rem)] flex-col gap-3 overflow-hidden rounded-xl border p-5 shadow-xl"
+      anchor="top"
+      class="bg-background flex max-h-[calc(min(100dvh,var(--picker-visible-h,100dvh))-max(0.75rem,5svh)-0.75rem)] w-[min(96vw,48rem)] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl border p-5 shadow-xl"
+      :style="panelStyle"
+      @open-auto-focus="focusOnOpen"
     >
-      <div>
-        <DialogTitle>
-          {{ gapMode ? 'Leave gaps in' : 'Add cards to' }} {{ binder.name }}
-        </DialogTitle>
-        <DialogDescription class="mt-0.5">{{ targetLabel }}</DialogDescription>
+      <!-- The X lives in the header, outside the scrolling results, so it is always on screen:
+           near full-screen on a phone or a folded foldable, the panel leaves almost no overlay
+           to tap and there's no Escape key. Normally only the results scroll; on a screen too
+           short for the controls plus the results' minimum the whole panel scrolls instead of
+           clipping, and the header sticks to its top. -->
+      <div class="bg-background sticky -top-5 z-10 -mx-5 -mt-5 flex items-start gap-2 px-5 pt-5">
+        <div class="min-w-0 flex-1">
+          <DialogTitle class="leading-tight break-words">
+            {{ gapMode ? 'Leave gaps in' : 'Add cards to' }} {{ binder.name }}
+          </DialogTitle>
+          <DialogDescription class="mt-0.5">{{ targetLabel }}</DialogDescription>
+        </div>
+        <DialogCloseButton class="-mt-2 -mr-2 size-10 shrink-0" icon-class="size-5" />
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -153,11 +197,11 @@ async function pick(card: Card) {
           aria-hidden="true"
         />
         <Input
+          ref="searchInput"
           v-model="term"
           class="pl-8"
           :placeholder="source === 'collection' ? 'Search your collection…' : 'Search every card…'"
           aria-label="Search cards"
-          autofocus
         />
       </div>
 

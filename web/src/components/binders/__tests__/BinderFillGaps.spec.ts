@@ -15,6 +15,7 @@ function detail(over: Partial<BinderDetail['summary']> = {}, linked = true): Bin
     color: '#64748b',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked,
     is_public: false,
     handle: null,

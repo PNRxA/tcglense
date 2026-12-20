@@ -111,12 +111,15 @@ impl Target {
     }
 }
 
-/// The highest filled or reserved slot of `binder_id`, if any.
+/// The highest filled or reserved **page** slot of `binder_id`, if any. Cover pockets
+/// (negative positions) are left out: an import never touches the cover, so a binder holding
+/// only cover cards imports from slot `0` and `start_position` is never negative.
 async fn last_taken<C: ConnectionTrait>(conn: &C, binder_id: i32) -> Result<Option<i32>, AppError> {
     let filled: Option<Option<i32>> = BinderCard::find()
         .select_only()
         .column_as(Expr::col(binder_card::Column::Position).max(), "last")
         .filter(binder_card::Column::BinderId.eq(binder_id))
+        .filter(binder_card::Column::Position.gte(0))
         .into_tuple()
         .one(conn)
         .await?;
@@ -127,6 +130,7 @@ async fn last_taken<C: ConnectionTrait>(conn: &C, binder_id: i32) -> Result<Opti
             "last",
         )
         .filter(binder_reservation::Column::BinderId.eq(binder_id))
+        .filter(binder_reservation::Column::Position.gte(0))
         .into_tuple()
         .one(conn)
         .await?;

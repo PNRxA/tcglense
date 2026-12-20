@@ -5,10 +5,16 @@ import type { BinderSummary } from "./BinderSummary";
 
 /**
  * The full single-binder view: header, the owner's handle (null until a username is set),
- * the summary and every filled slot ordered by position. Bounded by the slot cap, so it is
- * returned whole.
+ * the summary and every filled slot ordered ascending by position — so the cover pockets
+ * (negative) come first, the **last** pocket first; key slots by `position`. Bounded by the
+ * slot caps, so it is returned whole.
  */
-export type BinderDetail = { id: number, game: string, name: string, description: string | null, color: string, rows: number, cols: number, linked: boolean, is_public: boolean, 
+export type BinderDetail = { id: number, game: string, name: string, description: string | null, color: string, rows: number, cols: number, 
+/**
+ * Display pockets on the front cover (`0..=12`, `0` = no cover page); cover pockets are
+ * positions `-1..=-cover_slots`.
+ */
+cover_slots: number, linked: boolean, is_public: boolean, 
 /**
  * The owner's public handle (`alice-0001`), or null until they set a username.
  */

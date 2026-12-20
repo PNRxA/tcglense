@@ -34,6 +34,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
     color: '#64748b',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked: true,
     is_public: false,
     handle: null,
@@ -108,6 +109,48 @@ describe('useBinderGapReserve', () => {
       expect.objectContaining({ items: [{ card_id: 'sol', position: 5 }] }),
     )
     expect(gaps.target.value).toBe(6)
+  })
+
+  it('reserves an aimed cover pocket, then steps round the cover past a reserved pocket', async () => {
+    const cover = { cover_slots: 3 }
+    const gaps = setup(detail({ ...cover }))
+    // Aimed nowhere, a gap goes to the pages — never the cover.
+    gaps.aim()
+    expect(gaps.target.value).toBe(0)
+    gaps.aim(-1)
+    mocks.reserve.mockResolvedValue({
+      positions: [-1],
+      binder: detail({
+        ...cover,
+        reserved: [
+          { position: -1, card: sol, fill_copy: null },
+          { position: -2, card: drake, fill_copy: null },
+        ],
+      }),
+    })
+    await gaps.reserve(sol)
+    expect(mocks.reserve).toHaveBeenCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', position: -1 }] }),
+    )
+    expect(gaps.notice.value).toBe('Reserved cover pocket 1 for Sol Ring.')
+    // Pocket 2 is reserved for another card: taken, like a page gap.
+    expect(gaps.target.value).toBe(-3)
+
+    // The cover full, the run falls back to the first free page slot.
+    gaps.aim(-3)
+    mocks.reserve.mockResolvedValue({
+      positions: [-3],
+      binder: detail({
+        ...cover,
+        reserved: [
+          { position: -1, card: sol, fill_copy: null },
+          { position: -2, card: drake, fill_copy: null },
+          { position: -3, card: sol, fill_copy: null },
+        ],
+      }),
+    })
+    await gaps.reserve(sol)
+    expect(gaps.target.value).toBe(0)
   })
 
   it('reports an error and keeps the target', async () => {

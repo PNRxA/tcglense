@@ -2,6 +2,7 @@
 import type { Card } from "./Card";
 
 /**
- * A card in a binder's list tile: one of its first few filled slots (by position).
+ * A card in a binder's list tile: a filled cover pocket, or — when the cover is empty — one
+ * of the first few filled page slots (by position).
  */
 export type BinderPreviewCard = { position: number, foil: boolean, card: Card, };

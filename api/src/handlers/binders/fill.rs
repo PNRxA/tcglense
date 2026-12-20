@@ -10,13 +10,15 @@
 //! The cover is the import's, never a second definition: the collection's **free** copies are
 //! [`import::inventory`] (owned − allocated across every linked binder; a held foil-★ shares
 //! its base's grid row), covered by `Inventory::cover` (every gap's exact printing first, then
-//! the grid-row fallback; each free copy used once). One gap per reservation, ascending
-//! position, the regular finish asked first (a reservation stores none — the cover tries the
+//! the grid-row fallback; each free copy used once). One gap per reservation — a reserved
+//! **cover pocket** is a gap like any other — in the binder's display order (the cover's
+//! pockets first in cover order, then the page slots ascending), the regular finish asked first (a reservation stores none — the cover tries the
 //! other). The real fill runs [`fillable_slots`] **locked** on its `begin_binder_write`
 //! transaction (the held rows write-locked ascending, after the binder row) and writes the
 //! covered gaps through the placement's own `cards::place_in` at each reservation's own
-//! position — which releases the reservation and re-runs the linked cover check, which can't
-//! refuse: it reads the same counts under the same locks. It **never** sets
+//! position (a cover pocket included — `place_in` checks it against the locked row's
+//! `cover_slots`) — which releases the reservation and re-runs the linked cover check, which
+//! can't refuse: it reads the same counts under the same locks. It **never** sets
 //! `add_to_collection`: a fill places only copies the collection already has free, so it adds
 //! nothing and pays no collection bump. The detail's count is the same function, unlocked.
 
@@ -35,7 +37,7 @@ use crate::handlers::shared::require_game;
 use crate::state::AppState;
 
 use super::allocation::FinishKey;
-use super::cards::place_in;
+use super::cards::{display_order, place_in};
 use super::import::{Inventory, Want, inventory};
 use super::read::{BinderViewer, binder_detail};
 use super::reservations::reserved_with_cards;
@@ -45,12 +47,15 @@ use super::{BinderFillCopy, FillBinderReservationsResponse, begin_binder_write, 
 const IDS_PER_READ: usize = 500;
 
 /// The gaps the fill can cover: one per reservation whose card still resolves, `(position,
-/// want)` in the rows' order (ascending position). An orphan — its card gone — is skipped and
-/// keeps its slot.
+/// want)` in [`display_order`] — a reserved cover pocket first, in cover order (`-1`, `-2`,
+/// …), then the page slots ascending — so when free copies are scarcer than one printing's
+/// gaps, the ones a reader meets first get them (the real fill and the detail's dry run alike).
+/// An orphan — its card gone — is skipped and keeps its slot.
 pub(super) fn gaps_of(
     rows: &[(binder_reservation::Model, Option<card::Model>)],
 ) -> Vec<(i32, Want)> {
-    rows.iter()
+    let mut gaps: Vec<(i32, Want)> = rows
+        .iter()
         .filter_map(|(slot, card)| {
             card.as_ref().map(|c| {
                 (
@@ -63,7 +68,9 @@ pub(super) fn gaps_of(
                 )
             })
         })
-        .collect()
+        .collect();
+    gaps.sort_by_key(|&(position, _)| display_order(position));
+    gaps
 }
 
 /// Cover `gaps` from `stock`: the `(position, copy)` of every gap that gets a free copy, in
@@ -306,6 +313,32 @@ mod tests {
             [5]
         );
         assert_eq!(gaps[0].1.card_id, 7);
+    }
+
+    #[test]
+    fn gaps_run_in_display_order_cover_first_in_cover_order_then_the_pages() {
+        // Rows arrive by ascending position; scarce copies must go to the gaps a reader meets
+        // first: -1, -3 (the cover, in cover order), then 0, 2.
+        let rows = [
+            (reservation(-3, 7), Some(card_model(7))),
+            (reservation(-1, 7), Some(card_model(7))),
+            (reservation(0, 7), Some(card_model(7))),
+            (reservation(2, 7), Some(card_model(7))),
+        ];
+        let gaps = gaps_of(&rows);
+        assert_eq!(
+            gaps.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+            [-1, -3, 0, 2]
+        );
+        let mut stock = Inventory::new(
+            &[(7, 7)],
+            &HashMap::from([((7, false), 3)]),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            plan_fill(&gaps, &mut stock),
+            [(-1, (7, false)), (-3, (7, false)), (0, (7, false))]
+        );
     }
 
     #[test]

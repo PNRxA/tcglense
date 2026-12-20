@@ -29,6 +29,7 @@ import {
   ownershipTooltip,
   type SlotOwnership,
 } from '@/lib/binderOwnership'
+import { slotName } from '@/lib/binderPages'
 
 // One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
 // dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil
@@ -85,7 +86,11 @@ const price = computed(() => money.formatUsd(props.pocket?.price_usd ?? null))
 const card = computed(() => props.pocket?.card ?? null)
 const isSource = computed(() => props.moving != null && props.moving === props.position)
 const isTarget = computed(() => props.moving != null && props.moving !== props.position)
-const label = computed(() => `Slot ${props.position + 1}`)
+// "Slot 4" on a page, "Cover pocket 2" on the front cover (a negative position).
+const label = computed(() => {
+  const name = slotName(props.position)
+  return name.charAt(0).toUpperCase() + name.slice(1)
+})
 const ghost = computed(() => (props.pocket ? null : (props.reserved?.card ?? null)))
 // "View card": the filled pocket's card, or the card a reserved gap waits for, in the modal.
 function view(target: { id: string } | null) {

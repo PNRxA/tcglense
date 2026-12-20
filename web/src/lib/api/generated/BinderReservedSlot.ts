@@ -7,7 +7,11 @@ import type { Card } from "./Card";
  * set/product import or reserved by hand (`POST …/reservations`). Not a copy — it counts toward nothing but itself, and the first copy of that
  * printing placed without a position (or any card placed or moved onto it) takes it.
  */
-export type BinderReservedSlot = { position: number, 
+export type BinderReservedSlot = { 
+/**
+ * A 0-based page slot, or a cover pocket (`-1..=-cover_slots`) reserved by hand.
+ */
+position: number, 
 /**
  * The printing the slot waits for.
  */

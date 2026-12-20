@@ -28,7 +28,7 @@ reserved: number,
  */
 uncovered: number, 
 /**
- * The first slot the import uses.
+ * The first page slot the import uses (never negative — an import never fills the cover).
  */
 start_position: number, 
 /**

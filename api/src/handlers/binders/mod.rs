@@ -8,7 +8,15 @@
 //!
 //! **One row per copy per slot.** `position` is a linear 0-based slot index; a page is
 //! `position / (rows * cols)`, derived client-side, so re-shaping a binder never rewrites a
-//! slot. Two kinds, fixed at creation (`linked` is immutable):
+//! slot. An optional **cover page** of `cover_slots` (`0..=`[`MAX_BINDER_COVER_SLOTS`])
+//! display pockets shares the same address space at **negative** positions — cover pocket
+//! `i` (0-based) is `-(i + 1)`, so `-1..=-cover_slots` — and so every position-taking route
+//! (place, remove, move/swap, reserve, clear) works on it unchanged. A cover copy is a full
+//! copy (counted, valued, allocated like any slot), and a cover pocket can be reserved by
+//! explicit position like any slot; a position-less placement reaches the cover only to fill
+//! a pocket reserved for that printing, a position-less reserve and an import never (they
+//! scan page slots), and shrinking the cover below a filled or reserved pocket is refused
+//! under the binder write lock. Two kinds, fixed at creation (`linked` is immutable):
 //!
 //! - a **linked** binder holds copies of the owner's collection. Placing a copy the
 //!   collection can't cover is refused (`422`, code `not_in_collection`) unless the caller
@@ -96,9 +104,13 @@ pub(crate) use read::{BinderViewer, binder_detail, binder_headers};
 /// Binders per `(user, game)`. Lower than the deck cap (1,000) because each binder can hold
 /// [`MAX_BINDER_SLOTS`] rows — this bounds one account at ~108k slot rows per game.
 pub(crate) const MAX_BINDERS_PER_GAME: u64 = 100;
-/// Slots per binder: `position` is `0..MAX_BINDER_SLOTS`. 30 pages of the largest (6 × 6)
-/// page, 120 pages of the default 3 × 3.
+/// Page slots per binder: a page slot's `position` is `0..MAX_BINDER_SLOTS`. 30 pages of the
+/// largest (6 × 6) page, 120 pages of the default 3 × 3. Cover pockets are not counted here
+/// (a binder holds at most `MAX_BINDER_SLOTS + MAX_BINDER_COVER_SLOTS` rows).
 pub(crate) const MAX_BINDER_SLOTS: i32 = 1_080;
+/// Display pockets a binder's cover page may have: `cover_slots` is `0..=12` (`0` = no
+/// cover). Cover pocket `i` (0-based) is `position = -(i + 1)`.
+pub(crate) const MAX_BINDER_COVER_SLOTS: i32 = 12;
 /// Copies one placement request may carry.
 pub(crate) const MAX_PLACE_ITEMS: usize = 100;
 /// The page-shape bounds, both dimensions.
@@ -110,7 +122,9 @@ pub(crate) const DEFAULT_BINDER_DIM: i32 = 3;
 pub(crate) const DEFAULT_BINDER_COLOR: &str = "#64748b";
 pub(crate) const MAX_BINDER_NAME: usize = 200;
 pub(crate) const MAX_BINDER_DESCRIPTION: usize = 2_000;
-/// Slots a list tile previews.
+/// Page slots a list tile previews when the binder's cover is empty. A binder with any filled
+/// cover pocket previews its filled cover pockets instead — all of them (≤
+/// [`MAX_BINDER_COVER_SLOTS`]), in cover order (`-1`, `-2`, …).
 pub(crate) const BINDER_PREVIEW_CARDS: usize = 4;
 
 // ---------- Shared helpers ----------
@@ -183,12 +197,56 @@ pub(crate) fn validate_dim(value: i32, field: &str) -> Result<i32, AppError> {
     Ok(value)
 }
 
-/// Validate a slot index.
+/// Validate a slot index's **shape** — a page slot `0..MAX_BINDER_SLOTS` or a position some
+/// cover could have (`-MAX_BINDER_COVER_SLOTS..=-1`) — before any binder is read. The bound
+/// against this binder's own cover is [`validate_slot`], on the write transaction.
 pub(crate) fn validate_position(value: i32, field: &str) -> Result<i32, AppError> {
-    if !(0..MAX_BINDER_SLOTS).contains(&value) {
+    if !(-MAX_BINDER_COVER_SLOTS..MAX_BINDER_SLOTS).contains(&value) {
         return Err(AppError::Validation(format!(
-            "{field} must be between 0 and {}",
+            "{field} must be a page slot between 0 and {} or a cover pocket between -1 and \
+             -{MAX_BINDER_COVER_SLOTS}",
             MAX_BINDER_SLOTS - 1
+        )));
+    }
+    Ok(value)
+}
+
+/// Whether `position` addresses a cover pocket (any negative position).
+pub(crate) fn is_cover_position(position: i32) -> bool {
+    position < 0
+}
+
+/// The 1-based cover pocket number of a cover position (`-1` → 1, `-12` → 12), for messages.
+pub(crate) fn cover_pocket_number(position: i32) -> i32 {
+    position.saturating_neg()
+}
+
+/// Validate a slot index against **this** binder: a page slot `0..MAX_BINDER_SLOTS`, or one of
+/// its `cover_slots` cover pockets (`-cover_slots..=-1`). Callers pass the `cover_slots` of the
+/// binder row read through the write transaction (after `begin_binder_write`), so a
+/// concurrent PATCH shrinking the cover can't slip between the check and the write.
+pub(crate) fn validate_slot(position: i32, cover_slots: i32, field: &str) -> Result<i32, AppError> {
+    let position = validate_position(position, field)?;
+    if is_cover_position(position) && cover_pocket_number(position) > cover_slots {
+        return Err(AppError::Validation(match cover_slots {
+            0 => format!("{field} {position} is a cover pocket, but this binder has no cover page"),
+            1 => format!(
+                "{field} {position} is not a cover pocket: this binder has 1 cover pocket (-1)"
+            ),
+            n => format!(
+                "{field} {position} is not a cover pocket: this binder has {n} cover pockets \
+                 (-1 to -{n})"
+            ),
+        }));
+    }
+    Ok(position)
+}
+
+/// Validate a cover-page size (`cover_slots`): `0..=MAX_BINDER_COVER_SLOTS`.
+pub(crate) fn validate_cover_slots(value: i32) -> Result<i32, AppError> {
+    if !(0..=MAX_BINDER_COVER_SLOTS).contains(&value) {
+        return Err(AppError::Validation(format!(
+            "cover_slots must be between 0 and {MAX_BINDER_COVER_SLOTS}"
         )));
     }
     Ok(value)
@@ -221,6 +279,47 @@ mod tests {
         assert!(validate_position(0, "position").is_ok());
         assert!(validate_position(MAX_BINDER_SLOTS - 1, "position").is_ok());
         assert!(validate_position(MAX_BINDER_SLOTS, "position").is_err());
-        assert!(validate_position(-1, "position").is_err());
+        assert!(validate_position(-1, "position").is_ok());
+        assert!(validate_position(-MAX_BINDER_COVER_SLOTS, "position").is_ok());
+        assert!(validate_position(-MAX_BINDER_COVER_SLOTS - 1, "position").is_err());
+        assert!(validate_position(i32::MIN, "position").is_err());
+    }
+
+    #[test]
+    fn cover_pockets_are_negative_positions_bounded_by_the_binders_cover() {
+        assert!(is_cover_position(-1));
+        assert!(!is_cover_position(0));
+        assert_eq!(cover_pocket_number(-1), 1);
+        assert_eq!(cover_pocket_number(-12), 12);
+
+        // Page slots never depend on the cover.
+        assert_eq!(validate_slot(0, 0, "position").ok(), Some(0));
+        assert_eq!(
+            validate_slot(MAX_BINDER_SLOTS - 1, 0, "position").ok(),
+            Some(MAX_BINDER_SLOTS - 1)
+        );
+        assert!(validate_slot(MAX_BINDER_SLOTS, 12, "position").is_err());
+        // No cover: every negative position is refused.
+        assert!(validate_slot(-1, 0, "position").is_err());
+        // A cover of 2: -1 and -2 only.
+        assert_eq!(validate_slot(-1, 2, "position").ok(), Some(-1));
+        assert_eq!(validate_slot(-2, 2, "position").ok(), Some(-2));
+        assert!(validate_slot(-3, 2, "position").is_err());
+        // The largest cover reaches -12 and no further.
+        assert!(validate_slot(-12, 12, "position").is_ok());
+        assert!(validate_slot(-13, 12, "position").is_err());
+        // The message names the binder's cover.
+        let Err(AppError::Validation(message)) = validate_slot(-3, 2, "to") else {
+            panic!("expected a validation error");
+        };
+        assert!(message.contains("2 cover pockets"), "{message}");
+    }
+
+    #[test]
+    fn cover_sizes_are_zero_to_twelve() {
+        assert_eq!(validate_cover_slots(0).ok(), Some(0));
+        assert_eq!(validate_cover_slots(12).ok(), Some(12));
+        assert!(validate_cover_slots(13).is_err());
+        assert!(validate_cover_slots(-1).is_err());
     }
 }

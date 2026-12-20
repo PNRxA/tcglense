@@ -34,6 +34,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
     color: '#64748b',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked: true,
     is_public: false,
     handle: null,
@@ -195,5 +196,84 @@ describe('useBinderPlacement', () => {
       expect.objectContaining({ items: [{ card_id: 'sol', foil: false }], addToCollection: true }),
     )
     expect(placement.notice.value).toContain('slot 1')
+  })
+
+  it('a cover pocket goes out as its position, then steps along the cover', async () => {
+    const { placement } = setup(detail({ cover_slots: 2, slots: [slot(0)] }))
+    placement.aim(-1)
+    mocks.place.mockResolvedValueOnce({
+      positions: [-1],
+      added_to_collection: 0,
+      binder: detail({ cover_slots: 2, slots: [slot(-1), slot(0)] }),
+    })
+    expect(await placement.place(sol, false)).toBe('placed')
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', foil: false, position: -1 }] }),
+    )
+    expect(placement.notice.value).toBe('Added Sol Ring to cover pocket 1.')
+    expect(placement.target.value).toBe(-2)
+
+    // The next pick is still explicit (never the server's position-less rule)…
+    mocks.place.mockResolvedValueOnce({
+      positions: [-2],
+      added_to_collection: 0,
+      binder: detail({ cover_slots: 2, slots: [slot(-2), slot(-1), slot(0)] }),
+    })
+    await placement.place(sol, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', foil: false, position: -2 }] }),
+    )
+    // …and a full cover falls back to the lowest free page slot, sent position-less.
+    expect(placement.target.value).toBe(1)
+    mocks.place.mockResolvedValueOnce({
+      positions: [1],
+      added_to_collection: 0,
+      binder: detail({ cover_slots: 2, slots: [slot(-2), slot(-1), slot(0), slot(1)] }),
+    })
+    await placement.place(sol, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', foil: false }] }),
+    )
+  })
+
+  it('steps past a reserved cover pocket after a cover placement', async () => {
+    const drake = makeCard('drake', { name: 'Blue Drake' })
+    const reserved = [{ position: -2, card: drake, fill_copy: null }]
+    const { placement } = setup(detail({ cover_slots: 3, reserved }))
+    placement.aim(-1)
+    mocks.place.mockResolvedValueOnce({
+      positions: [-1],
+      added_to_collection: 0,
+      binder: detail({ cover_slots: 3, slots: [slot(-1)], reserved }),
+    })
+    await placement.place(sol, false)
+    // Pocket 2 waits for its own card: the run skips it.
+    expect(placement.target.value).toBe(-3)
+  })
+
+  it('stays on the pages when a position-less card fills its reserved cover pocket', async () => {
+    const reserved = [{ position: -1, card: sol, fill_copy: null }]
+    const { placement } = setup(detail({ cover_slots: 2, slots: [slot(0)], reserved }))
+    placement.aim()
+    expect(placement.target.value).toBe(1)
+    // The server's own rule puts the card in its gap on the cover…
+    mocks.place.mockResolvedValueOnce({
+      positions: [-1],
+      added_to_collection: 0,
+      binder: detail({ cover_slots: 2, slots: [slot(-1), slot(0)] }),
+    })
+    await placement.place(sol, false)
+    expect(mocks.place).toHaveBeenLastCalledWith(
+      expect.objectContaining({ items: [{ card_id: 'sol', foil: false }] }),
+    )
+    expect(placement.notice.value).toBe('Added Sol Ring to cover pocket 1.')
+    // …and the run stays where the user was, never jumping to the cover.
+    expect(placement.target.value).toBe(1)
+  })
+
+  it('"Add cards" never aims at the cover', () => {
+    const { placement } = setup(detail({ cover_slots: 3 }))
+    placement.aim()
+    expect(placement.target.value).toBe(0)
   })
 })

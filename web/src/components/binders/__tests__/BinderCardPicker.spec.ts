@@ -65,6 +65,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
     color: '#64748b',
     rows: 3,
     cols: 3,
+    cover_slots: 0,
     linked: true,
     is_public: false,
     handle: null,
@@ -172,6 +173,36 @@ describe('BinderCardPicker', () => {
     await flushPromises()
     expect(dialog().textContent).toContain('Next card goes in slot 1 (page 1).')
     expect(mocks.source.value).toBe('collection')
+  })
+
+  it('reserves an aimed cover pocket in gap mode, worded as the cover', async () => {
+    const w = await render(detail({ cover_slots: 2 }))
+    w.vm.openAt(-2)
+    await flushPromises()
+    expect(dialog().textContent).toContain('Next card goes on the cover, pocket 2.')
+    // The toggle keeps the cover pocket aimed at.
+    modeToggle('Leave a gap').click()
+    await flushPromises()
+    expect(dialog().textContent).toContain('Next gap goes on the cover, pocket 2.')
+
+    mocks.reserve.mockResolvedValue({
+      positions: [-2],
+      binder: detail({ cover_slots: 2, reserved: [{ position: -2, card: sol, fill_copy: null }] }),
+    })
+    button('Reserve a gap for Sol Ring (CMD #7)').click()
+    await flushPromises()
+    expect(mocks.reserve).toHaveBeenCalledWith({
+      game: 'mtg',
+      binderId: 4,
+      items: [{ card_id: 'sol', position: -2 }],
+    })
+    expect(dialog().textContent).toContain('Reserved cover pocket 2 for Sol Ring.')
+    expect(dialog().textContent).toContain('Next gap goes on the cover, pocket 1.')
+
+    // "Leave gaps" with no pocket chosen never aims at the cover.
+    w.vm.openAt(null, { mode: 'gap' })
+    await flushPromises()
+    expect(dialog().textContent).toContain('Next gap goes in slot 1 (page 1).')
   })
 
   it('switches mode from its own toggle, keeping the pocket aimed at', async () => {

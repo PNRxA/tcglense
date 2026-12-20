@@ -24,16 +24,17 @@ import { useBinderEditor } from '@/composables/useBinderEditor'
 import type { BinderPickerMode } from '@/composables/useBinderGapReserve'
 import { useBinderReservations } from '@/composables/useBinderReservations'
 import type { ImportBinderResponse } from '@/lib/api'
-import { pageOf } from '@/lib/binderPages'
+import { pageOf, pageQueryValue } from '@/lib/binderPages'
 import { usePageMeta } from '@/lib/seo'
 
 // The owner's binder: header (facts, import, share, edit, delete) over the open binder. Adding
-// goes through the picker (an empty pocket aims it at that slot, "Add cards" at the first free
-// one); so does leaving a gap by hand (its "Leave a gap" mode — "Leave gaps", or a gap's
-// "Reserve for another card"); moving, removing, editing and deleting are `useBinderEditor`'s;
-// gaps (an import's or reserved by hand: fill one, fill every one the collection can —
-// `BinderFillGaps` — and clear) are `useBinderReservations`'; a finished import turns to the
-// page it starts on.
+// goes through the picker (an empty pocket — a cover pocket included — aims it at that slot,
+// "Add cards" at the first free page slot, never the cover); so does leaving a gap by hand (its
+// "Leave a gap" mode — "Leave gaps" aims at the first free page slot, a clicked pocket or a
+// gap's "Reserve for another card" at that pocket, the cover's included); moving, removing,
+// editing and deleting are `useBinderEditor`'s; gaps (an import's or reserved by hand, the
+// cover's included: fill one, fill every one the collection can — `BinderFillGaps` — and
+// clear) are `useBinderReservations`'; a finished import turns to the page it starts on.
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
 const binderId = computed(() => Number(props.id))
@@ -58,8 +59,10 @@ const router = useRouter()
 function onImported({ plan, binder: b }: ImportBinderResponse) {
   const gapsLeft = plan.reserved > 0 ? `, ${plan.reserved} gaps left` : ''
   importNotice.value = `Imported ${plan.placed} cards from ${plan.source_name}${gapsLeft}.`
-  const page = pageOf(plan.start_position, b.rows, b.cols) + 1
-  void router.replace({ query: { ...route.query, page: page === 1 ? undefined : String(page) } })
+  // An import never lands on the cover, so this is a page (an explicit `?page=1` when the
+  // binder opens on its cover).
+  const page = pageQueryValue(pageOf(plan.start_position, b.rows, b.cols), b.cover_slots)
+  void router.replace({ query: { ...route.query, page } })
 }
 </script>
 

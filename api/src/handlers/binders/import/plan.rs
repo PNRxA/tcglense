@@ -13,8 +13,9 @@
 //!   held foil-★ or base of the same grid row; the entry's stated finish before the other) —
 //!   each free copy consumed once, so a fallback never takes a later entry's own copy; `owned` leaves an uncovered entry
 //!   unplaced, `all` places the entry's own printing as stated and counts it `uncovered`.
-//! - **Layout**: [`start_position`] — `0` for an empty binder, else one past the last filled
-//!   or reserved slot (`next_slot`) or the first slot of the following page (`next_page`).
+//! - **Layout**: [`start_position`] — `0` for a binder with no page slot taken, else one past
+//!   the last filled or reserved **page** slot (`next_slot` — the cover's negative positions
+//!   are never read, so an import never lands on the cover) or the first slot of the following page (`next_page`).
 //!   With gaps, entry *i* sits at `start + i` and an unplaced entry becomes a reservation;
 //!   without, the placed entries pack from `start`. It fits iff `start + needed ≤`
 //!   [`MAX_BINDER_SLOTS`] — the caller refuses rather than truncates.

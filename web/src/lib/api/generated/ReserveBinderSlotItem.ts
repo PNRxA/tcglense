@@ -2,6 +2,7 @@
 
 /**
  * One slot to reserve: the card (external id) of the binder's game the gap waits for, and
- * optionally the slot (absent = the lowest slot neither filled nor reserved).
+ * optionally the slot — a 0-based page slot, or a cover pocket `-1..=-cover_slots` (absent =
+ * the lowest page slot neither filled nor reserved; never a cover pocket).
  */
 export type ReserveBinderSlotItem = { card_id: string, position?: number, };

@@ -5,11 +5,21 @@ import CardImage from '@/components/cards/CardImage.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderPreviewCard } from '@/lib/api'
 import { binderCoverStyle } from '@/lib/binderColor'
+import {
+  coverColumns,
+  coverPocketNumber,
+  coverPositions,
+  coverRows,
+  isCoverPosition,
+} from '@/lib/binderPages'
 
 // A binder drawn as a binder: a cover in the owner's colour (data, so an inline style — the
 // one exception to "colour is tokens", see lib/binderColor.ts) with a darker spine and its
 // rings, the name in an ink derived from the cover so it reads on any colour, chips, and a
-// window onto the first few cards. Presentational only — `BinderTile` makes it a link.
+// window onto the first few cards — or, when the preview leads with the front cover's pockets
+// (negative positions), the cover's own display window: every pocket in its `coverColumns`
+// layout, each previewed card in its pocket and the empty ones drawn empty. Presentational
+// only — `BinderTile` makes it a link.
 const props = withDefaults(
   defineProps<{
     game: string
@@ -20,15 +30,48 @@ const props = withDefaults(
     cardCount: number
     valueUsd: string | null
     preview?: BinderPreviewCard[]
+    /** Front-cover display pockets (0 = none). */
+    coverSlots?: number
     /** The public (someone else's) reading: no collection wording, the game named instead. */
     readonly?: boolean
   }>(),
-  { preview: () => [], readonly: false },
+  { preview: () => [], coverSlots: 0, readonly: false },
 )
 
 const money = useCurrency()
 const value = computed(() => money.formatUsd(props.valueUsd))
 const style = computed(() => binderCoverStyle(props.color))
+
+/** The cover's pockets, each with its previewed card, when the preview is the cover's. */
+const coverWindow = computed(() => {
+  const first = props.preview[0]
+  if (!first || !isCoverPosition(first.position)) return null
+  const slots = Math.max(
+    props.coverSlots,
+    ...props.preview.map((cell) => coverPocketNumber(cell.position)),
+  )
+  const byPosition = new Map(props.preview.map((cell) => [cell.position, cell]))
+  return {
+    pockets: coverPositions(slots).map((position) => ({
+      position,
+      cell: byPosition.get(position),
+    })),
+    columns: coverColumns(slots),
+    rows: coverRows(slots),
+  }
+})
+/** Each pocket as wide as the window allows on both axes (a container query), capped. */
+const windowGrid = computed(() => {
+  const w = coverWindow.value
+  if (!w) return {}
+  const gap = 0.25
+  const byWidth = `(100cqw - ${0.5 + (w.columns - 1) * gap}rem) / ${w.columns}`
+  const byHeight = `(100cqh - ${0.5 + (w.rows - 1) * gap}rem) / ${w.rows} * ${61 / 85}`
+  return {
+    gap: `${gap}rem`,
+    gridTemplateColumns: `repeat(${w.columns}, min(5.5rem, calc(${byWidth}), calc(${byHeight})))`,
+  }
+})
 /** The i-th of n fanned preview cards: overlapped, tilted out from the middle. */
 function fanStyle(i: number, n: number): Record<string, string> {
   const mid = (n - 1) / 2
@@ -102,8 +145,44 @@ function fanStyle(i: number, n: number): Record<string, string> {
         </span>
       </div>
 
+      <!-- The front cover's display window: its pockets, filled or empty. -->
+      <div
+        v-if="coverWindow"
+        class="flex min-h-0 flex-1 items-center justify-center"
+        style="container-type: size"
+        aria-hidden="true"
+        data-testid="binder-cover-window"
+      >
+        <div
+          class="grid rounded-md p-1"
+          :style="windowGrid"
+          style="background-color: color-mix(in srgb, currentColor 12%, transparent)"
+        >
+          <div
+            v-for="pocket in coverWindow.pockets"
+            :key="pocket.position"
+            class="drop-shadow-sm"
+            :data-cover-pocket="coverPocketNumber(pocket.position)"
+          >
+            <CardImage
+              v-if="pocket.cell"
+              :game="game"
+              :id="pocket.cell.card.id"
+              :name="pocket.cell.card.name"
+              :has-image="pocket.cell.card.has_image"
+              size="small"
+            />
+            <div
+              v-else
+              class="aspect-[61/85] rounded-[4.76%_/_3.42%] border border-dashed"
+              style="border-color: color-mix(in srgb, currentColor 40%, transparent)"
+            />
+          </div>
+        </div>
+      </div>
       <!-- The first few cards, fanned like a peek inside; an empty binder says so. -->
       <div
+        v-else
         class="mt-auto flex min-h-0 items-end justify-center overflow-hidden pt-2"
         aria-hidden="true"
       >

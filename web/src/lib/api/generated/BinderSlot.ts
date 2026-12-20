@@ -2,8 +2,10 @@
 import type { Card } from "./Card";
 
 /**
- * One filled slot of a binder: one physical copy at `position` (0-based; its page is
- * `position / (rows * cols)`).
+ * One filled slot of a binder: one physical copy at `position` — a 0-based page slot (its
+ * page is `position / (rows * cols)`), or a **cover pocket** when negative (`-1` is the first
+ * of the binder's `cover_slots`, `-cover_slots` the last). A cover copy is a full copy:
+ * counted, valued and (linked) allocated like any other.
  */
 export type BinderSlot = { position: number, foil: boolean, 
 /**

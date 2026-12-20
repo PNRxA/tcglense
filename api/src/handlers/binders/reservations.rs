@@ -16,7 +16,7 @@ use sea_orm::{
 
 use crate::auth::extractor::WritableUser;
 use crate::entities::prelude::{BinderReservation, Card};
-use crate::entities::{binder_reservation, card};
+use crate::entities::{binder, binder_reservation, card};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
@@ -28,7 +28,7 @@ use super::cards::{
 use super::read::{BinderViewer, binder_detail};
 use super::{
     BinderDetail, MAX_BINDER_SLOTS, ReserveBinderSlotsRequest, ReserveBinderSlotsResponse,
-    begin_binder_write, now,
+    begin_binder_write, now, validate_slot,
 };
 
 /// Positions per `IN (…)` delete, well under SQLite's bind limit.
@@ -86,8 +86,9 @@ pub(super) async fn release_slots(
 /// `POST /api/binders/{game}/{binder_id}/reservations` -> leave 1–100 gaps, all or nothing, in
 /// a linked or a standalone binder alike: each reserved slot waits for its card (stored as the
 /// card's grid row, so a foil-★ reserves its base, exactly like an import's gap). An item's
-/// `position` is its slot (`409` if filled; an already reserved slot is re-reserved for the
-/// new card); absent = the lowest slot neither filled nor reserved, in request order. A
+/// `position` is its slot — a page slot `0..1080`, or a cover pocket `-1..=-cover_slots`
+/// (`409` if filled; an already reserved slot is re-reserved for the new card); absent = the
+/// lowest page slot neither filled nor reserved, in request order — never a cover pocket. A
 /// reservation is not a copy: it never reads or changes the collection.
 #[utoipa::path(
     post,
@@ -105,7 +106,7 @@ pub(super) async fn release_slots(
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, the binder is not the caller's, or an unknown card."),
         (status = 409, description = "A requested position is already filled."),
-        (status = 422, description = "An empty or oversized batch, a position out of range or repeated, or the binder full."),
+        (status = 422, description = "An empty or oversized batch, a position out of range (a cover pocket the binder doesn't have included) or repeated, or the binder's page slots full."),
     ),
 )]
 pub async fn reserve_binder_slots(
@@ -125,7 +126,7 @@ pub async fn reserve_binder_slots(
     }
 
     let (txn, binder) = begin_binder_write(&state.db, user.id, &game, binder_id, now()).await?;
-    let positions = match reserve_in(&txn, binder.id, &requests).await {
+    let positions = match reserve_in(&txn, &binder, &requests).await {
         Ok(positions) => positions,
         Err(error) => {
             txn.rollback().await?;
@@ -140,20 +141,25 @@ pub async fn reserve_binder_slots(
 }
 
 /// The manual reserve's statements on the binder's write transaction: assign slots (an
-/// explicit position must be unfilled and may already be reserved — that reservation is
-/// replaced; a position-less item takes the lowest slot neither filled, reserved nor claimed
-/// earlier in the request), replace the reservations on the chosen slots, insert one row per
-/// slot holding the requested card's grid row. Returns the positions in request order.
+/// explicit position must be one of this binder's slots — a page slot or one of its
+/// `cover_slots` cover pockets, checked against the row read under the binder lock (`422`) —
+/// and unfilled (`409`), and may already be reserved — that reservation is replaced; a
+/// position-less item takes the lowest **page** slot neither filled, reserved nor claimed
+/// earlier in the request — the scan starts at `0`, so never a cover pocket), replace the
+/// reservations on the chosen slots, insert one row per slot holding the requested card's
+/// grid row. Returns the positions in request order.
 async fn reserve_in(
     txn: &DatabaseTransaction,
-    binder_id: i32,
+    binder: &binder::Model,
     requests: &[(Option<i32>, i32)],
 ) -> Result<Vec<i32>, AppError> {
+    let binder_id = binder.id;
     let filled = filled_positions(txn, binder_id).await?;
     let reserved: BTreeMap<i32, i32> = reserved_slots(txn, binder_id).await?.into_iter().collect();
     let mut taken: HashSet<i32> = filled.iter().copied().collect();
     for (position, _) in requests {
         if let Some(position) = position {
+            validate_slot(*position, binder.cover_slots, "position")?;
             if filled.contains(position) {
                 return Err(slot_filled(*position));
             }
@@ -223,7 +229,7 @@ async fn reserve_in(
     params(
         ("game" = String, Path, description = "Game id slug, e.g. `mtg`"),
         ("binder_id" = i32, Path, description = "Binder id"),
-        ("position" = i32, Path, description = "The 0-based reserved slot to clear"),
+        ("position" = i32, Path, description = "The reserved slot to clear: a 0-based page slot, or a cover pocket `-1..=-cover_slots`"),
     ),
     responses(
         (status = 200, description = "The binder after the reservation was cleared.", body = BinderDetail),

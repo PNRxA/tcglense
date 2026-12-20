@@ -7,7 +7,9 @@ import type { BinderPreviewCard } from "./BinderPreviewCard";
  * `card_count` counts every filled slot (one slot = one copy), a slot whose catalog card is
  * gone included; `value_usd` folds the priced slots at their finish (regular at `usd`, foil
  * at `usd_foil`) and is **`null` when nothing in the binder is priced** — never `"0.00"`.
- * `preview` is the first few filled slots in position order, for a tile.
+ * `preview` is for a tile: when any cover pocket is filled, **every filled cover pocket** in
+ * cover order (`-1`, `-2`, …; ≤ 12); otherwise the first four filled page slots in position
+ * order. Slots whose catalog card is gone are never previewed.
  */
 export type Binder = { id: number, 
 /**
@@ -26,6 +28,11 @@ rows: number,
  * Slot columns per page (`1..=6`).
  */
 cols: number, 
+/**
+ * Display pockets on the front cover (`0..=12`, `0` = no cover page). Cover pockets are
+ * positions `-1..=-cover_slots` (`-1` the first).
+ */
+cover_slots: number, 
 /**
  * Whether the slots are copies of the owner's collection (fixed at creation).
  */

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import BinderCoverPage from '@/components/binders/BinderCoverPage.vue'
 import BinderSlotCell from '@/components/binders/BinderSlotCell.vue'
 import { useBinderPages } from '@/composables/useBinderPages'
 import { useCardNavList } from '@/composables/useCardNavList'
@@ -15,12 +16,18 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // the arrow keys). Owner and public pages share it; `readonly` drops every control, and
 // `owned` (a signed-in visitor on someone else's public binder) hands each pocket the
 // visitor's own copies of its printing. Reserved pockets (gaps — an import's or reserved by
-// hand; the owner's read only) count toward the pages like filled ones. A card opened in the
-// shared card modal from a pocket steps prev/next through the binder's cards in slot order —
-// every page, not just the spread on show (the whole binder is already loaded).
+// hand; the owner's read only) count toward the pages like filled ones. A binder with a front
+// cover opens on it — the cover alone (`BinderCoverPage`), before page 1, even on a wide
+// screen; its pockets are pockets like any page's (filled, reserved or empty, same events).
+// A card opened in the shared card modal from a pocket steps prev/next through the binder's
+// cards in slot order — the cover first, then every page, not just the spread on show (the
+// whole binder is already loaded).
 const props = defineProps<{
   game: string
-  binder: Pick<BinderDetail, 'rows' | 'cols' | 'color' | 'slots' | 'reserved'>
+  binder: Pick<
+    BinderDetail,
+    'name' | 'rows' | 'cols' | 'cover_slots' | 'color' | 'slots' | 'reserved'
+  >
   readonly?: boolean
   moving?: number | null
   busy?: boolean
@@ -56,6 +63,7 @@ useCardNavList(
 const pages = useBinderPages({
   rows: computed(() => props.binder.rows),
   cols: computed(() => props.binder.cols),
+  coverSlots: computed(() => props.binder.cover_slots),
   positions: computed(() => usedPositions(props.binder)),
 })
 
@@ -78,7 +86,28 @@ const gridStyle = computed(() => ({
 
 <template>
   <div>
+    <BinderCoverPage
+      v-if="pages.onCover.value"
+      :game="game"
+      :binder="binder"
+      :by-slot="bySlot"
+      :reserved-by-slot="reservedBySlot"
+      :readonly="readonly"
+      :moving="moving"
+      :busy="busy"
+      :owned="owned"
+      @add="emit('add', $event)"
+      @remove="emit('remove', $event)"
+      @pick-up="emit('pickUp', $event)"
+      @drag-start="emit('dragStart', $event)"
+      @drag-end="emit('dragEnd')"
+      @drop="emit('drop', $event)"
+      @fill="emit('fill', $event)"
+      @clear="emit('clear', $event)"
+      @reserve="emit('reserve', $event)"
+    />
     <div
+      v-else
       class="mx-auto flex w-full justify-center gap-1 rounded-xl border-4 p-1.5 shadow-card sm:p-2"
       :style="frame"
       data-testid="binder-spread"

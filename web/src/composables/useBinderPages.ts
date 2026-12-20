@@ -1,16 +1,29 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { isTypingTarget, overlayOpen, watchMedia } from '@/lib/playDom'
-import { clampPage, pageCount, pageFromQuery, pagePositions, spreadStart } from '@/lib/binderPages'
+import {
+  COVER_PAGE,
+  clampPage,
+  pageCount,
+  pageFromQuery,
+  pagePositions,
+  pageQueryValue,
+  spreadStart,
+} from '@/lib/binderPages'
 
-// A binder's page-turning engine: which page is open, how many show at once (an open
+// A binder's page-turning engine: which view is open, how many pages show at once (an open
 // binder's two-page spread on a wide screen, one page on a phone), the prev/next steps by
 // spread, the arrow keys, and the `?page=` link (1-based, what the card page's "page 3" links
-// to). The page maths themselves are lib/binderPages.ts.
+// to). A binder with a front cover (`coverSlots > 0`) has one more view before page 1 — the
+// cover, shown alone like a closed binder even on a wide screen (`?page=cover`, and the view
+// it opens on with no `?page=`); after it the spreads are pages 1–2, 3–4, … as without one.
+// The page maths themselves are lib/binderPages.ts.
 
 export interface BinderPagesInput {
   rows: Ref<number>
   cols: Ref<number>
+  /** The binder's cover pocket count (0 = no cover view). */
+  coverSlots: Ref<number>
   /** Every filled or reserved slot's position (`usedPositions`). Mount only once the binder
    * has loaded: the `?page=` deep link is read at setup and clamped against this count (the
    * views render the spread only after their query resolves, so it is never a placeholder). */
@@ -20,6 +33,12 @@ export interface BinderPagesInput {
 /** Wide enough for two pages of cards side by side. */
 export const SPREAD_MEDIA = '(min-width: 1024px)'
 
+export interface BinderLeaf {
+  page: number
+  positions: number[]
+  blank: boolean
+}
+
 export function useBinderPages(input: BinderPagesInput) {
   const route = useRoute()
   const router = useRouter()
@@ -28,15 +47,23 @@ export function useBinderPages(input: BinderPagesInput) {
   watchMedia(SPREAD_MEDIA, wide)
   const perView = computed(() => (wide.value ? 2 : 1))
 
+  const hasCover = computed(() => input.coverSlots.value > 0)
   const count = computed(() => pageCount(input.positions.value, input.rows.value, input.cols.value))
-  const page = ref(pageFromQuery(route.query.page))
+  /** The page asked for: 0-based, or `COVER_PAGE`. */
+  const page = ref(pageFromQuery(route.query.page, input.coverSlots.value))
 
-  // The first page of the open spread (a lone page on a phone).
-  const start = computed(() => spreadStart(clampPage(page.value, count.value), perView.value))
-  /** The pages on screen, each with its slot positions. A spread's right-hand side past the
-   * last offered page is a blank leaf (no slots), as the back cover of a real binder would be. */
+  /** The cover is open (never on a binder without one — that reads page 0). */
+  const onCover = computed(() => hasCover.value && page.value === COVER_PAGE)
+  /** The first page of the open spread (a lone page on a phone), or `COVER_PAGE`. */
+  const start = computed(() =>
+    onCover.value ? COVER_PAGE : spreadStart(clampPage(page.value, count.value), perView.value),
+  )
+  /** The pages on screen, each with its slot positions — none while the cover is open. A
+   * spread's right-hand side past the last offered page is a blank leaf (no slots), as the back
+   * cover of a real binder would be. */
   const visible = computed(() => {
-    const out: { page: number; positions: number[]; blank: boolean }[] = []
+    const out: BinderLeaf[] = []
+    if (onCover.value) return out
     for (let p = start.value; p < start.value + perView.value; p++) {
       const blank = p >= count.value
       out.push({
@@ -47,21 +74,25 @@ export function useBinderPages(input: BinderPagesInput) {
     }
     return out
   })
-  const canPrev = computed(() => start.value > 0)
-  const canNext = computed(() => start.value + perView.value < count.value)
+  const canPrev = computed(() => !onCover.value && (start.value > 0 || hasCover.value))
+  const canNext = computed(() => onCover.value || start.value + perView.value < count.value)
 
+  /** Open `target` (0-based, or `COVER_PAGE`), clamped into what the binder offers. */
   function goTo(target: number) {
-    page.value = clampPage(target, count.value)
+    page.value =
+      target === COVER_PAGE && hasCover.value ? COVER_PAGE : clampPage(target, count.value)
   }
   function prev() {
-    if (canPrev.value) goTo(start.value - perView.value)
+    if (!canPrev.value) return
+    goTo(start.value === 0 ? COVER_PAGE : start.value - perView.value)
   }
   function next() {
-    if (canNext.value) goTo(start.value + perView.value)
+    if (canNext.value) goTo(onCover.value ? 0 : start.value + perView.value)
   }
 
-  /** "Page 3 of 7" / "Pages 3–4 of 7". */
+  /** "Cover" / "Page 3 of 7" / "Pages 3–4 of 7" — the cover is not a numbered page. */
   const label = computed(() => {
+    if (onCover.value) return 'Cover'
     const first = start.value + 1
     const last = Math.min(start.value + perView.value, count.value)
     return last > first
@@ -70,19 +101,22 @@ export function useBinderPages(input: BinderPagesInput) {
   })
 
   // Keep the link in step (replace — page turns aren't history entries), and follow a
-  // `?page=` the router hands us (a card-page link while this binder is already open).
-  watch(start, (s) => {
-    const human = s + 1
-    if (pageFromQuery(route.query.page) === s) return
-    void router.replace({
-      query: { ...route.query, page: human === 1 ? undefined : String(human) },
-    })
+  // `?page=` the router hands us (a card-page link while this binder is already open). A
+  // cover gained or lost re-syncs too: page 1 of a binder with a cover is an explicit `?page=1`.
+  watch([start, hasCover], ([s]) => {
+    const raw = route.query.page
+    const value = pageQueryValue(s, input.coverSlots.value)
+    // Already reads as this view (an explicit `?page=` naming the landing view is kept).
+    if (pageFromQuery(raw, input.coverSlots.value) === s && (raw !== undefined || !value)) return
+    void router.replace({ query: { ...route.query, page: value } })
   })
   watch(
     () => route.query.page,
     (raw) => {
-      const p = pageFromQuery(raw)
-      if (spreadStart(p, perView.value) !== start.value) goTo(p)
+      const p = pageFromQuery(raw, input.coverSlots.value)
+      if (p === COVER_PAGE) {
+        if (!onCover.value) goTo(COVER_PAGE)
+      } else if (onCover.value || spreadStart(p, perView.value) !== start.value) goTo(p)
     },
   )
 
@@ -95,5 +129,19 @@ export function useBinderPages(input: BinderPagesInput) {
   onMounted(() => window.addEventListener('keydown', onKey))
   onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
-  return { page, perView, count, start, visible, canPrev, canNext, prev, next, goTo, label }
+  return {
+    page,
+    perView,
+    count,
+    start,
+    visible,
+    onCover,
+    hasCover,
+    canPrev,
+    canNext,
+    prev,
+    next,
+    goTo,
+    label,
+  }
 }

@@ -96,6 +96,8 @@ export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | un
           color: values.color,
           rows: values.rows,
           cols: values.cols,
+          // Shrinking below a filled pocket is a 422 whose message names it (shown in the form).
+          cover_slots: values.cover_slots,
         },
       })
       editOpen.value = false

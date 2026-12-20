@@ -2,8 +2,8 @@
 import type { BinderDetail } from "./BinderDetail";
 
 /**
- * The result of filling a binder's reserved slots from the collection: the slots filled
- * (ascending), how many reserved slots remain, and the binder as it now stands. Nothing is
+ * The result of filling a binder's reserved slots from the collection: the slots filled (in
+ * display order — cover pockets first, `-1`, `-2`, …, then page slots ascending), how many reserved slots remain, and the binder as it now stands. Nothing is
  * ever added to the collection, so there is no `added_to_collection`.
  */
 export type FillBinderReservationsResponse = { 
