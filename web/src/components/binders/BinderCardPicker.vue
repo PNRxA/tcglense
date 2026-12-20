@@ -7,6 +7,7 @@ import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.
 import CardImage from '@/components/cards/CardImage.vue'
 import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import { useBinderCardSearch, type BinderPickerSource } from '@/composables/useBinderCardSearch'
+import { useBinderGapReserve, type BinderPickerMode } from '@/composables/useBinderGapReserve'
 import { useBinderPlacement } from '@/composables/useBinderPlacement'
 import type { BinderDetail, Card } from '@/lib/api'
 import { pageOf, placeableFinishes } from '@/lib/binderPages'
@@ -16,29 +17,64 @@ import { pageOf, placeableFinishes } from '@/lib/binderPages'
 // binder searches your collection first (with what you own), and can switch to every card;
 // placing a copy your collection can't cover stops at an explicit "also add it to your
 // collection?" step (`useBinderPlacement`). A standalone binder never mentions the collection
-// beyond saying it doesn't touch it.
+// beyond saying it doesn't touch it. Its "Leave a gap" mode reserves the target pocket for the
+// clicked card instead (`useBinderGapReserve`): no finish, no collection step — a gap is never
+// a copy — and a linked binder searches every card by default (you reserve what you lack).
 const props = defineProps<{ game: string; binder: BinderDetail }>()
 const open = defineModel<boolean>('open', { default: false })
 
 const gameRef = computed(() => props.game)
 const binderRef = computed<BinderDetail | undefined>(() => props.binder)
 const placement = useBinderPlacement(gameRef, binderRef)
+const gap = useBinderGapReserve(gameRef, binderRef)
 
-/** Open aimed at `position` (an empty slot), or at the first free slot. */
-function openAt(position?: number | null) {
-  placement.aim(position)
-  placement.error.value = ''
-  placement.notice.value = ''
-  placement.cancelConfirm()
-  open.value = true
-}
-defineExpose({ openAt })
+const mode = ref<BinderPickerMode>('add')
+const MODES = [
+  { value: 'add', label: 'Add card' },
+  { value: 'gap', label: 'Leave a gap' },
+] as const
 
 const source = ref<BinderPickerSource>(props.binder.linked ? 'collection' : 'all')
 watch(
   () => props.binder.linked,
   (linked) => (source.value = linked ? 'collection' : 'all'),
 )
+
+/** Enter a mode: a linked binder's search follows it (your collection to add, every card to
+ * reserve) but stays switchable. */
+function setMode(next: BinderPickerMode) {
+  mode.value = next
+  if (props.binder.linked) source.value = next === 'gap' ? 'all' : 'collection'
+  placement.error.value = ''
+  gap.error.value = ''
+}
+/** The toggle: switch mode keeping the pocket aimed at. An add aimed at the lowest free slot
+ * stays position-less (the server's own rule may take the card's gap instead). */
+const modeModel = computed({
+  get: () => mode.value,
+  set: (next: BinderPickerMode) => {
+    if (next === mode.value) return
+    const aimed = mode.value === 'gap' ? gap.target.value : placement.target.value
+    setMode(next)
+    if (next === 'gap') return gap.aim(aimed)
+    placement.aim()
+    if (aimed != null && aimed !== placement.target.value) placement.aim(aimed)
+  },
+})
+
+/** Open aimed at `position` (an empty slot, or in gap mode a gap to re-reserve), or at the
+ * first free slot — in "Add card" mode unless `mode` says otherwise. */
+function openAt(position?: number | null, opts: { mode?: BinderPickerMode } = {}) {
+  setMode(opts.mode ?? 'add')
+  placement.aim(position)
+  gap.aim(position)
+  placement.notice.value = ''
+  gap.notice.value = ''
+  placement.cancelConfirm()
+  open.value = true
+}
+defineExpose({ openAt })
+
 const SOURCES = [
   { value: 'collection', label: 'In my collection' },
   { value: 'all', label: 'All cards' },
@@ -59,15 +95,30 @@ function finishFor(card: Card): boolean {
   return !avail.regular && avail.foil
 }
 
+const gapMode = computed(() => mode.value === 'gap')
+const target = computed(() => (gapMode.value ? gap.target.value : placement.target.value))
+const busy = computed(() => placement.pending.value || gap.pending.value)
+const error = computed(() => (gapMode.value ? gap.error.value : placement.error.value))
+const notice = computed(() => (gapMode.value ? gap.notice.value : placement.notice.value))
+
 const targetLabel = computed(() => {
-  const t = placement.target.value
+  const t = target.value
   if (t == null) return 'This binder is full.'
-  return `Next card goes in slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1}).`
+  const where = `slot ${t + 1} (page ${pageOf(t, props.binder.rows, props.binder.cols) + 1})`
+  return gapMode.value ? `Next gap goes in ${where}.` : `Next card goes in ${where}.`
 })
 
+function pickLabel(card: Card): string {
+  const name = `${card.name} (${card.set_code.toUpperCase()} #${card.collector_number})`
+  return gapMode.value
+    ? `Reserve a gap for ${name}`
+    : `Add ${finishFor(card) ? 'foil ' : ''}${name}`
+}
+
 async function pick(card: Card) {
-  if (placement.pending.value || placement.confirm.value) return
-  await placement.place(card, finishFor(card))
+  if (busy.value || placement.confirm.value) return
+  if (gapMode.value) await gap.reserve(card)
+  else await placement.place(card, finishFor(card))
 }
 </script>
 
@@ -77,18 +128,21 @@ async function pick(card: Card) {
       class="bg-background flex max-h-[92vh] w-[min(96vw,48rem)] flex-col gap-3 overflow-hidden rounded-xl border p-5 shadow-xl"
     >
       <div>
-        <DialogTitle>Add cards to {{ binder.name }}</DialogTitle>
+        <DialogTitle>
+          {{ gapMode ? 'Leave gaps in' : 'Add cards to' }} {{ binder.name }}
+        </DialogTitle>
         <DialogDescription class="mt-0.5">{{ targetLabel }}</DialogDescription>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <SegmentedToggle v-model="modeModel" :options="MODES" label="Action" />
         <SegmentedToggle
           v-if="binder.linked"
           v-model="source"
           :options="SOURCES"
           label="Search in"
         />
-        <SegmentedToggle v-model="finish" :options="FINISHES" label="Finish" />
+        <SegmentedToggle v-if="!gapMode" v-model="finish" :options="FINISHES" label="Finish" />
       </div>
 
       <div class="relative">
@@ -105,8 +159,13 @@ async function pick(card: Card) {
         />
       </div>
 
+      <p v-if="gapMode" class="text-muted-foreground flex items-center gap-1.5 text-xs">
+        <Info class="size-3.5 shrink-0" aria-hidden="true" />
+        A gap holds the pocket for a card you don't have yet — it isn't a copy and doesn't change
+        your collection.
+      </p>
       <p
-        v-if="binder.linked && source === 'all'"
+        v-else-if="binder.linked && source === 'all'"
         class="bg-warning/15 text-warning flex items-start gap-2 rounded-md px-3 py-2 text-xs"
       >
         <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
@@ -120,18 +179,18 @@ async function pick(card: Card) {
 
       <!-- The consent step: nothing joins the collection without this yes. -->
       <BinderPlacementConsent
-        v-if="placement.confirm.value"
+        v-if="!gapMode && placement.confirm.value"
         :pending="placement.confirm.value"
         :busy="placement.pending.value"
         @confirm="placement.confirmAdd()"
         @cancel="placement.cancelConfirm()"
       />
 
-      <p v-if="placement.error.value" class="text-destructive text-sm" aria-live="polite">
-        {{ placement.error.value }}
+      <p v-if="error" class="text-destructive text-sm" aria-live="polite">
+        {{ error }}
       </p>
-      <p v-if="placement.notice.value" class="text-success text-sm" aria-live="polite">
-        {{ placement.notice.value }}
+      <p v-if="notice" class="text-success text-sm" aria-live="polite">
+        {{ notice }}
       </p>
 
       <div class="min-h-40 flex-1 overflow-y-auto pr-1">
@@ -167,12 +226,8 @@ async function pick(card: Card) {
             <button
               type="button"
               class="group w-full rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-              :disabled="
-                placement.pending.value ||
-                !!placement.confirm.value ||
-                placement.target.value == null
-              "
-              :aria-label="`Add ${finishFor(hit.card) ? 'foil ' : ''}${hit.card.name} (${hit.card.set_code.toUpperCase()} #${hit.card.collector_number})`"
+              :disabled="busy || (!gapMode && !!placement.confirm.value) || target == null"
+              :aria-label="pickLabel(hit.card)"
               @click="pick(hit.card)"
             >
               <div class="relative transition group-hover:-translate-y-0.5">
@@ -184,7 +239,7 @@ async function pick(card: Card) {
                   size="small"
                 />
                 <span
-                  v-if="finishFor(hit.card)"
+                  v-if="!gapMode && finishFor(hit.card)"
                   class="bg-background/90 text-foil absolute top-1 left-1 rounded px-1 text-[0.6rem] font-semibold uppercase"
                   >Foil</span
                 >

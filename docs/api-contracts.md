@@ -3045,6 +3045,7 @@ username first (`409`).
 | `POST /api/binders/{game}/{binder_id}/cards/move` | `MoveBinderCardRequest { from, to }` | `BinderDetail` — moves the copy; a filled `to` swaps. `404` empty `from`; `422` out of range or `from == to` |
 | `POST /api/binders/{game}/{binder_id}/import` | `ImportBinderRequest { source, order?, fill?, leave_gaps?, start?, add_to_collection? }` | `ImportBinderResponse { plan: BinderImportPlan, added_to_collection, binder: BinderDetail }` — per-user **Import** class. `404` unknown set/product (or binder); `422` a product with no fixed card list, nothing to import, `fits: false` (needed vs available in the message — never truncated), `fill: "owned"` or `add_to_collection` on a standalone binder, `add_to_collection` with `fill: "owned"`, unknown field, or code `not_in_collection` |
 | `POST /api/binders/{game}/import/preview` | `PreviewBinderImportRequest { import: BinderImportSpec, binder_id?, linked?, rows?, cols? }` — exactly one of `binder_id` (an existing binder, `AuthUser`) / `linked` (a new empty binder, shape `rows`/`cols` default 3) | `BinderImportPlan` — writes nothing; per-user **Analytics** class. The import refuses exactly when this reports `placed + reserved == 0`, `fits: false`, or `uncovered > 0` without `add_to_collection`. `422` neither/both, `rows`/`cols` with `binder_id`, the option refusals above |
+| `POST /api/binders/{game}/{binder_id}/reservations` | `ReserveBinderSlotsRequest { items: { card_id, position? }[] }` | `ReserveBinderSlotsResponse { positions, binder: BinderDetail }` — reserve gaps by hand, all or nothing, in a linked **or** standalone binder (a gap is never a copy: no collection read or write, no `add_to_collection`); `positions` in request order. An explicit `position` on an already reserved slot **replaces** that reservation (the gap now waits for the new card); an item without `position` takes the lowest slot neither filled nor reserved (after the explicit ones are claimed). Stores the card's grid row (a foil-★ reserves its base, like an import's gap). General class. `404` unknown card (`card '<id>' not found`) or binder; `409` a filled slot (`slot N is already filled`); `422` empty/oversized batch (`reserve between 1 and 100 slots at a time`), a position out of range or repeated, the binder full (reserved slots counted as taken), unknown field (`foil` included) |
 | `DELETE /api/binders/{game}/{binder_id}/reservations/{position}` | — | `BinderDetail`. `404` slot not reserved |
 | `DELETE /api/binders/{game}/{binder_id}/reservations` | — | `BinderDetail` — every reservation cleared (none is fine) |
 | `GET /api/binders/{game}/containing/{id}` | — | `{ data: CardBinderRef[] }` — your binders holding this **exact printing** (external id), newest-updated first. `404` unknown card |
@@ -3067,8 +3068,8 @@ catalog row is gone; `price_usd` at the slot's finish); `BinderReservedSlot = { 
 Card }` ordered by position — **always `[]` on a public read**; a reservation whose card is gone
 is left out but still holds its slot.
 
-**Reserved slots** are the gaps an import leaves (`leave_gaps: true`) for cards the owner
-doesn't have: an empty slot that remembers its printing. Never a copy — not in `card_count`,
+**Reserved slots** are the gaps an import leaves (`leave_gaps: true`) — or the owner reserves
+by hand (`POST …/reservations`) — for cards the owner doesn't have: an empty slot that remembers its printing. Never a copy — not in `card_count`,
 the value, the linked allocation, `missing_*`, the containing lookup or the list preview. A
 slot is filled xor reserved xor empty: placing any card on it with an explicit `position`, or
 moving/swapping a card onto it, ends the reservation; a placement item **without** a

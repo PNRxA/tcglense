@@ -111,3 +111,60 @@ test.describe('binder form', () => {
     await expect(count).toHaveText('1 cards per page')
   })
 })
+
+/*
+ * A gap reserved by hand: the picker's "Leave a gap" mode reserves the target pocket for the
+ * clicked card — a dimmed ghost in the grid, not a copy — and "Clear gap" ends it.
+ */
+test.describe('binder gaps', () => {
+  test.beforeEach(async ({ request }) => {
+    test.skip(!(await apiReachable(request)), 'API not reachable; skipping')
+    test.skip(
+      !(await seededAccountExists(request)),
+      'seeded e2e account unavailable (API not running with SEED_DUMMY_DATA)',
+    )
+  })
+
+  test('a gap is reserved through the picker, shown as a ghost and cleared', async ({
+    page,
+    request,
+  }) => {
+    const login = await request.post('/api/auth/login', {
+      data: { email: SEEDED_EMAIL, password: SEEDED_PASSWORD },
+    })
+    const token = (await login.json()).access_token as string
+    const headers = { authorization: `Bearer ${token}` }
+    const created = await request.post('/api/binders/mtg', {
+      headers,
+      data: { name: `Gaps ${Date.now()}`, linked: true },
+    })
+    expect(created.ok()).toBe(true)
+    const binderId = (await created.json()).id as number
+
+    try {
+      await loginViaUi(page)
+      await page.goto(`/binders/mtg/${binderId}`)
+      await page.getByRole('button', { name: 'Leave gaps' }).click()
+
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByText('Next gap goes in slot 1 (page 1).')).toBeVisible()
+      // A gap has no finish, and a linked binder searches every card in this mode.
+      await expect(dialog.getByRole('group', { name: 'Finish' })).toHaveCount(0)
+      await dialog.getByLabel('Search cards').fill('Drake')
+      const result = dialog.getByRole('button', { name: /^Reserve a gap for .*Drake/ }).first()
+      await result.click()
+      await expect(dialog.getByText(/^Reserved slot 1 for .*Drake\.$/)).toBeVisible()
+      await expect(dialog.getByText('Next gap goes in slot 2 (page 1).')).toBeVisible()
+      await page.keyboard.press('Escape')
+
+      const ghost = page.locator('[data-slot-position="0"] [data-reserved]')
+      await expect(ghost).toBeVisible()
+      await ghost.click()
+      await page.getByRole('menuitem', { name: 'Clear gap' }).click()
+      await expect(page.locator('[data-reserved]')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Add a card to Slot 1' })).toBeVisible()
+    } finally {
+      await request.delete(`/api/binders/mtg/${binderId}`, { headers })
+    }
+  })
+})
