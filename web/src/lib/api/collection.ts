@@ -274,6 +274,10 @@ export async function getCollectionValueHistory(
  * share (and the movers' response field names). */
 export type MoverWindow = 'day' | 'week' | 'month' | 'year' | 'two_year' | 'three_year' | 'all_time'
 
+/** The baseline floors (whole USD) the percentage mover lists accept — the `?min_price=` tokens
+ * the collection movers and the market trends share; anything else is a 422. */
+export type MoverMinPrice = 1 | 5 | 20 | 100
+
 /** Relative `/api/collection/{game}/value-change` path, optionally scoped to one window
  * (absent = the server's week default). */
 export function collectionValueChangePath(game: string, window?: MoverWindow): string {
@@ -296,15 +300,25 @@ export function getCollectionValueChange(
   return request<CollectionValueChange>(collectionValueChangePath(game, window), { token })
 }
 
-/** Relative `/api/collection/{game}/movers` path, optionally scoped to one window. */
-export function collectionMoversPath(game: string, window?: MoverWindow): string {
+/** Relative `/api/collection/{game}/movers` path, optionally scoped to one window and to a
+ * percentage-list floor (absent = the server's $1 default). */
+export function collectionMoversPath(
+  game: string,
+  window?: MoverWindow,
+  minPrice?: MoverMinPrice,
+): string {
   const base = `/api/collection/${encodeURIComponent(game)}/movers`
-  return window ? `${base}?window=${window}` : base
+  const search = new URLSearchParams()
+  if (window) search.set('window', window)
+  if (minPrice != null) search.set('min_price', String(minPrice))
+  const query = search.toString()
+  return query ? `${base}?${query}` : base
 }
 
 /**
  * The signed-in user's biggest gain/loss movements across the cards and sealed products they
- * own. With no `window` the response carries every window (1d / 7d / 30d / 1y / 2y / 3y /
+ * own, ranked by `$` change and — above the `minPrice` baseline floor — by `%` change. With no
+ * `window` the response carries every window (1d / 7d / 30d / 1y / 2y / 3y /
  * all-time); passing one fetches only that date range on demand — the other windows come back
  * empty — so a landing that only shows its default window doesn't pay to compute the rest. Both
  * the card lists and the parallel sealed series are returned for the requested window.
@@ -314,8 +328,9 @@ export async function getCollectionMovers(
   token: string,
   game: string,
   window?: MoverWindow,
+  minPrice?: MoverMinPrice,
 ): Promise<CollectionMovers> {
-  return request<CollectionMovers>(collectionMoversPath(game, window), { token })
+  return request<CollectionMovers>(collectionMoversPath(game, window, minPrice), { token })
 }
 
 /** Which provider-shaped CSV a collection export produces. */

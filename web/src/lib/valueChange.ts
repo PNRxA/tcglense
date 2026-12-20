@@ -1,4 +1,4 @@
-import type { MoverWindow, ValueChange } from '@/lib/api'
+import type { MoverMinPrice, MoverWindow, ValueChange } from '@/lib/api'
 
 // The wording seam for a signed money movement — the collection landing's value-change lines
 // (under the combined and cards "Total value" stats and the sealed section's "Products value"
@@ -28,6 +28,28 @@ export const CHANGE_WINDOW_OPTIONS: readonly {
   { value: 'three_year', label: '3Y', description: 'Last 3 years' },
   { value: 'all_time', label: 'All', description: 'All captured history' },
 ]
+
+/** How a movers list is ranked: by dollar change or by percent change. The collection movers
+ * panel and the market trends page share the switch (`components/shared/MoverRankControls`). */
+export type MoverRank = 'usd' | 'pct'
+
+/** The ranking switch's two options, in picker order. */
+export const MOVER_RANK_OPTIONS: readonly { value: MoverRank; label: string }[] = [
+  { value: 'usd', label: '$ change' },
+  { value: 'pct', label: '% change' },
+]
+
+/** The percentage lists' baseline floors (the API's `min_price`), in picker order — the one
+ * vocabulary the collection movers and the market trends both offer. */
+export const MOVER_MIN_PRICE_OPTIONS: readonly { value: MoverMinPrice; label: string }[] = [
+  { value: 1, label: '$1+' },
+  { value: 5, label: '$5+' },
+  { value: 20, label: '$20+' },
+  { value: 100, label: '$100+' },
+]
+
+/** The floor both surfaces open on (and the API's default). */
+export const DEFAULT_MOVER_MIN_PRICE: MoverMinPrice = 1
 
 /** Whether a stored/URL value is one of the seven window tokens. */
 export function isChangeWindow(value: unknown): value is MoverWindow {

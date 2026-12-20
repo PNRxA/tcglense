@@ -2,6 +2,7 @@
 import type { CollectionSealedMover } from "./CollectionSealedMover";
 
 /**
- * The ranked sealed-product movers for one window.
+ * The ranked sealed-product movers for one window (the same `$` / `%` lists as
+ * [`CollectionMoverList`], under the response's one `min_price_usd`).
  */
-export type CollectionSealedMoverList = { gainers: Array<CollectionSealedMover>, losers: Array<CollectionSealedMover>, };
+export type CollectionSealedMoverList = { gainers: Array<CollectionSealedMover>, losers: Array<CollectionSealedMover>, pct_gainers: Array<CollectionSealedMover>, pct_losers: Array<CollectionSealedMover>, };

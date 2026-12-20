@@ -60,7 +60,7 @@ use crate::entities::prelude::{Card, CardSet, Product};
 use crate::entities::{card, card_set, product};
 use crate::error::AppError;
 use crate::extract::{Path, Query};
-use crate::handlers::shared::price_window::MoverWindowSel;
+use crate::handlers::shared::price_window::{MoverWindowSel, PCT_FLOORS_USD, parse_pct_floor};
 use crate::handlers::shared::product_holdings::set_name_map;
 use crate::handlers::shared::valuation::{format_cents, format_signed_cents};
 use crate::handlers::shared::{CardResponse, ProductResponse, product_response, require_game};
@@ -76,8 +76,8 @@ pub use dto::{
 use cache::TrendBodies;
 use load::{History, load_slice, snapshot_date};
 use rank::{
-    CardMeta, Catalog, MIN_SET_PRICED, Move, PCT_FLOORS_USD, ReleaseDays, SeriesRank, Stats, Total,
-    parse_day, rank_series,
+    CardMeta, Catalog, MIN_SET_PRICED, Move, ReleaseDays, SeriesRank, Stats, Total, parse_day,
+    rank_series,
 };
 use reference::Reference;
 
@@ -106,23 +106,6 @@ fn parse_window(value: Option<&str>) -> Result<MoverWindowSel, AppError> {
         )));
     }
     Ok(window)
-}
-
-/// The requested percentage-list floor in whole dollars: one of [`PCT_FLOORS_USD`].
-fn parse_floor(value: Option<&str>) -> Result<u32, AppError> {
-    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
-        return Ok(PCT_FLOORS_USD[0]);
-    };
-    PCT_FLOORS_USD
-        .iter()
-        .copied()
-        .find(|floor| floor.to_string() == value)
-        .ok_or_else(|| {
-            AppError::Validation(format!(
-                "unknown min_price {value:?}; expected one of {}",
-                PCT_FLOORS_USD.map(|f| f.to_string()).join("/")
-            ))
-        })
 }
 
 /// Market trends
@@ -156,7 +139,7 @@ pub async fn market_trends(
 ) -> Result<axum::response::Response, AppError> {
     require_game(&game)?;
     let window = parse_window(params.window.as_deref())?;
-    let floor = parse_floor(params.min_price.as_deref())?;
+    let floor = parse_pct_floor(params.min_price.as_deref())?;
     let epoch = state.analytics_cache.price_epoch(&game).await;
     let bodies = state
         .market_trends
@@ -549,11 +532,11 @@ mod tests {
             Err(AppError::Validation(_))
         ));
 
-        assert_eq!(parse_floor(None).unwrap(), 1);
-        assert_eq!(parse_floor(Some("20")).unwrap(), 20);
+        assert_eq!(parse_pct_floor(None).unwrap(), 1);
+        assert_eq!(parse_pct_floor(Some("20")).unwrap(), 20);
         for bad in ["0", "2", "1.00", "-1", "abc"] {
             assert!(
-                matches!(parse_floor(Some(bad)), Err(AppError::Validation(_))),
+                matches!(parse_pct_floor(Some(bad)), Err(AppError::Validation(_))),
                 "{bad}"
             );
         }

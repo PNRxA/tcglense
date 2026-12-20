@@ -35,6 +35,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use crate::handlers::shared::price_window::PCT_FLOORS_USD;
+
 /// Integer USD cents. `i64` holds any plausible card or product price with room to sum a whole
 /// catalog many times over.
 pub(super) type Cents = i64;
@@ -48,10 +50,6 @@ pub(super) const TOP_SETS: usize = 10;
 /// A set ranks among the sets on the move only with at least this many printings priced at
 /// both anchors, so a three-card promo set whose one card doubled cannot top the list.
 pub(super) const MIN_SET_PRICED: u32 = 20;
-
-/// The allowed percentage-list price floors, in whole dollars — the `min_price` tokens. The
-/// first is the default. A tiny closed set because it is part of the memo key (and the CDN's).
-pub(super) const PCT_FLOORS_USD: [u32; 4] = [1, 5, 20, 100];
 
 /// The price tiers the singles index is split by, bucketed on the **baseline** price of the
 /// primary finish: `(wire key, exclusive upper bound in cents)`; the last tier is open-ended.

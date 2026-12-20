@@ -4,9 +4,12 @@ import { bucketLabel } from '@/lib/holdingBreakdown'
 import {
   CHANGE_WINDOW_OPTIONS,
   DEFAULT_CHANGE_WINDOW,
+  DEFAULT_MOVER_MIN_PRICE,
+  MOVER_MIN_PRICE_OPTIONS,
   changeDirection,
   formatSignedMoney,
   formatSignedPct,
+  type MoverRank,
   type StatChange,
 } from '@/lib/valueChange'
 
@@ -32,28 +35,17 @@ export const TREND_WINDOW_OPTIONS = CHANGE_WINDOW_OPTIONS.filter(
 /** The window the page opens on — a week, as the collection movers do (and the API default). */
 export const DEFAULT_TREND_WINDOW: TrendWindow = DEFAULT_CHANGE_WINDOW as TrendWindow
 
-/** The percentage lists' baseline floors, in picker order. */
-export const TREND_MIN_PRICE_OPTIONS: readonly { value: TrendMinPrice; label: string }[] = [
-  { value: 1, label: '$1+' },
-  { value: 5, label: '$5+' },
-  { value: 20, label: '$20+' },
-  { value: 100, label: '$100+' },
-]
-
-export const DEFAULT_TREND_MIN_PRICE: TrendMinPrice = 1
-
 /** Which series the page shows: card printings or sealed products. */
 export type TrendKind = 'singles' | 'sealed'
-
-/** How the movers are ranked: by dollar change or by percent change. */
-export type TrendRank = 'usd' | 'pct'
 
 /** The page's whole URL state, every field resolved (a missing or malformed param is the
  * default, never an error — a hand-edited link still lands somewhere sensible). */
 export interface TrendsParams {
   window: TrendWindow
   kind: TrendKind
-  rank: TrendRank
+  /** The movers' ranking and the % floor — the collection movers' vocabulary
+   * (`lib/valueChange`). */
+  rank: MoverRank
   minPrice: TrendMinPrice
 }
 
@@ -76,7 +68,7 @@ export function parseTrendsQuery(query: LocationQuery): TrendsParams {
     kind: first(query.kind) === 'sealed' ? 'sealed' : 'singles',
     rank: first(query.rank) === 'pct' ? 'pct' : 'usd',
     minPrice:
-      TREND_MIN_PRICE_OPTIONS.find((opt) => opt.value === min)?.value ?? DEFAULT_TREND_MIN_PRICE,
+      MOVER_MIN_PRICE_OPTIONS.find((opt) => opt.value === min)?.value ?? DEFAULT_MOVER_MIN_PRICE,
   }
 }
 
@@ -92,7 +84,7 @@ export function trendsQuery(params: TrendsParams, current: LocationQuery = {}): 
   if (params.window !== DEFAULT_TREND_WINDOW) query.window = params.window
   if (params.kind !== 'singles') query.kind = params.kind
   if (params.rank !== 'usd') query.rank = params.rank
-  if (params.minPrice !== DEFAULT_TREND_MIN_PRICE) query.min = String(params.minPrice)
+  if (params.minPrice !== DEFAULT_MOVER_MIN_PRICE) query.min = String(params.minPrice)
   return query
 }
 

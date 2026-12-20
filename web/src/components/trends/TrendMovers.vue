@@ -2,15 +2,17 @@
 import { computed } from 'vue'
 import { ChevronDown, ChevronUp } from '@lucide/vue'
 import MoverLists from '@/components/shared/MoverLists.vue'
-import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
+import MoverRankControls from '@/components/shared/MoverRankControls.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { SealedTrends, SinglesTrends, TrendMinPrice } from '@/lib/api'
-import { TREND_MIN_PRICE_OPTIONS, TREND_MOVERS_COLLAPSED, type TrendRank } from '@/lib/trends'
+import { TREND_MOVERS_COLLAPSED } from '@/lib/trends'
+import type { MoverRank } from '@/lib/valueChange'
 
 // The market's biggest movers: gainers beside losers (the collection panel's MoverLists), ranked
 // by dollar change or by percent change. Both rankings ride every response, so the $ / % switch
 // is client-side; the % lists carry a baseline floor (the API's `min_price`) so penny items
 // can't dominate them, and changing it is a new request — the view owns that through `minPrice`.
+// The two toggles are the shared `MoverRankControls` (the collection's movers panel has them too).
 //
 // The lists rest at the top `TREND_MOVERS_COLLAPSED` per side; one "Show more" control under the
 // pair expands both sides to everything the API sent (so the columns stay the same length and
@@ -23,25 +25,9 @@ const props = defineProps<{
   /** The floor the response applied, 2-dp USD (`MarketTrends.min_price_usd`). */
   minPriceUsd: string
 }>()
-const rank = defineModel<TrendRank>('rank', { required: true })
+const rank = defineModel<MoverRank>('rank', { required: true })
 const minPrice = defineModel<TrendMinPrice>('minPrice', { required: true })
 const expanded = defineModel<boolean>('expanded', { default: false })
-
-const RANK_OPTIONS = [
-  { value: 'usd', label: '$ change' },
-  { value: 'pct', label: '% change' },
-] as const
-const FLOOR_OPTIONS = TREND_MIN_PRICE_OPTIONS.map((opt) => ({
-  value: String(opt.value),
-  label: opt.label,
-}))
-const floor = computed({
-  get: () => String(minPrice.value),
-  set: (value: string) => {
-    const picked = TREND_MIN_PRICE_OPTIONS.find((opt) => String(opt.value) === value)
-    if (picked) minPrice.value = picked.value
-  },
-})
 
 const money = useCurrency()
 const allGainers = computed(() =>
@@ -75,15 +61,7 @@ const caption = computed(() =>
         <h2 class="text-base font-semibold">Biggest movers</h2>
         <p class="text-muted-foreground mt-0.5 text-xs">{{ caption }}</p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <SegmentedToggle v-model="rank" :options="RANK_OPTIONS" label="Rank movers by" />
-        <SegmentedToggle
-          v-if="rank === 'pct'"
-          v-model="floor"
-          :options="FLOOR_OPTIONS"
-          label="Minimum price at the start of the window"
-        />
-      </div>
+      <MoverRankControls v-model:rank="rank" v-model:min-price="minPrice" />
     </div>
     <MoverLists :game="game" :gainers="gainers" :losers="losers" show-prev class="mt-4" />
     <!-- The disclosure idiom of CardTags / CardMetaList (muted text button, chevron). -->

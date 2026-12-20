@@ -21,6 +21,7 @@ import {
   collectionProductSummaryPath,
   collectionCardExportPath,
   collectionSetDropsPath,
+  collectionMoversPath,
   collectionValueChangePath,
   collectionValueHistoryPath,
   exportCollectionCards,
@@ -233,6 +234,17 @@ describe('collectionValueHistoryPath', () => {
     expect(collectionValueHistoryPath('mtg', '30d')).toBe(
       '/api/collection/mtg/value-history?range=30d',
     )
+  })
+})
+
+describe('collectionMoversPath', () => {
+  it('builds the movers path with an optional window and % floor', () => {
+    expect(collectionMoversPath('mtg')).toBe('/api/collection/mtg/movers')
+    expect(collectionMoversPath('mtg', 'week')).toBe('/api/collection/mtg/movers?window=week')
+    expect(collectionMoversPath('mtg', 'week', 20)).toBe(
+      '/api/collection/mtg/movers?window=week&min_price=20',
+    )
+    expect(collectionMoversPath('mtg', undefined, 5)).toBe('/api/collection/mtg/movers?min_price=5')
   })
 })
 

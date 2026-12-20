@@ -2,6 +2,17 @@
 import type { CollectionMover } from "./CollectionMover";
 
 /**
- * The ranked movers for one window: the top gainers and the top losers.
+ * The ranked movers for one window: the top gainers and losers by single-copy `$` change,
+ * and by `%` change.
  */
-export type CollectionMoverList = { gainers: Array<CollectionMover>, losers: Array<CollectionMover>, };
+export type CollectionMoverList = { gainers: Array<CollectionMover>, losers: Array<CollectionMover>, 
+/**
+ * Top gainers by percent change, among the owned finishes priced at least
+ * `min_price_usd` at the window baseline. A holding is represented by the qualifying
+ * finish that moved the most in percent, which can differ from its `$`-list finish.
+ */
+pct_gainers: Array<CollectionMover>, 
+/**
+ * Top losers by percent change, under the same floor as `pct_gainers`.
+ */
+pct_losers: Array<CollectionMover>, };
