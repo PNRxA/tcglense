@@ -21,7 +21,7 @@ use super::super::allocation::{
 };
 use super::super::cards::place_in;
 use super::super::now;
-use super::plan::{Entry, Fill, Inventory, Plan, plan, start_position};
+use super::plan::{Entry, Fill, Inventory, Plan, Want, plan, start_position};
 use super::source::Source;
 use super::{
     BinderImportFill, BinderImportOrder, BinderImportPlan, BinderImportSpec, BinderImportStart,
@@ -133,19 +133,20 @@ async fn last_taken<C: ConnectionTrait>(conn: &C, binder_id: i32) -> Result<Opti
     Ok(filled.flatten().max(reserved.flatten()))
 }
 
-/// The collection's free copies for `entries`' grid rows: the caller's held printings of
+/// The collection's free copies for `wants`' grid rows: the caller's held printings of
 /// those rows (a held foil-★ shares its base's), owned minus allocated across every linked
-/// binder of the game. With `lock` (a real import, on its transaction after the binder lock)
+/// binder of the game. With `lock` (a real write, on its transaction after the binder lock)
 /// the held rows are write-locked first, ascending — the allocation seam's rule — so a
-/// concurrent placement of one of them queues and the counts read here are final.
-async fn inventory<C: ConnectionTrait>(
+/// concurrent placement of one of them queues and the counts read here are final. The one
+/// definition of a "free copy" — the import and the fill-the-gaps route both read it.
+pub(crate) async fn inventory<C: ConnectionTrait>(
     conn: &C,
     user_id: i32,
     game: &str,
-    entries: &[Entry],
+    wants: &[Want],
     lock: bool,
 ) -> Result<Inventory, AppError> {
-    let mut grids: Vec<i32> = entries.iter().map(|e| e.grid_id).collect();
+    let mut grids: Vec<i32> = wants.iter().map(|e| e.grid_id).collect();
     grids.sort_unstable();
     grids.dedup();
     let mut held: Vec<(i32, i32)> = Vec::new();
@@ -197,7 +198,8 @@ pub(crate) async fn compute_plan<C: ConnectionTrait>(
     let mut stock = match options.fill {
         Fill::Standalone => Inventory::default(),
         Fill::LinkedOwned | Fill::LinkedAll => {
-            inventory(conn, target.user_id, &target.game, entries, lock).await?
+            let wants: Vec<Want> = entries.iter().map(Entry::want).collect();
+            inventory(conn, target.user_id, &target.game, &wants, lock).await?
         }
     };
     Ok(plan(

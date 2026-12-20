@@ -1,6 +1,6 @@
 //! The binder wire shapes: the list header, the detail (header + every slot + a summary),
 //! the slot, and the request bodies. Collection-derived fields (`missing_from_collection`,
-//! `missing_count`) are `Option`s that are **`null` on every public read** — the public mirror
+//! `missing_count`, `fillable_count`) are `Option`s that are **`null` on every public read** — the public mirror
 //! (`handlers::sharing::binders`) never reads the owner's collection at all.
 
 use sea_orm::prelude::DateTimeUtc;
@@ -92,6 +92,10 @@ pub struct BinderSummary {
     /// Reserved (empty) slots listed in `reserved` — never copies, so never in `card_count`
     /// or the value; `null` on a public read.
     pub reserved_count: Option<i64>,
+    /// Reserved slots that `POST …/reservations/fill` would fill right now from the owner's
+    /// free copies (the ones flagged `fillable` in `reserved`) — the same planner, a dry run.
+    /// Always `0` for a standalone binder; `null` on a public read.
+    pub fillable_count: Option<i64>,
 }
 
 /// A reserved, empty slot: a gap a set/product import left for a printing the owner doesn't
@@ -103,6 +107,11 @@ pub struct BinderReservedSlot {
     pub position: i32,
     /// The printing the slot waits for.
     pub card: CardResponse,
+    /// Whether filling the reserved slots from the collection (`POST …/reservations/fill`)
+    /// would place a copy here right now — a free copy of this printing (or of its grid row:
+    /// a held foil-★ for its base) the owner's linked binders don't already hold. Always
+    /// `false` in a standalone binder.
+    pub fillable: bool,
 }
 
 /// The full single-binder view: header, the owner's handle (null until a username is set),
@@ -142,6 +151,20 @@ pub struct BinderDetail {
 pub struct PlaceBinderCardsResponse {
     pub positions: Vec<i32>,
     pub added_to_collection: i64,
+    pub binder: BinderDetail,
+}
+
+/// The result of filling a binder's reserved slots from the collection: the slots filled
+/// (ascending), how many reserved slots remain, and the binder as it now stands. Nothing is
+/// ever added to the collection, so there is no `added_to_collection`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct FillBinderReservationsResponse {
+    /// Reserved slots filled (`positions.len()`); `0` when nothing was fillable.
+    pub filled: i64,
+    /// Reserved slots left (`binder.summary.reserved_count`).
+    pub remaining: i64,
+    pub positions: Vec<i32>,
     pub binder: BinderDetail,
 }
 

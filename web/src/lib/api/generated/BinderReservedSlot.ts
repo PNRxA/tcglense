@@ -10,4 +10,11 @@ export type BinderReservedSlot = { position: number,
 /**
  * The printing the slot waits for.
  */
-card: Card, };
+card: Card, 
+/**
+ * Whether filling the reserved slots from the collection (`POST …/reservations/fill`)
+ * would place a copy here right now — a free copy of this printing (or of its grid row:
+ * a held foil-★ for its base) the owner's linked binders don't already hold. Always
+ * `false` in a standalone binder.
+ */
+fillable: boolean, };

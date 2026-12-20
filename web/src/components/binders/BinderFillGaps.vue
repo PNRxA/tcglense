@@ -1,0 +1,74 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { PackageCheck } from '@lucide/vue'
+import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import type { BinderDetail } from '@/lib/api'
+
+// "Fill N gaps" on the owner's linked binder: a callout saying how many of the reserved pockets
+// the collection can fill right now (`summary.fillable_count`, the server's dry run of the fill)
+// with the action, and its confirmation — what the fill does and doesn't do. Renders nothing
+// when no gap is fillable (a standalone binder's count is 0). The fill itself is the caller's
+// (`useBinderReservations().fillAll`).
+const props = defineProps<{ binder: BinderDetail; busy?: boolean }>()
+const open = defineModel<boolean>('open', { default: false })
+const emit = defineEmits<{ confirm: [] }>()
+
+const fillable = computed(() =>
+  props.binder.linked ? (props.binder.summary.fillable_count ?? 0) : 0,
+)
+const reserved = computed(() => props.binder.summary.reserved_count ?? 0)
+const left = computed(() => Math.max(reserved.value - fillable.value, 0))
+const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`
+</script>
+
+<template>
+  <div
+    v-if="fillable > 0"
+    class="bg-success/15 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md px-3 py-2 text-sm"
+    data-testid="binder-fill-gaps"
+  >
+    <p class="text-success flex min-w-0 flex-1 basis-64 items-start gap-2">
+      <PackageCheck class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span>
+        <strong
+          >{{ fillable.toLocaleString() }} of your {{ plural(reserved, 'reserved slot') }}</strong
+        >
+        can be filled from your collection — they're marked
+        <em>In collection</em> on the pages.
+      </span>
+    </p>
+    <Button size="sm" :disabled="busy" @click="open = true">
+      <PackageCheck class="size-4" /> Fill {{ plural(fillable, 'gap') }}
+    </Button>
+  </div>
+
+  <Dialog v-model:open="open">
+    <DialogContent class="bg-background w-[min(92vw,28rem)] rounded-xl border p-6 shadow-xl">
+      <DialogTitle>Fill {{ plural(fillable, 'gap') }} from your collection?</DialogTitle>
+      <DialogDescription class="text-muted-foreground mt-2 space-y-2 text-sm">
+        <span class="block">
+          Places {{ plural(fillable, 'card') }} you already own — and that aren't in another linked
+          binder — into the {{ fillable === 1 ? 'slot' : 'slots' }} reserved for
+          {{ fillable === 1 ? 'it' : 'them' }}.
+        </span>
+        <span v-if="left > 0" class="block">
+          The other {{ plural(left, 'gap') }} {{ left === 1 ? 'stays' : 'stay' }} reserved.
+        </span>
+        <span class="block">Nothing is added to or removed from your collection.</span>
+      </DialogDescription>
+      <div class="mt-5 flex justify-end gap-2">
+        <DialogClose :class="buttonVariants({ variant: 'ghost' })">Cancel</DialogClose>
+        <Button :disabled="busy" @click="emit('confirm')"
+          >Fill {{ plural(fillable, 'gap') }}</Button
+        >
+      </div>
+    </DialogContent>
+  </Dialog>
+</template>

@@ -119,13 +119,16 @@ impl UserRoute {
         // included) is a bulk write the size of an import, so the import's bucket; its dry run
         // (`import/preview`) plans the same thing against the whole collection without
         // writing — the analytics' shape. (Create-with-import charges `Import` in-handler.)
+        // Filling a linked binder's reserved slots from the collection
+        // (`{binder_id}/reservations/fill`) is the import's write over its gaps — up to the
+        // slot cap in one transaction, a whole-collection cover read — so the same bucket.
         if let Some(rest) = path.strip_prefix("/api/binders/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
             if tail == "import/preview" {
                 return Self::Analytics;
             }
-            if let Some((_binder, "import")) = tail.split_once('/') {
+            if let Some((_binder, "import" | "reservations/fill")) = tail.split_once('/') {
                 return Self::Import;
             }
         }
@@ -670,11 +673,17 @@ mod tests {
             UserRoute::from_path("/api/binders/mtg/import/preview"),
             UserRoute::Analytics
         );
+        // Filling the reserved gaps from the collection is the import's write over its gaps.
+        assert_eq!(
+            UserRoute::from_path("/api/binders/mtg/7/reservations/fill"),
+            UserRoute::Import
+        );
         for general in [
             "/api/binders/mtg",
             "/api/binders/mtg/7",
             "/api/binders/mtg/7/cards",
             "/api/binders/mtg/7/reservations",
+            "/api/binders/mtg/7/reservations/0",
             "/api/binders/mtg/import",
         ] {
             assert_eq!(

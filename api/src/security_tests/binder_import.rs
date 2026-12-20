@@ -24,11 +24,16 @@ use crate::entities::prelude::{BinderReservation, Card};
 use crate::entities::{binder_reservation, card};
 use crate::handlers::shared::type_line::primary_type;
 
-fn dmu(n: i32) -> String {
+pub(super) fn dmu(n: i32) -> String {
     format!("dummy-dmu-{n:04}")
 }
 
-async fn import(app: &TestApp, token: &str, binder: i64, body: Value) -> (StatusCode, Value) {
+pub(super) async fn import(
+    app: &TestApp,
+    token: &str,
+    binder: i64,
+    body: Value,
+) -> (StatusCode, Value) {
     call(
         app,
         "POST",
@@ -43,11 +48,11 @@ async fn preview(app: &TestApp, token: &str, body: Value) -> (StatusCode, Value)
     call(app, "POST", "/api/binders/mtg/import/preview", token, body).await
 }
 
-fn set(code: &str) -> Value {
+pub(super) fn set(code: &str) -> Value {
     json!({ "kind": "set", "code": code })
 }
 
-fn reserved_positions(detail: &Value) -> Vec<i64> {
+pub(super) fn reserved_positions(detail: &Value) -> Vec<i64> {
     detail["reserved"]
         .as_array()
         .expect("reserved")
@@ -56,7 +61,7 @@ fn reserved_positions(detail: &Value) -> Vec<i64> {
         .collect()
 }
 
-fn slot_cards(detail: &Value) -> Vec<String> {
+pub(super) fn slot_cards(detail: &Value) -> Vec<String> {
     detail["slots"]
         .as_array()
         .expect("slots")
@@ -298,7 +303,7 @@ async fn a_standalone_binder_takes_a_whole_set_and_never_reads_the_collection() 
 
 /// Insert a foil-★ printing folded onto `dmu(n)` (as the catalog's fold would) and return its
 /// external id.
-async fn insert_folded_star(app: &TestApp, n: i32) -> String {
+pub(super) async fn insert_folded_star(app: &TestApp, n: i32) -> String {
     let base = Card::find()
         .filter(card::Column::ExternalId.eq(dmu(n)))
         .one(&app.state.db)

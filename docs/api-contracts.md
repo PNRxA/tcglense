@@ -3047,6 +3047,7 @@ username first (`409`).
 | `POST /api/binders/{game}/import/preview` | `PreviewBinderImportRequest { import: BinderImportSpec, binder_id?, linked?, rows?, cols? }` — exactly one of `binder_id` (an existing binder, `AuthUser`) / `linked` (a new empty binder, shape `rows`/`cols` default 3) | `BinderImportPlan` — writes nothing; per-user **Analytics** class. The import refuses exactly when this reports `placed + reserved == 0`, `fits: false`, or `uncovered > 0` without `add_to_collection`. `422` neither/both, `rows`/`cols` with `binder_id`, the option refusals above |
 | `DELETE /api/binders/{game}/{binder_id}/reservations/{position}` | — | `BinderDetail`. `404` slot not reserved |
 | `DELETE /api/binders/{game}/{binder_id}/reservations` | — | `BinderDetail` — every reservation cleared (none is fine) |
+| `POST /api/binders/{game}/{binder_id}/reservations/fill` | — (no body) | `FillBinderReservationsResponse { filled, remaining, positions, binder: BinderDetail }` — fills each reserved slot of a **linked** binder that the collection has a **free** copy for (owned, not already in one of your linked binders; a held foil-★ fills its base's gap; either finish) at that slot; the rest stay reserved (`remaining` = `binder.summary.reserved_count`), `positions` ascending. Never adds to or removes from the collection. One transaction; nothing fillable is `200` with `filled: 0` (nothing written). Per-user **Import** class. `404` unknown game/binder; `422` a standalone binder |
 | `GET /api/binders/{game}/containing/{id}` | — | `{ data: CardBinderRef[] }` — your binders holding this **exact printing** (external id), newest-updated first. `404` unknown card |
 | `GET /api/u/{handle}/binders` | — | `{ data: Binder[] }` — public, across games (`public_holdings` group, CDN-cached). `404` unknown handle or nothing public |
 | `GET /api/u/{handle}/binders/{binder_id}` | — | `BinderDetail` with `missing_from_collection` / `summary.missing_count` **`null`**. `404` unknown handle, private or absent |
@@ -3060,12 +3061,15 @@ priced, never `"0.00"`), `preview` the first four filled slots by position
 `BinderDetail = { id, game, name, description, color, rows, cols, linked, is_public, handle,
 summary: BinderSummary, slots: BinderSlot[], reserved: BinderReservedSlot[], created_at,
 updated_at }`; `BinderSummary = { card_count, value_usd, unpriced_count, missing_count,
-reserved_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
-`reserved_count` = `reserved.length`, `null` publicly); `BinderSlot = { position, foil, card:
-Card | null, price_usd, missing_from_collection }` ordered by position (`card` `null` = the
-catalog row is gone; `price_usd` at the slot's finish); `BinderReservedSlot = { position, card:
-Card }` ordered by position — **always `[]` on a public read**; a reservation whose card is gone
-is left out but still holds its slot.
+reserved_count, fillable_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
+`reserved_count` = `reserved.length`, `null` publicly; `fillable_count` = the reserved slots
+`…/reservations/fill` would fill right now — the same planner, a dry run — `0` for a standalone
+binder, `null` publicly); `BinderSlot = { position, foil, card: Card | null, price_usd,
+missing_from_collection }` ordered by position (`card` `null` = the catalog row is gone;
+`price_usd` at the slot's finish); `BinderReservedSlot = { position, card: Card, fillable }`
+ordered by position (`fillable`: the fill would place a copy here — always `false` in a
+standalone binder) — **always `[]` on a public read**; a reservation whose card is gone is left
+out but still holds its slot (and the fill skips it).
 
 **Reserved slots** are the gaps an import leaves (`leave_gaps: true`) for cards the owner
 doesn't have: an empty slot that remembers its printing. Never a copy — not in `card_count`,

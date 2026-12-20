@@ -26,4 +26,10 @@ missing_count: number | null,
  * Reserved (empty) slots listed in `reserved` — never copies, so never in `card_count`
  * or the value; `null` on a public read.
  */
-reserved_count: number | null, };
+reserved_count: number | null, 
+/**
+ * Reserved slots that `POST …/reservations/fill` would fill right now from the owner's
+ * free copies (the ones flagged `fillable` in `reserved`) — the same planner, a dry run.
+ * Always `0` for a standalone binder; `null` on a public read.
+ */
+fillable_count: number | null, };

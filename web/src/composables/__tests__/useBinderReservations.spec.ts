@@ -10,6 +10,7 @@ import { makeCard } from '@/test/fixtures'
 const mocks = vi.hoisted(() => ({
   place: vi.fn<(vars: unknown) => Promise<unknown>>(),
   clear: vi.fn<(vars: unknown) => Promise<unknown>>(),
+  fillAll: vi.fn<(vars: unknown) => Promise<unknown>>(),
 }))
 
 vi.mock('@/composables/binderQueries', async () => {
@@ -17,6 +18,7 @@ vi.mock('@/composables/binderQueries', async () => {
   return {
     usePlaceBinderCardsMutation: () => ({ mutateAsync: mocks.place, isPending: ref(false) }),
     useClearReservationMutation: () => ({ mutateAsync: mocks.clear, isPending: ref(false) }),
+    useFillReservationsMutation: () => ({ mutateAsync: mocks.fillAll, isPending: ref(false) }),
   }
 })
 
@@ -44,9 +46,10 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
       unpriced_count: 0,
       missing_count: 0,
       reserved_count: 1,
+      fillable_count: 0,
     },
     slots: [],
-    reserved: [{ position: 7, card: drake }],
+    reserved: [{ position: 7, card: drake, fillable: false }],
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
     ...over,
@@ -64,6 +67,7 @@ function setup(over: Partial<BinderDetail> = {}) {
 beforeEach(() => {
   mocks.place.mockReset()
   mocks.clear.mockReset()
+  mocks.fillAll.mockReset()
 })
 
 describe('useBinderReservations', () => {
@@ -81,7 +85,7 @@ describe('useBinderReservations', () => {
   })
 
   it('tries the other finish once before asking, and asks for the finish first intended', async () => {
-    const reserved = [{ position: 7, card: both }]
+    const reserved = [{ position: 7, card: both, fillable: false }]
     // A free foil copy covers it: placed foil, no question.
     let gaps = setup({ reserved })
     mocks.place
@@ -137,5 +141,47 @@ describe('useBinderReservations', () => {
     mocks.clear.mockRejectedValueOnce(new ApiError('not reserved', 404))
     await gaps.clear(3)
     expect(gaps.error.value).toBe('not reserved')
+  })
+
+  it('fills every fillable gap in one request and says what happened', async () => {
+    const gaps = setup({
+      summary: {
+        card_count: 0,
+        value_usd: null,
+        unpriced_count: 0,
+        missing_count: 0,
+        reserved_count: 3,
+        fillable_count: 2,
+      },
+    })
+    expect(gaps.fillable.value).toBe(2)
+    gaps.fillAllOpen.value = true
+    mocks.fillAll.mockResolvedValueOnce({
+      filled: 2,
+      remaining: 1,
+      positions: [3, 7],
+      binder: detail(),
+    })
+    await gaps.fillAll()
+    expect(mocks.fillAll).toHaveBeenCalledWith({ game: 'mtg', binderId: 4 })
+    expect(gaps.fillAllOpen.value).toBe(false)
+    expect(gaps.notice.value).toBe('Filled 2 gaps from your collection — 1 still reserved.')
+
+    // Nothing left to fill (the collection moved since the count): said, not an error.
+    mocks.fillAll.mockResolvedValueOnce({
+      filled: 0,
+      remaining: 1,
+      positions: [],
+      binder: detail(),
+    })
+    await gaps.fillAll()
+    expect(gaps.notice.value).toContain('No gap could be filled')
+    expect(gaps.error.value).toBe('')
+
+    mocks.fillAll.mockRejectedValueOnce(new ApiError('standalone', 422))
+    gaps.fillAllOpen.value = true
+    await gaps.fillAll()
+    expect(gaps.error.value).toBe('standalone')
+    expect(gaps.fillAllOpen.value).toBe(false)
   })
 })

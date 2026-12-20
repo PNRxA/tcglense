@@ -2252,8 +2252,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (username-first `409`, on create and PATCH), `/api/u/{handle}/binders{,/{id}}` in the
   `public_holdings` group, every miss one `"binder not found"` 404. The public read shapes
   through the owner's `binder_detail` with `BinderViewer::Public`, which **reads no collection
-  data** — `missing_from_collection` and `missing_count` are `null` — and a public binder lets
-  the profile resolve (`user_has_public_binder`), shape unchanged.
+  data** — `missing_from_collection`, `missing_count` and `fillable_count` are `null` — and a
+  public binder lets the profile resolve (`user_has_public_binder`), shape unchanged.
 - **The "you own" overlay on a public binder is the viewer's own collection, never the payload.**
   A signed-in visitor on someone else's public binder (`web/src/views/PublicBinderView.vue`;
   never on their own, never signed out) sees which printings their collection holds through a
@@ -2308,6 +2308,25 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   run **`Analytics`**; create-with-import charges `Import` in-handler
   (`ratelimit::charge_user_class`, `429` past it) and creates the binder on the import's
   transaction — a refused import leaves no binder.
+- **Filling the gaps from the collection** (`binders/fill.rs`, `POST …/{binder_id}/reservations/fill`)
+  is the import's cover over the reservations, never a second definition: one `Want` per
+  reservation whose card resolves (an orphan is skipped and keeps its slot), ascending position,
+  the regular finish asked first — the collection's **free** copies are the import's
+  `import::inventory` (write-locked ascending after the binder lock on the real fill) covered by
+  `Inventory::cover` (exact printing first, then the grid-row fallback; a held ★ fills its
+  base's gap; each copy once). It is **one `begin_binder_write` transaction** written through
+  `cards::place_in` at each reservation's own position (its linked cover check reads the same
+  counts under the same locks, so it can't refuse what the planner covered; the reservation is
+  released there), and it **never sets `add_to_collection`** — it adds nothing to the
+  collection and pays no collection bump. **Linked only** (a standalone binder is a 422);
+  nothing fillable is a `200` with `filled: 0` and nothing written (rolled back — not even the
+  lock's `updated_at`). The owner's detail carries its dry run — `summary.fillable_count` and
+  `reserved[].fillable` from **the same `fillable_slots`**, unlocked, queried only for a linked
+  binder with a gap (`0`/`false` standalone, like `missing_count`) — and the **public read never
+  does** (`fillable_count: null`, `reserved: []`: collection-derived). Per-user **`Import`**
+  class (`UserRoute::from_path`, `…/reservations/fill`). The SPA's "Fill N gaps"
+  (`BinderFillGaps.vue`, `useBinderReservations().fillAll`) shows only the server's count and
+  confirms first; the detail is `staleTime: 0`, so a collection edit elsewhere refreshes it.
 - **The SPA never adds to the collection on its own** (`web/src/composables/useBinderPlacement.ts`):
   a linked placement is sent without `add_to_collection`; a `not_in_collection` refusal (read
   off `ApiError.code`, never the message) parks the request and the picker asks "add it to

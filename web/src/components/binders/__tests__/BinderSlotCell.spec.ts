@@ -147,17 +147,31 @@ describe('BinderSlotCell', () => {
 
   it('ghosts a reserved pocket with its number and name, and offers place / clear', async () => {
     const card = makeCard('drake', { name: 'Blue Drake', collector_number: '2' })
-    const wrapper = await render({ reserved: { position: 4, card } })
+    const wrapper = await render({ reserved: { position: 4, card, fillable: false } })
     const trigger = wrapper.get('[data-reserved]')
     expect(trigger.attributes('aria-label')).toBe('Gap for #2 Blue Drake — Slot 5, actions')
     expect(wrapper.text()).toContain('#2 Blue Drake')
     // Not an empty pocket's add button, and no price.
     expect(wrapper.find('button[aria-label="Add a card to Slot 5"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="binder-slot-fillable"]').exists()).toBe(false)
+    expect(trigger.attributes('data-fillable')).toBeUndefined()
+  })
+
+  it('marks a reserved pocket the collection can fill', async () => {
+    const card = makeCard('drake', { name: 'Blue Drake', collector_number: '2' })
+    const wrapper = await render({ reserved: { position: 4, card, fillable: true } })
+    const trigger = wrapper.get('[data-reserved]')
+    expect(trigger.attributes('aria-label')).toBe(
+      'Gap for #2 Blue Drake — Slot 5, in your collection, actions',
+    )
+    expect(trigger.attributes('data-fillable')).toBe('')
+    expect(trigger.attributes('title')).toContain('free copy')
+    expect(wrapper.get('[data-testid="binder-slot-fillable"]').text()).toBe('In collection')
   })
 
   it('a reserved pocket still takes a picked-up card', async () => {
     const card = makeCard('drake', { name: 'Blue Drake' })
-    const wrapper = await render({ reserved: { position: 4, card }, moving: 1 })
+    const wrapper = await render({ reserved: { position: 4, card, fillable: false }, moving: 1 })
     await wrapper.get('button[aria-label="Move here — Slot 5"]').trigger('click')
     expect(wrapper.emitted('drop')).toEqual([[4]])
   })

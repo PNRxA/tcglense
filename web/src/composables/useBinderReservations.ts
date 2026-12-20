@@ -1,5 +1,8 @@
 import { computed, ref, type Ref } from 'vue'
-import { useClearReservationMutation } from '@/composables/binderQueries'
+import {
+  useClearReservationMutation,
+  useFillReservationsMutation,
+} from '@/composables/binderQueries'
 import { useBinderPlacement } from '@/composables/useBinderPlacement'
 import { ApiError, type BinderDetail } from '@/lib/api'
 import { placeableFinishes } from '@/lib/binderPages'
@@ -9,14 +12,24 @@ import { placeableFinishes } from '@/lib/binderPages'
 // linked binder that can't cover the copy stops at the same explicit collection yes
 // (`placement.confirm`) — and "Clear gap" / "Clear all gaps" end reservations without touching
 // any card. Moving a card onto a gap is the editor's ordinary move (the server ends the gap).
+// "Fill N gaps" (linked binders) fills every gap the collection has a free copy for in one
+// request — the count is the server's own dry run (`summary.fillable_count`), never a client
+// copy of the cover, and it never adds to the collection, so it needs no collection yes.
 
 export function useBinderReservations(game: Ref<string>, binder: Ref<BinderDetail | undefined>) {
   const placement = useBinderPlacement(game, binder)
   const clearing = useClearReservationMutation()
+  const filling = useFillReservationsMutation()
 
   const clearError = ref('')
   /** The "Clear all gaps" confirmation. */
   const clearAllOpen = ref(false)
+  /** The "Fill N gaps" confirmation. */
+  const fillAllOpen = ref(false)
+
+  /** Gaps a fill from the collection would place right now (the server's dry run; 0 for a
+   * standalone binder or a public read). */
+  const fillable = computed(() => binder.value?.summary.fillable_count ?? 0)
 
   /** Place the gap's own card into it — in the regular finish unless the printing is foil-only
    * (an import's rule for its entries). In a linked binder whose collection can't cover that
@@ -33,6 +46,27 @@ export function useBinderReservations(game: Ref<string>, binder: Ref<BinderDetai
     const foil = !finishes.regular && finishes.foil
     const other = foil ? finishes.regular : finishes.foil
     await placement.place(gap.card, foil, { orOtherFinish: current.linked && other })
+  }
+
+  /** Fill every gap the collection has a free copy for — one request, nothing added to the
+   * collection. */
+  async function fillAll() {
+    const current = binder.value
+    if (!current) return
+    clearError.value = ''
+    placement.notice.value = ''
+    try {
+      const res = await filling.mutateAsync({ game: game.value, binderId: current.id })
+      fillAllOpen.value = false
+      const left = res.remaining > 0 ? ` — ${res.remaining} still reserved` : ''
+      placement.notice.value =
+        res.filled > 0
+          ? `Filled ${res.filled} gap${res.filled === 1 ? '' : 's'} from your collection${left}.`
+          : 'No gap could be filled — your collection has no free copy for any of them.'
+    } catch (e) {
+      fillAllOpen.value = false
+      clearError.value = e instanceof ApiError ? e.message : 'Could not fill the gaps.'
+    }
   }
 
   /** Clear one gap, or every gap when `position` is omitted. */
@@ -54,8 +88,13 @@ export function useBinderReservations(game: Ref<string>, binder: Ref<BinderDetai
     fill,
     clear,
     clearAllOpen,
+    fillable,
+    fillAll,
+    fillAllOpen,
     error: computed(() => clearError.value || placement.error.value),
     notice: placement.notice,
-    busy: computed(() => clearing.isPending.value || placement.pending.value),
+    busy: computed(
+      () => clearing.isPending.value || filling.isPending.value || placement.pending.value,
+    ),
   }
 }

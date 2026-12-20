@@ -43,6 +43,7 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
       unpriced_count: 0,
       missing_count: 0,
       reserved_count: 0,
+      fillable_count: 0,
     },
     slots: [],
     reserved: [],
@@ -141,7 +142,10 @@ describe('useBinderPlacement', () => {
 
   it('leaves the slot to the server unless the user picked a pocket, and skips gaps', async () => {
     const drake = makeCard('drake', { name: 'Blue Drake' })
-    const binder = detail({ slots: [slot(0)], reserved: [{ position: 1, card: drake }] })
+    const binder = detail({
+      slots: [slot(0)],
+      reserved: [{ position: 1, card: drake, fillable: false }],
+    })
     const { placement } = setup(binder)
     placement.aim()
     // The gap at 1 is not free.
