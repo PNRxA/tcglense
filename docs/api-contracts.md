@@ -3082,8 +3082,13 @@ by position — catalog-resolved slots only (`BinderPreviewCard = { position, fo
 `BinderDetail = { id, game, name, description, color, rows, cols, cover_slots, linked, is_public, handle,
 summary: BinderSummary, slots: BinderSlot[], reserved: BinderReservedSlot[], created_at,
 updated_at }`; `BinderSummary = { card_count, value_usd, unpriced_count, missing_count,
-reserved_count, fillable_count }` (`missing_count` `0` for a standalone binder, `null` publicly;
-`reserved_count` = `reserved.length`, `null` publicly; `fillable_count` = the reserved slots
+reserved_count, reserved_value_usd, reserved_unpriced_count, fillable_count }` (`missing_count`
+`0` for a standalone binder, `null` publicly; `reserved_count` = `reserved.length`, `null`
+publicly; `reserved_value_usd` = what the gaps are worth — one copy of each `reserved` entry at its
+card's cheapest non-etched finish (the lower of `usd`/`usd_foil`, as "what a set lacks" values),
+fillable or not, 2-dp USD, never part of `value_usd`, `null` when no listed gap is priced (never
+`"0.00"`) and publicly; `reserved_unpriced_count` = the `reserved` entries with neither price —
+while non-zero the gap value is a floor — `null` publicly; `fillable_count` = the reserved slots
 `…/reservations/fill` would fill right now, reserved cover pockets included — the same planner,
 a dry run, = the non-null `fill_copy`s — `0` for a standalone binder, `null` publicly);
 `BinderSlot = { position, foil, card: Card | null, price_usd, missing_from_collection }`

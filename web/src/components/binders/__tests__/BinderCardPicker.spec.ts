@@ -75,6 +75,8 @@ function detail(over: Partial<BinderDetail> = {}): BinderDetail {
       unpriced_count: 0,
       missing_count: 0,
       reserved_count: 0,
+      reserved_value_usd: null,
+      reserved_unpriced_count: 0,
       fillable_count: 0,
     },
     slots: [],

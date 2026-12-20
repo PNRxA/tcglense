@@ -100,6 +100,14 @@ pub struct BinderSummary {
     /// Reserved (empty) slots listed in `reserved` — never copies, so never in `card_count`
     /// or the value; `null` on a public read.
     pub reserved_count: Option<i64>,
+    /// What the gaps are worth: one copy of each reserved slot listed in `reserved`, each at
+    /// its card's cheapest non-etched finish (the lower of `usd` and `usd_foil`), 2-dp USD —
+    /// whether or not the collection could fill it. Never part of `value_usd`. `null` when no
+    /// listed gap is priced (never `"0.00"`), and on a public read.
+    pub reserved_value_usd: Option<String>,
+    /// Reserved slots listed in `reserved` whose card has neither a `usd` nor a `usd_foil`
+    /// price — while non-zero `reserved_value_usd` is a floor; `null` on a public read.
+    pub reserved_unpriced_count: Option<i64>,
     /// Reserved slots that `POST …/reservations/fill` would fill right now from the owner's
     /// free copies (the `reserved` entries with a `fill_copy`) — the same planner, a dry run.
     /// Always `0` for a standalone binder; `null` on a public read.

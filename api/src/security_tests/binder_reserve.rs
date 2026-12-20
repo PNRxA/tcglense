@@ -269,6 +269,8 @@ async fn a_manual_gap_is_owner_only_and_ends_when_a_card_lands() {
     assert_eq!(status, StatusCode::OK, "{public:?}");
     assert_eq!(public["reserved"], json!([]));
     assert!(public["summary"]["reserved_count"].is_null());
+    assert!(public["summary"]["reserved_value_usd"].is_null());
+    assert!(public["summary"]["reserved_unpriced_count"].is_null());
     assert_eq!(public["summary"]["card_count"], 0);
 
     // A position-less placement of the reserved card lands in its gap…

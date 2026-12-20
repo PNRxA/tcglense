@@ -2342,8 +2342,13 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   candidate). A reservation never reaches a copy reader — `card_count`, value, the
   allocation, `missing_*`, the containing lookup and the list previews read `binder_cards` only.
   The owner's detail lists them (`reserved`, `summary.reserved_count`); **the public read
-  never** (`reserved: []`, `reserved_count: null` — in a linked binder a gap says what the owner
-  lacks, which is collection-derived). Orphan-tolerant like a slot: a reservation whose card is
+  never** (`reserved: []`, `reserved_count`, `reserved_value_usd` and `reserved_unpriced_count`
+  all `null` — in a linked binder a gap says what the owner lacks, which is collection-derived).
+  The gaps' worth (`reserved_value_usd`) is folded from the very `reserved` rows the count
+  counts, so the two agree: one copy of each at its card's cheapest non-etched finish
+  (`valuation::cheapest_single_cents`, the "what a set lacks" rule), fillable or not, summed in
+  cents, unpriced counted (`reserved_unpriced_count`) never $0 — `null` until one is priced, and
+  never on the list header (`BinderResponse`, shared with the public list). Orphan-tolerant like a slot: a reservation whose card is
   gone is left out of `reserved` but still holds its slot (and still yields to a card landing
   there or a clear); deleting the binder cascades them.
 - **The set/product import** (`binders/import/`, `POST …/{binder_id}/import`, its dry run

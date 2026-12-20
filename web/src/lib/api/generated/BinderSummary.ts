@@ -28,6 +28,18 @@ missing_count: number | null,
  */
 reserved_count: number | null, 
 /**
+ * What the gaps are worth: one copy of each reserved slot listed in `reserved`, each at
+ * its card's cheapest non-etched finish (the lower of `usd` and `usd_foil`), 2-dp USD —
+ * whether or not the collection could fill it. Never part of `value_usd`. `null` when no
+ * listed gap is priced (never `"0.00"`), and on a public read.
+ */
+reserved_value_usd: string | null, 
+/**
+ * Reserved slots listed in `reserved` whose card has neither a `usd` nor a `usd_foil`
+ * price — while non-zero `reserved_value_usd` is a floor; `null` on a public read.
+ */
+reserved_unpriced_count: number | null, 
+/**
  * Reserved slots that `POST …/reservations/fill` would fill right now from the owner's
  * free copies (the `reserved` entries with a `fill_copy`) — the same planner, a dry run.
  * Always `0` for a standalone binder; `null` on a public read.

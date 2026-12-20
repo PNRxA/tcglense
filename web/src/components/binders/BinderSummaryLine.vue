@@ -6,10 +6,12 @@ import type { BinderDetail } from '@/lib/api'
 import { binderInk, normalizeBinderColor } from '@/lib/binderColor'
 import { filledPageCount, usedPositions } from '@/lib/binderPages'
 
-// A binder page's header facts: the colour swatch and kind/public chips, then the counts, the
-// gaps (an import's or reserved by hand; owner only) and the value — and, on the owner's linked
-// binder, how many copies the collection no longer covers, with what that means. The public
-// page passes a detail whose `missing_count`/`reserved_count` are null, so neither renders there.
+// A binder page's header facts: the colour swatch and kind/public chips, then the counts and
+// the value of the cards in it, then the gaps (an import's or reserved by hand; owner only) with
+// what they're worth — kept after the binder's own value so it never reads as part of it — and,
+// on the owner's linked binder, how many copies the collection no longer covers, with what that
+// means. The public page passes a detail whose `missing_count`/`reserved_count`/
+// `reserved_value_usd` are null, so none of them renders there.
 const props = defineProps<{ binder: BinderDetail; readonly?: boolean }>()
 const money = useCurrency()
 const value = computed(() => money.formatUsd(props.binder.summary.value_usd))
@@ -18,6 +20,9 @@ const pages = computed(() =>
   filledPageCount(usedPositions(props.binder), props.binder.rows, props.binder.cols),
 )
 const gaps = computed(() => props.binder.summary.reserved_count ?? 0)
+// What the gaps are worth (each at its cheapest finish); null when none is priced.
+const gapValue = computed(() => money.formatUsd(props.binder.summary.reserved_value_usd))
+const gapsUnpriced = computed(() => props.binder.summary.reserved_unpriced_count ?? 0)
 const swatch = computed(() => {
   const color = normalizeBinderColor(props.binder.color)
   return { backgroundColor: color, color: binderInk(color) }
@@ -61,15 +66,21 @@ const count = computed(() => props.binder.summary.card_count)
       {{ count.toLocaleString() }} card{{ count === 1 ? '' : 's' }} · {{ pages }} page{{
         pages === 1 ? '' : 's'
       }}
-      <template v-if="gaps > 0">
-        · {{ gaps.toLocaleString() }} gap{{ gaps === 1 ? '' : 's' }}</template
-      >
       <template v-if="value">
         · {{ value
         }}<span v-if="binder.summary.unpriced_count > 0" class="opacity-80">
           ({{ binder.summary.unpriced_count }} unpriced)</span
         >
       </template>
+      <template v-if="gaps > 0">
+        · {{ gaps.toLocaleString() }} gap{{ gaps === 1 ? '' : 's'
+        }}<template v-if="gapValue">
+          worth {{ gapValue
+          }}<span v-if="gapsUnpriced > 0" class="opacity-80">
+            ({{ gapsUnpriced }} unpriced)</span
+          ></template
+        ></template
+      >
     </p>
     <p
       v-if="missing > 0"

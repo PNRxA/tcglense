@@ -840,6 +840,10 @@ async fn a_public_binder_is_shared_by_handle_without_collection_data() {
     // No collection-derived field, and no PII.
     assert!(body["slots"][0]["missing_from_collection"].is_null());
     assert!(body["summary"]["missing_count"].is_null());
+    assert!(body["summary"]["reserved_count"].is_null());
+    assert!(body["summary"]["reserved_value_usd"].is_null());
+    assert!(body["summary"]["reserved_unpriced_count"].is_null());
+    assert!(body["summary"]["fillable_count"].is_null());
     assert!(!body.to_string().contains("sharer@example.com"));
 
     let (status, _, list) = send(&app, get(&format!("/api/u/{handle}/binders"))).await;
