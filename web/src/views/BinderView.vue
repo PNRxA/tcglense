@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import BinderCardPicker from '@/components/binders/BinderCardPicker.vue'
+import BinderFillGaps from '@/components/binders/BinderFillGaps.vue'
 import BinderFormDialog from '@/components/binders/BinderFormDialog.vue'
 import BinderImportDialog from '@/components/binders/BinderImportDialog.vue'
 import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.vue'
@@ -30,8 +31,9 @@ import { usePageMeta } from '@/lib/seo'
 // goes through the picker (an empty pocket aims it at that slot, "Add cards" at the first free
 // one); so does leaving a gap by hand (its "Leave a gap" mode — "Leave gaps", or a gap's
 // "Reserve for another card"); moving, removing, editing and deleting are `useBinderEditor`'s;
-// gaps (an import's or reserved by hand: fill, clear) are `useBinderReservations`'; a finished
-// import turns to the page it starts on.
+// gaps (an import's or reserved by hand: fill one, fill every one the collection can —
+// `BinderFillGaps` — and clear) are `useBinderReservations`'; a finished import turns to the
+// page it starts on.
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
 const binderId = computed(() => Number(props.id))
@@ -118,6 +120,13 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
           </Button>
         </div>
       </header>
+
+      <BinderFillGaps
+        v-model:open="gaps.fillAllOpen.value"
+        :binder="binder"
+        :busy="gaps.busy.value"
+        @confirm="gaps.fillAll"
+      />
 
       <div
         v-if="editor.moving.value != null"

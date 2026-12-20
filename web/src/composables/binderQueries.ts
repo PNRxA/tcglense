@@ -5,6 +5,7 @@ import {
   clearBinderReservations,
   createBinder,
   deleteBinder,
+  fillBinderReservations,
   getBinder,
   getBinders,
   getBindersContaining,
@@ -23,6 +24,7 @@ import {
   type BinderImportPlan,
   type CardBinderRef,
   type CreateBinderRequest,
+  type FillBinderReservationsResponse,
   type ImportBinderRequest,
   type ImportBinderResponse,
   type PlaceBinderCardItem,
@@ -291,6 +293,21 @@ export function useClearReservationMutation() {
         : clearBinderReservation(token, vars.game, vars.binderId, vars.position),
     onSuccess: (detail: BinderDetail, vars: { game: string }) =>
       invalidateBinders(qc, vars.game, { detail }),
+  }
+  return useAuthedMutation(options)
+}
+
+/** Fill the binder's reserved gaps from the collection's free copies. A placement like any
+ * other — the detail is seeded from the answer and every other binder's detail goes stale (its
+ * copies now count toward the linked allocation) — but it never adds to the collection, so the
+ * collection's own data doesn't move. */
+export function useFillReservationsMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: { game: string; binderId: number }) =>
+      fillBinderReservations(token, vars.game, vars.binderId),
+    onSuccess: (res: FillBinderReservationsResponse, vars: { game: string }) =>
+      invalidateBinders(qc, vars.game, { detail: res.binder, otherDetails: true }),
   }
   return useAuthedMutation(options)
 }

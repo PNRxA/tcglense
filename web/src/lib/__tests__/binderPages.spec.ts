@@ -111,7 +111,7 @@ describe('binderPages', () => {
     const card = makeCard('sol')
     const binder = {
       slots: [{ position: 0, foil: false, card, price_usd: null, missing_from_collection: false }],
-      reserved: [{ position: 20, card }],
+      reserved: [{ position: 20, card, fill_copy: null }],
     }
     expect(usedPositions(binder)).toEqual([0, 20])
     // 3×3 pages: slot 20 is on page 3, so three pages hold something, plus one to add to.

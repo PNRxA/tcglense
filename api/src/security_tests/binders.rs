@@ -136,7 +136,7 @@ pub(super) async fn user_id(app: &TestApp, email: &str) -> i32 {
 
 /// The collection analytics key (its versioned part) — moves exactly when the collection's
 /// holdings version is bumped.
-async fn collection_version(app: &TestApp, user: i32) -> String {
+pub(super) async fn collection_version(app: &TestApp, user: i32) -> String {
     let key = app
         .state
         .analytics_cache

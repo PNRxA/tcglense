@@ -41,7 +41,10 @@ import {
 // Reserved (a gap — an import's, or one the owner reserved; owner only — the public read
 // carries none, so never an `owned` chip): a dimmed, greyed ghost of the card it waits for, in
 // a dashed pocket, numbered — its menu places that card here (the normal placement flow), puts
-// another card here instead, re-reserves the gap for another card, or clears it.
+// another card here instead, re-reserves the gap for another card, or clears it. A gap the
+// collection has a free copy for (`reserved.fill_copy`, the server's dry run of "Fill N gaps";
+// linked binders only, whichever way the gap was made) gets a success-toned border and an "In
+// collection" chip.
 const props = defineProps<{
   game: string
   position: number
@@ -87,6 +90,12 @@ const ghostPath = computed(() =>
 const ghostLabel = computed(() =>
   ghost.value ? `#${ghost.value.collector_number} ${ghost.value.name}` : '',
 )
+const fillable = computed(() => !!ghost.value && !!props.reserved?.fill_copy)
+const ghostAria = computed(
+  () =>
+    `Gap for ${ghostLabel.value} — ${label.value}${fillable.value ? ', in your collection' : ''}, actions`,
+)
+const FILLABLE_TITLE = 'A free copy is in your collection — "Fill gaps" places it here.'
 const ownedChip = computed(() => {
   const own = props.owned
   if (!own || own.owned < 1) return null
@@ -138,11 +147,14 @@ function onDrop(event: DragEvent) {
       <DropdownMenu v-if="!readonly">
         <DropdownMenuTrigger
           class="block w-full rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          :aria-label="`Gap for ${ghostLabel} — ${label}, actions`"
+          :aria-label="ghostAria"
+          :title="fillable ? FILLABLE_TITLE : undefined"
           data-reserved
+          :data-fillable="fillable ? '' : undefined"
         >
           <div
-            class="border-muted-foreground/50 relative rounded-[4.76%_/_3.42%] border border-dashed"
+            class="relative rounded-[4.76%_/_3.42%] border border-dashed"
+            :class="fillable ? 'border-success border-2' : 'border-muted-foreground/50'"
           >
             <div class="opacity-30 grayscale transition hover:opacity-60">
               <CardImage
@@ -155,6 +167,13 @@ function onDrop(event: DragEvent) {
             <span
               class="bg-background/90 text-muted-foreground pointer-events-none absolute top-1 left-1 rounded px-1 text-[0.6rem] font-semibold tabular-nums shadow-sm"
               >#{{ ghost.collector_number }}</span
+            >
+            <span
+              v-if="fillable"
+              class="bg-success text-success-foreground pointer-events-none absolute inset-x-1 bottom-1 truncate rounded px-1 text-center text-[0.6rem] font-semibold shadow-sm"
+              data-testid="binder-slot-fillable"
+              aria-hidden="true"
+              >In collection</span
             >
           </div>
         </DropdownMenuTrigger>

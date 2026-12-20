@@ -28,7 +28,12 @@ pub(super) fn dmu(n: i32) -> String {
     format!("dummy-dmu-{n:04}")
 }
 
-async fn import(app: &TestApp, token: &str, binder: i64, body: Value) -> (StatusCode, Value) {
+pub(super) async fn import(
+    app: &TestApp,
+    token: &str,
+    binder: i64,
+    body: Value,
+) -> (StatusCode, Value) {
     call(
         app,
         "POST",
@@ -43,7 +48,7 @@ async fn preview(app: &TestApp, token: &str, body: Value) -> (StatusCode, Value)
     call(app, "POST", "/api/binders/mtg/import/preview", token, body).await
 }
 
-fn set(code: &str) -> Value {
+pub(super) fn set(code: &str) -> Value {
     json!({ "kind": "set", "code": code })
 }
 
@@ -56,7 +61,7 @@ pub(super) fn reserved_positions(detail: &Value) -> Vec<i64> {
         .collect()
 }
 
-fn slot_cards(detail: &Value) -> Vec<String> {
+pub(super) fn slot_cards(detail: &Value) -> Vec<String> {
     detail["slots"]
         .as_array()
         .expect("slots")

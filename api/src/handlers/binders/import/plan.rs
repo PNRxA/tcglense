@@ -57,6 +57,30 @@ pub(crate) struct Entry {
     pub collector_number_int: Option<i32>,
 }
 
+impl Entry {
+    /// What the collection's cover reads of this entry.
+    pub(crate) fn want(&self) -> Want {
+        Want {
+            card_id: self.card_id,
+            grid_id: self.grid_id,
+            foil: self.foil,
+        }
+    }
+}
+
+/// What [`Inventory::cover`] needs of one slot to fill: the printing, its grid identity and the
+/// finish asked for (tried first, then the other). An import entry is one
+/// ([`Entry::want`]); so is a reserved slot the fill-the-gaps route covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Want {
+    /// The printing (`cards.id`).
+    pub card_id: i32,
+    /// Its grid identity: `COALESCE(folded_onto_id, id)` — a foil-★ shares its base's.
+    pub grid_id: i32,
+    /// The finish asked for first.
+    pub foil: bool,
+}
+
 /// Collector order: set, the numeric part (unnumbered last), the raw number, then the id.
 fn number_order(a: &Entry, b: &Entry) -> Ordering {
     let key = |e: &Entry| (e.collector_number_int.is_none(), e.collector_number_int);
@@ -156,14 +180,14 @@ impl Inventory {
     }
 
     /// Consume one free copy of `entry`'s **exact** printing, if any (stated finish first).
-    fn take_exact(&mut self, entry: &Entry) -> Option<FinishKey> {
+    fn take_exact(&mut self, entry: &Want) -> Option<FinishKey> {
         self.take_printing(entry.card_id, entry.foil)
     }
 
     /// Consume one free copy of **another** held printing of `entry`'s grid row (a held
     /// foil-★ for its base, or the base for a listed ★), ascending id, each in the stated
     /// finish first.
-    fn take_fallback(&mut self, entry: &Entry) -> Option<FinishKey> {
+    fn take_fallback(&mut self, entry: &Want) -> Option<FinishKey> {
         let others: Vec<i32> = self
             .by_grid
             .get(&entry.grid_id)
@@ -182,7 +206,7 @@ impl Inventory {
     /// Cover every entry in two passes, so a fallback never takes a copy a later entry needs
     /// as its own: pass 1 gives each entry only its exact printing, pass 2 runs the grid-row
     /// fallback for the entries still uncovered (both in entry order).
-    pub(crate) fn cover(&mut self, entries: &[Entry]) -> Vec<Option<FinishKey>> {
+    pub(crate) fn cover(&mut self, entries: &[Want]) -> Vec<Option<FinishKey>> {
         let mut covers: Vec<Option<FinishKey>> =
             entries.iter().map(|e| self.take_exact(e)).collect();
         for (entry, cover) in entries.iter().zip(covers.iter_mut()) {
@@ -256,7 +280,10 @@ pub(crate) fn plan(
     // order); a standalone binder reads none.
     let covers = match fill {
         Fill::Standalone => vec![None; entries.len()],
-        Fill::LinkedOwned | Fill::LinkedAll => inventory.cover(entries),
+        Fill::LinkedOwned | Fill::LinkedAll => {
+            let wants: Vec<Want> = entries.iter().map(Entry::want).collect();
+            inventory.cover(&wants)
+        }
     };
     for (i, (entry, cover)) in entries.iter().zip(covers).enumerate() {
         let slot = if leave_gaps {
