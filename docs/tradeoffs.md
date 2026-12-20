@@ -1696,6 +1696,14 @@ REST API or an AI assistant over MCP. The shape of it (`api/src/printers/`, rule
   anchor selected and re-reads the price index. The fallback is deliberately single-step — a
   feed that stalls for several captures shows an empty 1d rather than walking back through the
   history.
+  The `% change` lists (`pct_gainers`/`pct_losers`, `?min_price=`) borrow the market trends'
+  floor rule rather than inventing one: the floor is judged on the window **baseline** (all
+  time: each finish's own earliest price), so a penny card can't top the list on a 400% blip.
+  Every `%` mover is also a `$` mover, so the 1d fallback's trigger stays `$`-only and the
+  lists add no price-history reads — only a ranking pass and a few more catalog rows — though
+  a holding's `%` finish can differ from its `$` one. The MCP `get_holdings_analysis`
+  projection deliberately stays `$`-only: the extra lists would cost prompt bytes and
+  tool-list budget for little an assistant can't derive.
 - **The value change (`…/value-change?window=`) is a third read, not a client-side
   subtraction of two chart points or a sum over the movers.** The landing shows the delta beside
   its totals on every visit, while the chart and the movers rest collapsed and fetch nothing —

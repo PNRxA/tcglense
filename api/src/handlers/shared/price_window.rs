@@ -44,8 +44,8 @@ impl MoverWindowSel {
         })
     }
 
-    /// The wire token, reused as the analytics-cache params segment (an absent window keeps the
-    /// empty segment the pre-windowing cache used).
+    /// The wire token, reused in the analytics-cache params segment (value-change's whole
+    /// segment; the movers' `<token>:min<floor>`, where an absent window is an empty token).
     pub(crate) fn token(self) -> &'static str {
         match self {
             Self::Day => "day",

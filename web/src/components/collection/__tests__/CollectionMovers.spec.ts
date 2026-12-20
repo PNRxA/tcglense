@@ -64,11 +64,20 @@ const pctCardMover: CollectionMover = {
   change_pct: 100,
 }
 
+const pctSealedMover: CollectionSealedMover = {
+  ...sealedMover,
+  product: { id: 'product-2', name: 'Sealed percent winner' } as Product,
+  price_now: '8.00',
+  price_prev: '4.00',
+  change_usd: '4.00',
+  change_pct: 100,
+}
+
 function cardList(): CollectionMoverList {
   return { gainers: [cardMover], losers: [], pct_gainers: [pctCardMover], pct_losers: [] }
 }
 function sealedList(): CollectionSealedMoverList {
-  return { gainers: [sealedMover], losers: [], pct_gainers: [sealedMover], pct_losers: [] }
+  return { gainers: [sealedMover], losers: [], pct_gainers: [pctSealedMover], pct_losers: [] }
 }
 
 const movers: CollectionMoversResponse = {
@@ -178,6 +187,37 @@ describe('CollectionMovers', () => {
     const empty = await mountOpen()
     await button(empty, '% change')!.trigger('click')
     expect(empty.text()).toContain('Not enough price history yet for this window.')
+  })
+
+  it('ranks sealed by % too, wording an empty sealed % list after the floor', async () => {
+    h.query = { data: ref(movers), isPending: ref(false), isError: ref(false) }
+    const wrapper = await mountOpen()
+    await button(wrapper, 'Sealed')!.trigger('click')
+    expect(wrapper.text()).toContain('Sealed winner')
+    expect(wrapper.text()).not.toContain('Sealed percent winner')
+
+    await button(wrapper, '% change')!.trigger('click')
+    expect(wrapper.text()).toContain('Sealed percent winner')
+    expect(wrapper.text()).not.toContain('Sealed winner')
+    expect(wrapper.text()).not.toContain('Percent winner')
+
+    // A sealed window with $ movers but nothing above the floor: the floor's wording.
+    const noPct = (): CollectionSealedMoverList => ({
+      ...sealedList(),
+      pct_gainers: [],
+      pct_losers: [],
+    })
+    h.query = {
+      data: ref({ ...movers, sealed: { ...movers.sealed, week: noPct() } }),
+      isPending: ref(false),
+      isError: ref(false),
+    }
+    const empty = await mountOpen()
+    await button(empty, 'Sealed')!.trigger('click')
+    expect(empty.text()).toContain('Sealed winner')
+    await button(empty, '% change')!.trigger('click')
+    expect(empty.text()).toContain('No price moves above this minimum for this window.')
+    expect(empty.text()).not.toContain('Not enough price history')
   })
 
   it('rests collapsed, then switches the gainers/losers panel between singles and sealed', async () => {
