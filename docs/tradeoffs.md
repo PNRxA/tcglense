@@ -845,7 +845,7 @@ page of its own). Two choices to keep:
   and display preferences — `set_sharing` says to choose a username in the app; the username,
   handle and display currency are **readable** through `get_account`, the email never); API keys and
   OAuth grants (an MCP credential must never mint or revoke credentials); the price-alert
-  **channels** and release heads-ups (above) and test notifications; the online table **as the
+  **channels**, release heads-ups and big-move alerts (above) and test notifications; the online table **as the
   user** (their own seat, hosting, starting or closing a room — the assistant only ever plays a
   seat of its own, below); card scanning (an image upload);
   absolute quantity sets (every count change is a delta — no tool "sets" a count); a deck
@@ -3598,6 +3598,74 @@ interesting decisions are the ones *not* taken:
 - **No sparkline (yet).** A market-index time series needs one aggregate per day over the whole
   history — exactly the full-history scan this design avoids. If wanted, it belongs in a
   per-day rollup written by the tick, not in a read.
+
+## Big-move alerts
+
+"Tell me when a card I own jumps 25%" — a collection-wide, opt-in subscription
+(`crate::move_alerts`; the rules are in `docs/invariants.md` § Price alerts and release
+heads-ups). The choices, and why:
+
+- **A digest, not a message per card.** A real collection holds thousands of cards, and a
+  market day that moves a whole set (a ban, a reprint announcement) would otherwise send dozens
+  of messages to every subscriber — Discord rate-limits a webhook long before that, and the
+  user mutes the channel. One message per user per game per pass, the biggest movers named and
+  the rest counted, carries the news without the noise; a single mover still reads (and links)
+  as that card.
+- **History slices, not the live price column.** The fixed-price alerts compare the live
+  column because their question is "is it below $5 *now*". A percentage over a window needs two
+  anchored prices, and the daily capture already stores them: comparing two whole-day slices
+  (the latest *completely* captured day, never a half-written one) is exactly what the market
+  trends do, so the alerts share their reads and their pair seam — the release-after-baseline
+  guard (a preorder price is not a crash) and the implausible-pair guard (a $0.03 placeholder is
+  not a 50,000% spike) apply identically. A user is never told about a move the trends page
+  would hide as noise. The cost: a move is seen once per capture (daily), not intraday — fine
+  for "big moves", which are about days and weeks.
+- **One shared map per (game, window), not per-user history reads.** The collection movers
+  point-seek each held card's anchors per request; that is right for one user's page and wrong
+  for a background pass over every subscriber (N users × M cards seeks). The movers of a window
+  are the same for everyone, so the pass computes them once — cut at the lowest threshold anyone
+  can pick (5%), which keeps the map small — and each user costs one narrow holdings read and an
+  in-memory intersection. Only windows somebody uses are computed, and the maps are kept until
+  the capture moves, so a tick between captures re-reads no slice. "The capture moves" is the
+  date **and** the stamp's `finished_at`: the sync tick stamps today before the provider
+  refresh (insurance against a killed import) and re-captures today after it, so a pass in
+  that gap sees yesterday's prices under today's date. Keying on the date alone would cache
+  that stale slice all day and never measure the real move; the price epoch the trends memo
+  uses is in-process and moves only on the replica that ran the sync, so the shared stamp is
+  the signal. The cost is one extra full pass per sync tick, idempotent through the cooldown.
+- **Cooldown by window, keyed by card + finish, either direction.** A card that rose 30% on
+  Monday is still 30% up on Tuesday against a baseline a day later; without a latch every
+  capture would re-send it. One alert per card and finish per window is the simplest rule that
+  matches what the user asked ("over 7 days"), and ignoring direction stops a volatile card from
+  pinging up, down, up. A ledger row (not a flag on the holding) keeps it independent of the
+  collection's writers and makes it latch-on-delivery like the other evaluators.
+- **Collection only.** "A card you own" is the feature; the wish list is what the user *wants*
+  (its price falling is a different alert, already served by the fixed-price ones) and sealed
+  products move on a different scale and cadence. Both are additive later — a new candidate
+  source in the fold, not a new engine.
+- **The PUT treats the new fields as a patch.** The release flags reset when a client omits
+  them; for five tuning fields that would silently wipe a configured subscription the first
+  time an older client (or the separate CLI) saved a channel, so an omitted field keeps what is
+  saved instead.
+- **Incremental, in-process cursor.** A full pass is needed only when a capture lands; between
+  captures only a settings change can change a verdict (a holdings change waits for the next
+  capture — acceptable for a daily signal), so the task loop remembers the last completed
+  capture per game and the last completed pass start. Losing that state (a restart, another
+  replica taking the lease) only costs one full pass, which the ledger makes idempotent.
+- **A failed delivery is retried per user, not per pass.** A channel can fail forever (a
+  deleted webhook, a blocked bot) and the sender can't tell that from a blip. Letting a failure
+  mark the pass incomplete would turn every tick into a full pass over every subscriber for as
+  long as one user's channel stays broken; instead the failed users go in a bounded in-process
+  retry set the next narrowed pass re-evaluates, and the cursor advances. A broken channel costs
+  that one user's reads per tick. Past the cap (mass failure — a channel provider down) the set
+  is dropped for one full pass rather than grown without bound.
+- **Drops are capped at 99%.** The measure is `|change| / baseline`, so a drop to any positive
+  price is under 100% (a zero latest price is always an implausible pair). A `down` threshold
+  above 99 would save fine and never fire, so it is a `422`; `both` keeps the full range because
+  its rise half can pass 100%.
+- **Prune by capture date, not the clock.** The cooldown reads rows by capture date; pruning by
+  wall-clock age would, once captures stalled for two months, delete the very rows a full pass
+  needs to stay idempotent and re-send every digest.
 
 ## Set stats
 

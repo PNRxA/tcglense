@@ -1,9 +1,9 @@
 //! Outbound notifications over a user's configured channels: Discord (an incoming-webhook
 //! URL), Telegram (a bot token + chat id), and email (through the shared
 //! [`crate::email::Emailer`]). The low-level per-channel senders live here alongside
-//! [`deliver_to_user`], the shared per-user fan-out both the price-alert evaluator
-//! ([`crate::alerts`]) and the release-alert evaluator ([`crate::release_alerts`]) deliver
-//! through — so the "load the user's channels, dispatch each enabled+configured one, and
+//! [`deliver_to_user`], the shared per-user fan-out the price-alert evaluator
+//! ([`crate::alerts`]), the release-alert evaluator ([`crate::release_alerts`]) and the
+//! big-move evaluator ([`crate::move_alerts`]) deliver through — so the "load the user's channels, dispatch each enabled+configured one, and
 //! report whether *any* accepted" logic is written once.
 //!
 //! **SSRF is the headline risk here**: the Discord webhook URL is user-supplied, so it is
@@ -37,7 +37,7 @@ pub struct AlertNotification {
 
 impl AlertNotification {
     /// The plain-text message sent to Discord / Telegram: the body followed by the link.
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match &self.url {
             Some(url) => format!("{}\n{url}", self.body),
             None => self.body.clone(),
@@ -200,16 +200,28 @@ pub async fn send_telegram(
     }
 }
 
+/// What one [`deliver_to_user_outcome`] fan-out came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// At least one channel accepted the message.
+    Delivered,
+    /// The user has at least one usable (enabled **and** configured) channel, and every one of
+    /// them failed — a transient or broken channel worth retrying.
+    Failed,
+    /// Nothing to deliver over: no settings row, or no channel both enabled and configured.
+    NoChannel,
+}
+
 /// Deliver one notification over every channel the user has both enabled and configured.
 /// Loads the user's [`alert_channel`] settings once; a channel that isn't set up is skipped.
 /// Failures are logged per-channel, never propagated. Returns `true` iff at least one channel
-/// **accepted** the message — a caller that latches / records only on delivery (both
-/// evaluators do) then retries next pass on a failed or not-yet-configured delivery instead
+/// **accepted** the message — a caller that latches / records only on delivery (every
+/// evaluator does) then retries next pass on a failed or not-yet-configured delivery instead
 /// of silently swallowing it.
 ///
-/// Shared by the price-alert and release-alert evaluators so the fan-out is written once.
-/// `email_globally_enabled` is `ALERTS_EMAIL_ENABLED`: even a user who opted into email gets
-/// none while the deployment keeps it off.
+/// Shared by the price-alert, release-alert and big-move evaluators so the fan-out is written
+/// once. `email_globally_enabled` is `ALERTS_EMAIL_ENABLED`: even a user who opted into email
+/// gets none while the deployment keeps it off.
 pub(crate) async fn deliver_to_user(
     db: &DatabaseConnection,
     notify_http: &reqwest::Client,
@@ -218,6 +230,29 @@ pub(crate) async fn deliver_to_user(
     user_id: i32,
     notification: &AlertNotification,
 ) -> bool {
+    deliver_to_user_outcome(
+        db,
+        notify_http,
+        emailer,
+        email_globally_enabled,
+        user_id,
+        notification,
+    )
+    .await
+        == Delivery::Delivered
+}
+
+/// [`deliver_to_user`] telling a failed delivery apart from a user with nothing to deliver
+/// over — the big-move evaluator ([`crate::move_alerts`]) re-runs a pass only for the former.
+/// A failed settings read is [`Delivery::Failed`] (worth a retry).
+pub(crate) async fn deliver_to_user_outcome(
+    db: &DatabaseConnection,
+    notify_http: &reqwest::Client,
+    emailer: &Emailer,
+    email_globally_enabled: bool,
+    user_id: i32,
+    notification: &AlertNotification,
+) -> Delivery {
     let channels = match AlertChannel::find()
         .filter(alert_channel::Column::UserId.eq(user_id))
         .one(db)
@@ -226,12 +261,12 @@ pub(crate) async fn deliver_to_user(
         Ok(channels) => channels,
         Err(err) => {
             tracing::warn!(error = %err, user_id, "failed to load alert channels");
-            return false;
+            return Delivery::Failed;
         }
     };
     // No settings row = no channels configured yet: nothing delivered, so don't latch.
     let Some(channels) = channels else {
-        return false;
+        return Delivery::NoChannel;
     };
 
     let mut outcomes: Vec<ChannelOutcome> = Vec::new();
@@ -265,7 +300,13 @@ pub(crate) async fn deliver_to_user(
         }
     }
 
-    outcomes.iter().any(|outcome| outcome.ok)
+    if outcomes.is_empty() {
+        Delivery::NoChannel
+    } else if outcomes.iter().any(|outcome| outcome.ok) {
+        Delivery::Delivered
+    } else {
+        Delivery::Failed
+    }
 }
 
 /// Send the email channel for a notification (to the user's account address).

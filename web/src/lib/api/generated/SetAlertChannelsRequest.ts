@@ -25,4 +25,27 @@ sld_release_enabled: boolean,
 /**
  * Opt into a heads-up the day before a new set releases. Defaults to `false`.
  */
-set_release_enabled: boolean, };
+set_release_enabled: boolean, 
+/**
+ * Opt into big-move alerts. Omitted = keep the saved value (off for a new row) — unlike
+ * the release flags above, an older client that doesn't know these fields never resets a
+ * subscription it can't see.
+ */
+collection_move_enabled?: boolean, 
+/**
+ * The big-move threshold in whole percent, 5–1000 (else `422`). Omitted = unchanged.
+ */
+collection_move_percent?: number, 
+/**
+ * The big-move window in days: 1, 7 or 30 (else `422`). Omitted = unchanged.
+ */
+collection_move_window_days?: number, 
+/**
+ * The big-move price floor, a USD decimal from 0 to 1,000,000 (else `422`), normalised to
+ * 2 dp. Omitted = unchanged.
+ */
+collection_move_min_price?: string, 
+/**
+ * `"up"`, `"down"` or `"both"` (else `422`). Omitted = unchanged.
+ */
+collection_move_direction?: string, };

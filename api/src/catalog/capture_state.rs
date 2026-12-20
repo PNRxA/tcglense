@@ -25,6 +25,7 @@
 //! that hasn't captured since this stamp shipped).
 
 use chrono::Utc;
+use sea_orm::prelude::DateTimeUtc;
 use sea_orm::{DatabaseConnection, DbErr};
 
 use super::ingest_state::{self, StateFields};
@@ -47,8 +48,24 @@ pub(crate) async fn completed_date(
         .and_then(|row| row.source_updated_at))
 }
 
+/// The completed-capture stamp whole: its date and when it was last written. Every capture of
+/// the stamped day — the sync tick's pre-refresh capture **and** its post-refresh re-capture,
+/// which rewrites that day's rows with the fresh prices — rewrites `finished_at`, so a reader
+/// that must notice a same-day rewrite (the big-move alerts' movers cache,
+/// [`crate::move_alerts`]) keys on both.
+pub(crate) async fn completed_stamp(
+    db: &DatabaseConnection,
+    game: &str,
+    dataset: &str,
+) -> Result<Option<(String, Option<DateTimeUtc>)>, DbErr> {
+    Ok(ingest_state::load(db, game, dataset)
+        .await?
+        .and_then(|row| Some((row.source_updated_at?, row.finished_at))))
+}
+
 /// Stamp `as_of_date` as completely captured for `(game, dataset)` — called only after the
-/// capture returned `Ok`. Never moves the stamp back. Best-effort: a failed write is logged and
+/// capture returned `Ok`. Never moves the stamp back; re-stamping the same day rewrites its
+/// `finished_at` ([`completed_stamp`]). Best-effort: a failed write is logged and
 /// leaves the previous stamp, so a reader keeps comparing the last day known whole.
 pub(crate) async fn record_completed(
     db: &DatabaseConnection,

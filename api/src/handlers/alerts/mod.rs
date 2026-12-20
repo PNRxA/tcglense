@@ -109,6 +109,19 @@ pub struct AlertChannels {
     pub sld_release_enabled: bool,
     /// Whether the user opted into a heads-up the day before a **new set** releases.
     pub set_release_enabled: bool,
+    /// Whether the user opted into **big-move alerts**: a digest when a card they own (in the
+    /// collection — not the wish list, not sealed) moves by at least
+    /// `collection_move_percent` over `collection_move_window_days`. Off by default.
+    pub collection_move_enabled: bool,
+    /// The big-move threshold in whole percent, 5–1000. Default 25.
+    pub collection_move_percent: i32,
+    /// The big-move window in days: 1, 7 or 30. Default 7.
+    pub collection_move_window_days: i32,
+    /// The big-move price floor, a USD decimal string (2 dp): a move counts only when the
+    /// higher of its two prices reaches it. Default `"1.00"`.
+    pub collection_move_min_price: String,
+    /// Which way a big move must go: `"up"` (default), `"down"` or `"both"`.
+    pub collection_move_direction: String,
 }
 
 /// One channel's outcome from the "send a test" probe.
@@ -191,6 +204,29 @@ pub struct SetAlertChannelsRequest {
     /// Opt into a heads-up the day before a new set releases. Defaults to `false`.
     #[serde(default)]
     pub set_release_enabled: bool,
+    /// Opt into big-move alerts. Omitted = keep the saved value (off for a new row) — unlike
+    /// the release flags above, an older client that doesn't know these fields never resets a
+    /// subscription it can't see.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub collection_move_enabled: Option<bool>,
+    /// The big-move threshold in whole percent, 5–1000 (else `422`). Omitted = unchanged.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub collection_move_percent: Option<i32>,
+    /// The big-move window in days: 1, 7 or 30 (else `422`). Omitted = unchanged.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub collection_move_window_days: Option<i32>,
+    /// The big-move price floor, a USD decimal from 0 to 1,000,000 (else `422`), normalised to
+    /// 2 dp. Omitted = unchanged.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub collection_move_min_price: Option<String>,
+    /// `"up"`, `"down"` or `"both"` (else `422`). Omitted = unchanged.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub collection_move_direction: Option<String>,
 }
 
 /// serde default for the channel on/off flags: an omitted flag means "on" so an older client
