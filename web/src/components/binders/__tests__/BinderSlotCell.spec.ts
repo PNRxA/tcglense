@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { BinderSlot } from '@/lib/api'
 import type { SlotOwnership } from '@/lib/binderOwnership'
+import { moveLanding } from '@/lib/binderArrange'
 import { makeCard } from '@/test/fixtures'
 import BinderSlotCell from '../BinderSlotCell.vue'
 
@@ -118,8 +119,10 @@ describe('BinderSlotCell', () => {
   })
 
   it('lands a picked-up card here, as a swap when filled', async () => {
-    const wrapper = await render({ pocket: pocket(), moving: 1 })
+    const landing = moveLanding(1, 4, true, 'swap')
+    const wrapper = await render({ pocket: pocket(), moving: 1, landing })
     const target = wrapper.get('button[aria-label="Move here — Slot 5 (swap)"]')
+    expect(target.text()).toBe('Swap')
     await target.trigger('click')
     expect(wrapper.emitted('drop')).toEqual([[4]])
   })
@@ -222,7 +225,11 @@ describe('BinderSlotCell', () => {
 
   it('a reserved pocket still takes a picked-up card', async () => {
     const card = makeCard('drake', { name: 'Blue Drake' })
-    const wrapper = await render({ reserved: { position: 4, card, fill_copy: null }, moving: 1 })
+    const wrapper = await render({
+      reserved: { position: 4, card, fill_copy: null },
+      moving: 1,
+      landing: moveLanding(1, 4, false, 'swap'),
+    })
     await wrapper.get('button[aria-label="Move here — Slot 5"]').trigger('click')
     expect(wrapper.emitted('drop')).toEqual([[4]])
   })
@@ -230,7 +237,109 @@ describe('BinderSlotCell', () => {
   it('names a cover pocket as such (a negative position)', async () => {
     const empty = await render({ position: -2 })
     expect(empty.get('button').attributes('aria-label')).toBe('Add a card to Cover pocket 2')
-    const filled = await render({ position: -1, pocket: pocket({ position: -1 }), moving: 4 })
+    // Insert mode never reaches the cover: the landing spot says it swaps.
+    const filled = await render({
+      position: -1,
+      pocket: pocket({ position: -1 }),
+      moving: 4,
+      landing: moveLanding(4, -1, true, 'insert'),
+    })
     expect(filled.get('button').attributes('aria-label')).toBe('Move here — Cover pocket 1 (swap)')
+  })
+
+  it('an insert landing spot says so and lands the card', async () => {
+    const wrapper = await render({
+      pocket: pocket(),
+      moving: 9,
+      landing: moveLanding(9, 4, true, 'insert'),
+    })
+    const target = wrapper.get('[data-landing]')
+    expect(target.attributes('aria-label')).toBe('Insert here — Slot 5')
+    expect(target.text()).toBe('Insert here')
+    await target.trigger('click')
+    expect(wrapper.emitted('drop')).toEqual([[4]])
+  })
+
+  it('a pocket with no landing spot takes no click and no drop while a card is moving', async () => {
+    const wrapper = await render({ pocket: pocket(), moving: 4, landing: null })
+    expect(wrapper.find('[data-landing]').exists()).toBe(false)
+    const over = new Event('dragover', { cancelable: true })
+    wrapper.get('[data-slot-position]').element.dispatchEvent(over)
+    expect(over.defaultPrevented).toBe(false)
+  })
+
+  it('a landing spot accepts a dragged card', async () => {
+    const wrapper = await render({ moving: 2, landing: moveLanding(2, 4, false, 'swap') })
+    const over = new Event('dragover', { cancelable: true })
+    wrapper.get('[data-slot-position]').element.dispatchEvent(over)
+    expect(over.defaultPrevented).toBe(true)
+    await wrapper.get('[data-slot-position]').trigger('drop')
+    expect(wrapper.emitted('drop')).toEqual([[4]])
+  })
+
+  it('offers the rearranging shortcuts on a page card, never on a cover card', async () => {
+    const wrapper = await render({ pocket: pocket() })
+    const trigger = wrapper.get('[aria-label="Sol Ring — Slot 5, actions"]')
+    await pick(trigger.element as HTMLElement, 'Shift from here')
+    expect(wrapper.emitted('shiftFrom')).toEqual([[4]])
+    await pick(trigger.element as HTMLElement, 'Add an empty pocket here')
+    expect(wrapper.emitted('insertPocket')).toEqual([[4]])
+    await pick(trigger.element as HTMLElement, 'Remove and close up')
+    expect(wrapper.emitted('closeUp')).toEqual([[4]])
+    document.body.replaceChildren()
+
+    const cover = await render({ position: -1, pocket: pocket({ position: -1 }) })
+    const coverTrigger = cover.get('[aria-label="Sol Ring — Cover pocket 1, actions"]')
+    coverTrigger.element.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    )
+    await settle()
+    const items = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map(
+      (n) => n.textContent ?? '',
+    )
+    expect(items.some((t) => t.includes('Move…'))).toBe(true)
+    expect(items.some((t) => t.includes('Shift from here'))).toBe(false)
+    expect(items.some((t) => t.includes('close up'))).toBe(false)
+  })
+
+  it("offers a gap's shortcuts, clearing it with close-up", async () => {
+    const card = makeCard('drake', { name: 'Blue Drake', collector_number: '2' })
+    const wrapper = await render({ reserved: { position: 4, card, fill_copy: null } })
+    const trigger = wrapper.get('[data-reserved]').element as HTMLElement
+    await pick(trigger, 'Clear and close up')
+    expect(wrapper.emitted('closeUp')).toEqual([[4]])
+    await pick(trigger, 'Shift from here')
+    expect(wrapper.emitted('shiftFrom')).toEqual([[4]])
+  })
+
+  it('in rearrange mode a pocket is one selection toggle, its menu out of reach', async () => {
+    const wrapper = await render({ pocket: pocket(), selectable: true })
+    const toggle = wrapper.get('[data-select]')
+    expect(toggle.attributes('aria-pressed')).toBe('false')
+    expect(toggle.attributes('aria-label')).toBe('Select Slot 5 — Sol Ring')
+    await toggle.trigger('click', { shiftKey: true })
+    expect(wrapper.emitted('toggle')).toEqual([[4, true]])
+    expect(wrapper.get('[inert]').find('[aria-label="Sol Ring — Slot 5, actions"]').exists()).toBe(
+      true,
+    )
+    expect(wrapper.get('[draggable]').attributes('draggable')).toBe('false')
+    await wrapper.setProps({ selected: true })
+    expect(wrapper.get('[data-select]').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('names an empty pocket and a gap for selection', async () => {
+    const empty = await render({ selectable: true })
+    expect(empty.get('[data-select]').attributes('aria-label')).toBe('Select Slot 5 — Empty pocket')
+    const card = makeCard('drake', { name: 'Blue Drake', collector_number: '2' })
+    const gap = await render({ selectable: true, reserved: { position: 4, card, fill_copy: null } })
+    expect(gap.get('[data-select]').attributes('aria-label')).toBe(
+      'Select Slot 5 — Gap for #2 Blue Drake',
+    )
+  })
+
+  it('a locked (cover) pocket in rearrange mode is inert', async () => {
+    const wrapper = await render({ position: -1, locked: true })
+    expect(wrapper.find('[data-select]').exists()).toBe(false)
+    expect(wrapper.get('[inert]').classes()).toContain('opacity-50')
   })
 })

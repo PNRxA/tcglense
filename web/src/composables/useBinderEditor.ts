@@ -1,21 +1,29 @@
-import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { BinderFormValues } from '@/components/binders/BinderFormDialog.vue'
 import {
+  useArrangeBinderMutation,
   useDeleteBinderMutation,
   useMoveBinderCardMutation,
   useRemoveBinderCardMutation,
   useUpdateBinderMutation,
 } from '@/composables/binderQueries'
 import { ApiError, type BinderDetail } from '@/lib/api'
+import { movesByInsert } from '@/lib/binderArrange'
+import { useBinderPreferencesStore } from '@/stores/binderPreferences'
 
 // The owner's binder page engine, minus placement (`useBinderPlacement`, in the picker) and
 // page turning (`useBinderPages`, in the spread): moving a card (pick up → land, by click or
-// drag; a filled landing spot swaps), removing one, editing the header and deleting the binder.
+// drag; a filled landing spot swaps — or, in the remembered insert mode, the card is lifted out
+// and inserted there with the cards between shifting along, an `arrange` move of one pocket; a
+// cover pocket at either end always swaps), removing one, editing the header and deleting the
+// binder.
 
 export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | undefined>) {
   const router = useRouter()
   const move = useMoveBinderCardMutation()
+  const arrange = useArrangeBinderMutation()
+  const prefs = useBinderPreferencesStore()
   const remove = useRemoveBinderCardMutation()
   const update = useUpdateBinderMutation()
   const destroy = useDeleteBinderMutation()
@@ -51,7 +59,12 @@ export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | un
     moving.value = null
     if (from == null || !current || from === to) return
     try {
-      await move.mutateAsync({ game: game.value, binderId: current.id, from, to })
+      if (movesByInsert(prefs.moveMode, from, to)) {
+        const body = { op: 'move' as const, positions: [from], to }
+        await arrange.mutateAsync({ game: game.value, binderId: current.id, body })
+      } else {
+        await move.mutateAsync({ game: game.value, binderId: current.id, from, to })
+      }
     } catch (e) {
       slotError.value = e instanceof ApiError ? e.message : 'Could not move the card.'
     }
@@ -125,13 +138,15 @@ export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | un
   return {
     slotError,
     moving,
+    /** Swap or insert — the remembered mode a move lands in (the banner's toggle). */
+    moveMode: computed({ get: () => prefs.moveMode, set: (m) => prefs.setMoveMode(m) }),
     pickUp,
     startDrag,
     endDrag,
     cancelMove,
     drop,
     removeAt,
-    slotBusy: move.isPending,
+    slotBusy: computed(() => move.isPending.value || arrange.isPending.value),
     editOpen,
     editError,
     editPending: update.isPending,

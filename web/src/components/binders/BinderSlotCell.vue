@@ -1,43 +1,33 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import {
-  ArrowRightLeft,
-  Eraser,
-  Eye,
-  ImageOff,
-  Plus,
-  SquareDashed,
-  SquarePlus,
-  Trash2,
-} from '@lucide/vue'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { Check, ImageOff, Plus } from '@lucide/vue'
+import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import BinderSlotMenu from '@/components/binders/BinderSlotMenu.vue'
 import CardImage from '@/components/cards/CardImage.vue'
 import CardModalLink from '@/components/cards/CardModalLink.vue'
 import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import { useCurrency } from '@/composables/useCurrency'
 import type { BinderReservedSlot, BinderSlot } from '@/lib/api'
+import { slotTitle, type SlotLanding } from '@/lib/binderArrange'
 import {
   ownershipChipText,
   ownershipSplitText,
   ownershipTooltip,
   type SlotOwnership,
 } from '@/lib/binderOwnership'
-import { slotName } from '@/lib/binderPages'
+import { isCoverPosition } from '@/lib/binderPages'
 
 // One pocket of a binder page — every pocket the same height (card + caption row). Empty: a
 // dashed pocket (the owner's opens the add-card picker aimed at it). Filled: the card, a foil
-// sheen, its price, and for the owner a menu — view, move (pick it up, then click where it goes;
-// or drag it there), remove. "View card" opens the shared card modal over the binder
-// (`useDetailModalLink`), so the open page underneath stays put. While a card is picked up,
-// every other pocket is a drop target and a click lands it there (swapping with a card already
-// in it). `missing_from_collection` (owner's linked binder only) gets the warning badge. Public
+// sheen, its price, and for the owner a menu (`BinderSlotMenu`) — view, move (pick it up, then
+// click where it goes; or drag it there), remove, and on a page slot the rearranging shortcuts.
+// "View card" opens the shared card modal over the binder (`useDetailModalLink`), so the open
+// page underneath stays put. While a landing spot is being picked (a card picked up, a shift's
+// target, a selected block's), the spread hands each pocket its `landing` — the word and the
+// accessible name of what a click there does (swap, move, insert, shift) — and a click lands it.
+// In rearrange mode a page pocket is `selectable`: one button over the whole pocket toggles it
+// (`aria-pressed`, a ring and a check when `selected`), and nothing under it reacts; a cover
+// pocket is `locked` then (dimmed, inert). `missing_from_collection` (owner's linked binder only) gets the warning badge. Public
 // binders pass `readonly`: a filled pocket is just a link to the card (`CardModalLink` — the
 // modal on a plain click, the card page as its href) — and, for a signed-in visitor, `owned`
 // (the visitor's own collection, `useBinderOwnership`) adds the `success` "You own N" chip when
@@ -57,9 +47,16 @@ const props = defineProps<{
   /** The gap reserved here — an import's or the owner's (only ever on an empty pocket). */
   reserved?: BinderReservedSlot
   readonly?: boolean
-  /** The position of the card currently picked up to move, if any. */
+  /** The position of the card currently picked up to move, if any (its pocket is dimmed). */
   moving?: number | null
+  /** This pocket is a landing spot for what is being placed: the overlay's word and name. */
+  landing?: SlotLanding | null
   busy?: boolean
+  /** Rearrange mode: a click toggles this pocket's selection instead of its menu or picker. */
+  selectable?: boolean
+  selected?: boolean
+  /** Rearrange mode on a pocket that can't be selected (the cover): dimmed and inert. */
+  locked?: boolean
   /** The viewer's copies of this slot's printing (someone else's public binder only). */
   owned?: SlotOwnership
 }>()
@@ -78,6 +75,14 @@ const emit = defineEmits<{
   clear: [position: number]
   /** Re-reserve the gap for another card (the picker, in gap mode). */
   reserve: [position: number]
+  /** Pick where this pocket and everything after it should move to. */
+  shiftFrom: [position: number]
+  /** Open an empty pocket here (this one and everything after it move along one). */
+  insertPocket: [position: number]
+  /** Empty this pocket and close it up. */
+  closeUp: [position: number]
+  /** Rearrange mode: toggle this pocket's selection (`range`: Shift was held). */
+  toggle: [position: number, range: boolean]
 }>()
 
 const detail = useDetailModalLink()
@@ -85,11 +90,18 @@ const money = useCurrency()
 const price = computed(() => money.formatUsd(props.pocket?.price_usd ?? null))
 const card = computed(() => props.pocket?.card ?? null)
 const isSource = computed(() => props.moving != null && props.moving === props.position)
-const isTarget = computed(() => props.moving != null && props.moving !== props.position)
 // "Slot 4" on a page, "Cover pocket 2" on the front cover (a negative position).
-const label = computed(() => {
-  const name = slotName(props.position)
-  return name.charAt(0).toUpperCase() + name.slice(1)
+const label = computed(() => slotTitle(props.position))
+const arrangeable = computed(() => !isCoverPosition(props.position))
+// Nothing under the selection button (or a locked pocket) takes a click, a key or a drag.
+const inert = computed(() => props.selectable || props.locked)
+const selectAria = computed(() => {
+  const what = props.pocket
+    ? (card.value?.name ?? 'Missing card')
+    : ghost.value
+      ? `Gap for ${ghostLabel.value}`
+      : 'Empty pocket'
+  return `Select ${label.value} — ${what}`
 })
 const ghost = computed(() => (props.pocket ? null : (props.reserved?.card ?? null)))
 // "View card": the filled pocket's card, or the card a reserved gap waits for, in the modal.
@@ -116,7 +128,7 @@ const ownedChip = computed(() => {
 })
 
 function onDragStart(event: DragEvent) {
-  if (props.readonly || !props.pocket) return
+  if (props.readonly || !props.pocket || inert.value) return
   event.dataTransfer?.setData('text/plain', String(props.position))
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
   emit('dragStart', props.position)
@@ -125,202 +137,228 @@ function onDragEnd() {
   if (props.readonly || !props.pocket) return
   emit('dragEnd')
 }
+// A drag lands only on a landing spot (never the card's own pocket, which has none).
 function onDragOver(event: DragEvent) {
-  if (!props.readonly && props.moving != null) event.preventDefault()
+  if (!props.readonly && props.moving != null && props.landing) event.preventDefault()
 }
 function onDrop(event: DragEvent) {
-  if (props.readonly || props.moving == null) return
+  if (props.readonly || props.moving == null || !props.landing) return
   event.preventDefault()
-  if (props.moving !== props.position) emit('drop', props.position)
+  emit('drop', props.position)
 }
 </script>
 
 <template>
   <div class="relative" :data-slot-position="position" @dragover="onDragOver" @drop="onDrop">
-    <!-- A card is picked up: every other pocket is a landing spot. -->
+    <!-- Something is being placed and this pocket is a landing spot for it. -->
     <button
-      v-if="isTarget"
+      v-if="landing"
       type="button"
       class="border-primary/60 bg-primary/5 hover:bg-primary/15 absolute inset-0 z-20 flex aspect-[61/85] items-center justify-center rounded-[4.76%_/_3.42%] border-2 border-dashed text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
       :disabled="busy"
-      :aria-label="`Move here — ${label}${pocket ? ' (swap)' : ''}`"
+      :aria-label="landing.aria"
+      data-landing
       @click="emit('drop', position)"
     >
-      <span class="bg-background/90 text-foreground rounded px-1.5 py-0.5 shadow-sm">
-        {{ pocket ? 'Swap' : 'Move here' }}
+      <span class="bg-background/90 text-foreground rounded px-1.5 py-0.5 text-center shadow-sm">
+        {{ landing.label }}
+      </span>
+    </button>
+    <!-- Rearrange mode: the whole pocket is one selection toggle. -->
+    <button
+      v-else-if="selectable"
+      type="button"
+      class="absolute inset-0 z-10 aspect-[61/85] rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      :class="
+        selected
+          ? 'bg-primary/15 ring-primary ring-3 ring-offset-2 ring-offset-card'
+          : 'hover:bg-primary/10 hover:ring-primary/50 hover:ring-2'
+      "
+      :aria-pressed="selected ? 'true' : 'false'"
+      :aria-label="selectAria"
+      :disabled="busy"
+      data-select
+      @click="emit('toggle', position, $event.shiftKey)"
+    >
+      <span
+        v-if="selected"
+        class="bg-primary text-primary-foreground absolute top-1 right-1 flex size-5 items-center justify-center rounded-full shadow-sm"
+        aria-hidden="true"
+      >
+        <Check class="size-3.5" />
       </span>
     </button>
 
-    <!-- Reserved pocket: a ghost of the card that goes here. -->
-    <template v-if="ghost">
-      <DropdownMenu v-if="!readonly">
-        <DropdownMenuTrigger
-          class="block w-full rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          :aria-label="ghostAria"
-          :title="fillable ? FILLABLE_TITLE : undefined"
-          data-reserved
-          :data-fillable="fillable ? '' : undefined"
-        >
-          <div
-            class="relative rounded-[4.76%_/_3.42%] border border-dashed"
-            :class="fillable ? 'border-success border-2' : 'border-muted-foreground/50'"
-          >
-            <div class="opacity-30 grayscale transition hover:opacity-60">
-              <CardImage
-                :game="game"
-                :id="ghost.id"
-                :name="ghost.name"
-                :has-image="ghost.has_image"
-              />
-            </div>
-            <span
-              class="bg-background/90 text-muted-foreground pointer-events-none absolute top-1 left-1 rounded px-1 text-[0.6rem] font-semibold tabular-nums shadow-sm"
-              >#{{ ghost.collector_number }}</span
-            >
-            <span
-              v-if="fillable"
-              class="bg-success text-success-foreground pointer-events-none absolute inset-x-1 bottom-1 truncate rounded px-1 text-center text-[0.6rem] font-semibold shadow-sm"
-              data-testid="binder-slot-fillable"
-              aria-hidden="true"
-              >In collection</span
-            >
-          </div>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" class="w-56">
-          <DropdownMenuLabel class="truncate">{{ ghost.name }}</DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem @click="emit('fill', position)">
-            <SquarePlus class="size-4" /> Place this card
-          </DropdownMenuItem>
-          <DropdownMenuItem @click="emit('add', position)">
-            <Plus class="size-4" /> Put another card here
-          </DropdownMenuItem>
-          <DropdownMenuItem @click="emit('reserve', position)">
-            <SquareDashed class="size-4" /> Reserve for another card
-          </DropdownMenuItem>
-          <DropdownMenuItem @click="view(ghost)">
-            <Eye class="size-4" /> View card
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem @click="emit('clear', position)">
-            <Eraser class="size-4" /> Clear gap
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <div
-        v-else
-        class="aspect-[61/85] rounded-[4.76%_/_3.42%] border border-dashed opacity-60"
-        aria-hidden="true"
-      />
-    </template>
+    <!-- Selected while a landing spot is picked: the ring stays, the toggle doesn't. -->
+    <div
+      v-else-if="selected"
+      class="ring-primary ring-offset-card pointer-events-none absolute inset-0 z-10 aspect-[61/85] rounded-[4.76%_/_3.42%] ring-3 ring-offset-2"
+      aria-hidden="true"
+    />
 
-    <!-- Empty pocket. -->
-    <template v-else-if="!pocket">
-      <button
-        v-if="!readonly"
-        type="button"
-        class="text-muted-foreground hover:border-primary/60 hover:text-foreground flex aspect-[61/85] w-full items-center justify-center rounded-[4.76%_/_3.42%] border border-dashed outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        :aria-label="`Add a card to ${label}`"
-        @click="emit('add', position)"
-      >
-        <Plus class="size-5" aria-hidden="true" />
-      </button>
-      <div
-        v-else
-        class="aspect-[61/85] rounded-[4.76%_/_3.42%] border border-dashed opacity-60"
-        aria-hidden="true"
-      />
-    </template>
-
-    <template v-else>
-      <div
-        class="relative"
-        :class="
-          isSource ? 'ring-primary rounded-[4.76%_/_3.42%] opacity-50 ring-2 ring-offset-2' : ''
-        "
-        :draggable="!readonly"
-        @dragstart="onDragStart"
-        @dragend="onDragEnd"
-      >
-        <CardModalLink
-          v-if="readonly && card"
-          :game="game"
-          :id="card.id"
-          :title="ownedChip?.title"
-          class="block rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <CardImage :game="game" :id="card.id" :name="card.name" :has-image="card.has_image" />
-        </CardModalLink>
-        <DropdownMenu v-else-if="!readonly">
+    <div :inert="inert || undefined" :class="locked ? 'opacity-50' : ''">
+      <!-- Reserved pocket: a ghost of the card that goes here. -->
+      <template v-if="ghost">
+        <DropdownMenu v-if="!readonly">
           <DropdownMenuTrigger
             class="block w-full rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :aria-label="`${card?.name ?? 'Missing card'} — ${label}, actions`"
+            :aria-label="ghostAria"
+            :title="fillable ? FILLABLE_TITLE : undefined"
+            data-reserved
+            :data-fillable="fillable ? '' : undefined"
           >
-            <CardImage
-              v-if="card"
-              :game="game"
-              :id="card.id"
-              :name="card.name"
-              :has-image="card.has_image"
-            />
             <div
-              v-else
-              class="bg-muted text-muted-foreground flex aspect-[61/85] flex-col items-center justify-center gap-1 rounded-[4.76%_/_3.42%] p-2 text-center text-[0.7rem]"
+              class="relative rounded-[4.76%_/_3.42%] border border-dashed"
+              :class="fillable ? 'border-success border-2' : 'border-muted-foreground/50'"
             >
-              <ImageOff class="size-5" aria-hidden="true" />
-              No longer in the catalog
+              <div class="opacity-30 grayscale transition hover:opacity-60">
+                <CardImage
+                  :game="game"
+                  :id="ghost.id"
+                  :name="ghost.name"
+                  :has-image="ghost.has_image"
+                />
+              </div>
+              <span
+                class="bg-background/90 text-muted-foreground pointer-events-none absolute top-1 left-1 rounded px-1 text-[0.6rem] font-semibold tabular-nums shadow-sm"
+                >#{{ ghost.collector_number }}</span
+              >
+              <span
+                v-if="fillable"
+                class="bg-success text-success-foreground pointer-events-none absolute inset-x-1 bottom-1 truncate rounded px-1 text-center text-[0.6rem] font-semibold shadow-sm"
+                data-testid="binder-slot-fillable"
+                aria-hidden="true"
+                >In collection</span
+              >
             </div>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="center" class="w-48">
-            <DropdownMenuLabel class="truncate">{{
-              card?.name ?? 'Missing card'
-            }}</DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem v-if="card" @click="view(card)">
-              <Eye class="size-4" /> View card
-            </DropdownMenuItem>
-            <DropdownMenuItem @click="emit('pickUp', position)">
-              <ArrowRightLeft class="size-4" /> Move…
-            </DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" @click="emit('remove', position)">
-              <Trash2 class="size-4" /> Remove from binder
-            </DropdownMenuItem>
-          </DropdownMenuContent>
+          <BinderSlotMenu
+            kind="gap"
+            :title="ghost.name"
+            can-view
+            :arrangeable="arrangeable"
+            @fill="emit('fill', position)"
+            @add="emit('add', position)"
+            @reserve="emit('reserve', position)"
+            @view="view(ghost)"
+            @clear="emit('clear', position)"
+            @shift-from="emit('shiftFrom', position)"
+            @insert-pocket="emit('insertPocket', position)"
+            @close-up="emit('closeUp', position)"
+          />
         </DropdownMenu>
         <div
           v-else
-          class="bg-muted text-muted-foreground flex aspect-[61/85] items-center justify-center rounded-[4.76%_/_3.42%] p-2 text-center text-[0.7rem]"
-        >
-          No longer in the catalog
-        </div>
-
-        <!-- Foil sheen over the art, in the foil token. -->
-        <div
-          v-if="pocket.foil"
-          class="from-foil/35 to-foil/25 pointer-events-none absolute inset-0 rounded-[4.76%_/_3.42%] bg-gradient-to-br via-transparent mix-blend-overlay"
+          class="aspect-[61/85] rounded-[4.76%_/_3.42%] border border-dashed opacity-60"
           aria-hidden="true"
         />
-        <div class="pointer-events-none absolute inset-x-1 top-1 flex flex-wrap gap-1">
-          <span
+      </template>
+
+      <!-- Empty pocket. -->
+      <template v-else-if="!pocket">
+        <button
+          v-if="!readonly"
+          type="button"
+          class="text-muted-foreground hover:border-primary/60 hover:text-foreground flex aspect-[61/85] w-full items-center justify-center rounded-[4.76%_/_3.42%] border border-dashed outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :aria-label="`Add a card to ${label}`"
+          @click="emit('add', position)"
+        >
+          <Plus class="size-5" aria-hidden="true" />
+        </button>
+        <div
+          v-else
+          class="aspect-[61/85] rounded-[4.76%_/_3.42%] border border-dashed opacity-60"
+          aria-hidden="true"
+        />
+      </template>
+
+      <template v-else>
+        <div
+          class="relative"
+          :class="
+            isSource ? 'ring-primary rounded-[4.76%_/_3.42%] opacity-50 ring-2 ring-offset-2' : ''
+          "
+          :draggable="!readonly && !inert"
+          @dragstart="onDragStart"
+          @dragend="onDragEnd"
+        >
+          <CardModalLink
+            v-if="readonly && card"
+            :game="game"
+            :id="card.id"
+            :title="ownedChip?.title"
+            class="block rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <CardImage :game="game" :id="card.id" :name="card.name" :has-image="card.has_image" />
+          </CardModalLink>
+          <DropdownMenu v-else-if="!readonly">
+            <DropdownMenuTrigger
+              class="block w-full rounded-[4.76%_/_3.42%] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :aria-label="`${card?.name ?? 'Missing card'} — ${label}, actions`"
+            >
+              <CardImage
+                v-if="card"
+                :game="game"
+                :id="card.id"
+                :name="card.name"
+                :has-image="card.has_image"
+              />
+              <div
+                v-else
+                class="bg-muted text-muted-foreground flex aspect-[61/85] flex-col items-center justify-center gap-1 rounded-[4.76%_/_3.42%] p-2 text-center text-[0.7rem]"
+              >
+                <ImageOff class="size-5" aria-hidden="true" />
+                No longer in the catalog
+              </div>
+            </DropdownMenuTrigger>
+            <BinderSlotMenu
+              kind="card"
+              :title="card?.name ?? 'Missing card'"
+              :can-view="!!card"
+              :arrangeable="arrangeable"
+              @view="view(card)"
+              @pick-up="emit('pickUp', position)"
+              @remove="emit('remove', position)"
+              @shift-from="emit('shiftFrom', position)"
+              @insert-pocket="emit('insertPocket', position)"
+              @close-up="emit('closeUp', position)"
+            />
+          </DropdownMenu>
+          <div
+            v-else
+            class="bg-muted text-muted-foreground flex aspect-[61/85] items-center justify-center rounded-[4.76%_/_3.42%] p-2 text-center text-[0.7rem]"
+          >
+            No longer in the catalog
+          </div>
+
+          <!-- Foil sheen over the art, in the foil token. -->
+          <div
             v-if="pocket.foil"
-            class="bg-background/90 text-foil rounded px-1 text-[0.6rem] font-semibold uppercase shadow-sm"
-            >Foil</span
-          >
-          <span
-            v-if="pocket.missing_from_collection"
-            class="bg-warning text-warning-foreground rounded px-1 text-[0.6rem] font-semibold shadow-sm"
-            title="Your collection doesn't hold this copy — your linked binders have more copies than you own."
-            >Not in collection</span
-          >
-          <span
-            v-if="ownedChip"
-            class="bg-success text-success-foreground max-w-full min-w-0 truncate rounded px-1 text-[0.6rem] font-semibold shadow-sm"
-            data-testid="binder-slot-owned"
-            >{{ ownedChip.text }}<span class="sr-only">: {{ ownedChip.split }}</span></span
-          >
+            class="from-foil/35 to-foil/25 pointer-events-none absolute inset-0 rounded-[4.76%_/_3.42%] bg-gradient-to-br via-transparent mix-blend-overlay"
+            aria-hidden="true"
+          />
+          <div class="pointer-events-none absolute inset-x-1 top-1 flex flex-wrap gap-1">
+            <span
+              v-if="pocket.foil"
+              class="bg-background/90 text-foil rounded px-1 text-[0.6rem] font-semibold uppercase shadow-sm"
+              >Foil</span
+            >
+            <span
+              v-if="pocket.missing_from_collection"
+              class="bg-warning text-warning-foreground rounded px-1 text-[0.6rem] font-semibold shadow-sm"
+              title="Your collection doesn't hold this copy — your linked binders have more copies than you own."
+              >Not in collection</span
+            >
+            <span
+              v-if="ownedChip"
+              class="bg-success text-success-foreground max-w-full min-w-0 truncate rounded px-1 text-[0.6rem] font-semibold shadow-sm"
+              data-testid="binder-slot-owned"
+              >{{ ownedChip.text }}<span class="sr-only">: {{ ownedChip.split }}</span></span
+            >
+          </div>
         </div>
-      </div>
-    </template>
+      </template>
+    </div>
 
     <!-- The caption row — on an empty pocket too (blank), so every pocket is one height and
          the two pages of a spread line up whatever they hold. -->

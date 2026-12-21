@@ -15,6 +15,7 @@ import {
   coverRows,
 } from '@/lib/binderPages'
 import type { SlotOwnership } from '@/lib/binderOwnership'
+import type { SlotLanding } from '@/lib/binderArrange'
 
 // The binder's front cover, shown alone before page 1 (a closed binder): the owner's colour
 // (data — the one inline-style colour, lib/binderColor.ts) with the spine and rings of the
@@ -32,8 +33,12 @@ const props = defineProps<{
   reservedBySlot?: ReadonlyMap<number, BinderReservedSlot>
   readonly?: boolean
   moving?: number | null
+  /** The landing spot each pocket offers while a card is being moved (none = not one). */
+  landing?: (position: number) => SlotLanding | null
   busy?: boolean
   owned?: ReadonlyMap<number, SlotOwnership>
+  /** Rearrange mode is on: the cover's pockets aren't selectable, so they're locked. */
+  locked?: boolean
 }>()
 const emit = defineEmits<{
   add: [position: number]
@@ -135,8 +140,10 @@ const gridStyle = computed(() => {
               :reserved="reservedBySlot?.get(position)"
               :readonly="readonly"
               :moving="moving"
+              :landing="landing?.(position) ?? null"
               :busy="busy"
               :owned="owned?.get(position)"
+              :locked="locked"
               @add="emit('add', $event)"
               @remove="emit('remove', $event)"
               @pick-up="emit('pickUp', $event)"

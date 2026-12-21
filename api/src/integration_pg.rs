@@ -2769,3 +2769,160 @@ async fn tag_walk_hands_each_tag_its_stored_rows_on_pg() {
 
     db.teardown().await;
 }
+
+// ---------------------------------------------------------------------------
+// Binders: the arrange's two-phase move under Postgres's per-row unique check
+// ---------------------------------------------------------------------------
+
+/// `binder_cards` (`position → id`) and `binder_reservations` (`position → id`) of a binder.
+async fn binder_layout_on_pg(
+    conn: &DatabaseConnection,
+    binder_id: i32,
+) -> (
+    std::collections::BTreeMap<i32, i32>,
+    std::collections::BTreeMap<i32, i32>,
+) {
+    use crate::entities::prelude::{BinderCard, BinderReservation};
+    use crate::entities::{binder_card, binder_reservation};
+    let cards = BinderCard::find()
+        .filter(binder_card::Column::BinderId.eq(binder_id))
+        .all(conn)
+        .await
+        .expect("cards")
+        .into_iter()
+        .map(|r| (r.position, r.id))
+        .collect();
+    let gaps = BinderReservation::find()
+        .filter(binder_reservation::Column::BinderId.eq(binder_id))
+        .all(conn)
+        .await
+        .expect("gaps")
+        .into_iter()
+        .map(|r| (r.position, r.id))
+        .collect();
+    (cards, gaps)
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn binder_arrange_moves_rows_in_place_on_pg() {
+    use crate::entities::{binder, binder_card, binder_reservation};
+    use crate::handlers::binders::{ArrangeBinderRequest, arrange_request_in};
+    use sea_orm::TransactionTrait;
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let conn = db.conn();
+    let uid = insert_user(conn, "arrange@x.test").await;
+    let card_id = insert_card(conn, "arrange-ext-1").await;
+    let now = Utc::now();
+    let binder_id = binder::ActiveModel {
+        user_id: Set(uid),
+        game: Set(GAME.to_string()),
+        name: Set("A".to_string()),
+        description: Set(None),
+        color: Set("#64748b".to_string()),
+        rows: Set(3),
+        cols: Set(3),
+        cover_slots: Set(2),
+        linked: Set(false),
+        is_public: Set(false),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(conn)
+    .await
+    .expect("binder")
+    .id;
+    // 600 cards on 0..600 (more than one `IN (…)` chunk), a gap on 600, a cover card on -1.
+    let rows: Vec<binder_card::ActiveModel> = (-1..600)
+        .map(|position| binder_card::ActiveModel {
+            binder_id: Set(binder_id),
+            position: Set(position),
+            card_id: Set(card_id),
+            foil: Set(false),
+            created_at: Set(now),
+            ..Default::default()
+        })
+        .collect();
+    for chunk in rows.chunks(300) {
+        crate::entities::prelude::BinderCard::insert_many(chunk.to_vec())
+            .exec(conn)
+            .await
+            .expect("cards");
+    }
+    binder_reservation::ActiveModel {
+        binder_id: Set(binder_id),
+        position: Set(600),
+        card_id: Set(card_id),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(conn)
+    .await
+    .expect("gap");
+    let (before, _) = binder_layout_on_pg(conn, binder_id).await;
+
+    let run = |body: Value| async move {
+        let request: ArrangeBinderRequest = serde_json::from_value(body).expect("request");
+        let txn = conn.begin().await.expect("txn");
+        let out = arrange_request_in(&txn, binder_id, request)
+            .await
+            .expect("arrange");
+        txn.commit().await.expect("commit");
+        out
+    };
+
+    // A rightward shift by one: every row lands on its neighbour's old slot.
+    assert_eq!(
+        run(serde_json::json!({ "op": "shift", "from": 0, "to": 1 })).await,
+        (601, 0, 0)
+    );
+    let (cards, gaps) = binder_layout_on_pg(conn, binder_id).await;
+    assert_eq!(cards[&-1], before[&-1], "the cover card stays");
+    for position in 0..600 {
+        assert_eq!(cards[&(position + 1)], before[&position], "slot {position}");
+    }
+    assert_eq!(gaps.keys().copied().collect::<Vec<_>>(), [601]);
+
+    // A block move back over the run, a removal with close-up, and a compaction.
+    assert_eq!(
+        run(serde_json::json!({ "op": "move", "positions": [600, 601], "to": 0 })).await,
+        (601, 0, 0)
+    );
+    let (cards, gaps) = binder_layout_on_pg(conn, binder_id).await;
+    assert_eq!(cards[&0], before[&599]);
+    assert_eq!(gaps.keys().copied().collect::<Vec<_>>(), [1]);
+    // The empty pocket 0 travelled with the rest of the span: slot 2 is empty now.
+    assert!(!cards.contains_key(&2));
+    assert_eq!(cards[&3], before[&0]);
+    assert_eq!(
+        run(serde_json::json!({ "op": "remove", "positions": [0, 1, 5], "close_up": true })).await,
+        (598, 2, 1)
+    );
+    let (cards, gaps) = binder_layout_on_pg(conn, binder_id).await;
+    assert!(gaps.is_empty());
+    assert_eq!(cards.len(), 599, "cover + 598 page cards");
+    assert!(!cards.contains_key(&0));
+    assert_eq!(cards[&1], before[&0]);
+    assert_eq!(cards[&2], before[&1]);
+    assert_eq!(cards[&3], before[&3]);
+    assert_eq!(
+        run(serde_json::json!({ "op": "compact" })).await,
+        (598, 0, 0)
+    );
+    let (cards, _) = binder_layout_on_pg(conn, binder_id).await;
+    assert_eq!(cards[&0], before[&0]);
+    assert_eq!(cards[&597], before[&598]);
+    assert_eq!(cards[&-1], before[&-1], "the cover card never moves");
+    assert_eq!(
+        run(serde_json::json!({ "op": "compact" })).await,
+        (0, 0, 0),
+        "already packed"
+    );
+
+    db.teardown().await;
+}

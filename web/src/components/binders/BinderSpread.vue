@@ -10,6 +10,7 @@ import type { BinderDetail, BinderReservedSlot, BinderSlot } from '@/lib/api'
 import { normalizeBinderColor, shadeColor } from '@/lib/binderColor'
 import { binderCardIds, usedPositions } from '@/lib/binderPages'
 import type { SlotOwnership } from '@/lib/binderOwnership'
+import type { SlotLanding } from '@/lib/binderArrange'
 
 // The open binder: the current page — or, on a wide screen, the two-page spread — as
 // rows × cols pockets, framed in the binder's own colour, with page turning under it (and on
@@ -21,7 +22,10 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // screen; its pockets are pockets like any page's (filled, reserved or empty, same events).
 // A card opened in the shared card modal from a pocket steps prev/next through the binder's
 // cards in slot order — the cover first, then every page, not just the spread on show (the
-// whole binder is already loaded).
+// whole binder is already loaded). While something is being placed, `landing` says what each
+// pocket offers (`BinderSlotCell`'s overlay); in rearrange mode (`selecting`) the page pockets
+// toggle their selection and the cover's are locked — it isn't part of the page order, which a
+// line under it says. The pockets on show are exposed (`visiblePositions`) for "Select page".
 const props = defineProps<{
   game: string
   binder: Pick<
@@ -30,9 +34,16 @@ const props = defineProps<{
   >
   readonly?: boolean
   moving?: number | null
+  /** The landing spot each pocket offers while something is being placed (none = not one). */
+  landing?: (position: number) => SlotLanding | null
   busy?: boolean
   /** The viewer's ownership per slot position (`useBinderOwnership`); absent = no overlay. */
   owned?: ReadonlyMap<number, SlotOwnership>
+  /** Rearrange mode: page pockets toggle their selection. */
+  selecting?: boolean
+  selected?: ReadonlySet<number>
+  /** A landing spot is being picked: selection holds still (still shown) until it lands. */
+  picking?: boolean
 }>()
 const emit = defineEmits<{
   add: [position: number]
@@ -44,6 +55,10 @@ const emit = defineEmits<{
   fill: [position: number]
   clear: [position: number]
   reserve: [position: number]
+  shiftFrom: [position: number]
+  insertPocket: [position: number]
+  closeUp: [position: number]
+  toggle: [position: number, range: boolean]
 }>()
 
 const bySlot = computed(() => {
@@ -82,6 +97,11 @@ const frame = computed(() => {
 const gridStyle = computed(() => ({
   gridTemplateColumns: `repeat(${props.binder.cols}, minmax(0, 1fr))`,
 }))
+
+defineExpose({
+  /** The page slots on show (none on the cover). */
+  visiblePositions: computed(() => pages.visible.value.flatMap((leaf) => leaf.positions)),
+})
 </script>
 
 <template>
@@ -94,8 +114,10 @@ const gridStyle = computed(() => ({
       :reserved-by-slot="reservedBySlot"
       :readonly="readonly"
       :moving="moving"
+      :landing="landing"
       :busy="busy"
       :owned="owned"
+      :locked="selecting"
       @add="emit('add', $event)"
       @remove="emit('remove', $event)"
       @pick-up="emit('pickUp', $event)"
@@ -130,8 +152,11 @@ const gridStyle = computed(() => ({
             :reserved="reservedBySlot.get(position)"
             :readonly="readonly"
             :moving="moving"
+            :landing="landing?.(position) ?? null"
             :busy="busy"
             :owned="owned?.get(position)"
+            :selectable="selecting && !picking"
+            :selected="selected?.has(position)"
             @add="emit('add', $event)"
             @remove="emit('remove', $event)"
             @pick-up="emit('pickUp', $event)"
@@ -141,6 +166,10 @@ const gridStyle = computed(() => ({
             @fill="emit('fill', $event)"
             @clear="emit('clear', $event)"
             @reserve="emit('reserve', $event)"
+            @shift-from="emit('shiftFrom', $event)"
+            @insert-pocket="emit('insertPocket', $event)"
+            @close-up="emit('closeUp', $event)"
+            @toggle="(p: number, range: boolean) => emit('toggle', p, range)"
           />
         </div>
         <p v-if="!leaf.blank" class="text-muted-foreground mt-2 text-center text-xs tabular-nums">
@@ -148,6 +177,13 @@ const gridStyle = computed(() => ({
         </p>
       </section>
     </div>
+
+    <p
+      v-if="selecting && pages.onCover.value"
+      class="text-muted-foreground mt-3 text-center text-sm"
+    >
+      The cover isn't part of the page order — turn to page 1 to select pockets.
+    </p>
 
     <nav class="mt-4 flex items-center justify-center gap-3" aria-label="Binder pages">
       <Button

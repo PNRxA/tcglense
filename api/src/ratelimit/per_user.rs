@@ -682,6 +682,7 @@ mod tests {
             "/api/binders/mtg",
             "/api/binders/mtg/7",
             "/api/binders/mtg/7/cards",
+            "/api/binders/mtg/7/arrange",
             "/api/binders/mtg/7/reservations",
             "/api/binders/mtg/7/reservations/0",
             "/api/binders/mtg/import",

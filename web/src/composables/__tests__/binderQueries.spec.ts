@@ -21,15 +21,17 @@ vi.mock('@/stores/auth', () => ({
 const api = vi.hoisted(() => ({
   getBinder: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   placeBinderCards: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  arrangeBinder: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }))
 
 vi.mock('@/lib/api/binders', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getBinder: api.getBinder,
   placeBinderCards: api.placeBinderCards,
+  arrangeBinder: api.arrangeBinder,
 }))
 
-const { invalidateBinders, useBinderQuery, usePlaceBinderCardsMutation } =
+const { invalidateBinders, useArrangeBinderMutation, useBinderQuery, usePlaceBinderCardsMutation } =
   await import('@/composables/binderQueries')
 
 function detail(name: string, id = 4): BinderDetail {
@@ -151,6 +153,40 @@ describe('a placement that added to the collection', () => {
     expect(query.data.value?.name).toBe('after the write')
     expect(qc.getQueryState(KEY)).toMatchObject({ fetchStatus: 'idle', isInvalidated: false })
     expect(api.getBinder).toHaveBeenCalledTimes(1)
+    expect(qc.getQueryState(['binder', 'mtg', 5])?.isInvalidated).toBe(true)
+  })
+})
+
+// A rearrangement moves only this binder's own slots, so other binders' "not in collection"
+// flags (the linked allocation across binders) move only when it removed copies.
+describe('an arrange', () => {
+  async function arrange(removed: number) {
+    qc.setQueryData(['binder', 'mtg', 5], detail('five', 5))
+    api.arrangeBinder.mockResolvedValueOnce({
+      moved: 3,
+      removed,
+      cleared: 0,
+      binder: detail('arranged'),
+    })
+    const mutation = withQueryClient(qc, () => useArrangeBinderMutation())
+    await mutation.mutateAsync({
+      game: 'mtg',
+      binderId: 4,
+      body: { op: 'compact', from: 0 },
+    })
+    await flushPromises()
+  }
+
+  it('seeds the detail and leaves other binders alone after a pure move', async () => {
+    await arrange(0)
+    expect(api.arrangeBinder).toHaveBeenCalledWith('token', 'mtg', 4, { op: 'compact', from: 0 })
+    expect(qc.getQueryData<BinderDetail>(KEY)?.name).toBe('arranged')
+    expect(qc.getQueryState(['binder', 'mtg', 5])?.isInvalidated).toBe(false)
+  })
+
+  it('marks other binders stale when it removed copies', async () => {
+    await arrange(2)
+    expect(qc.getQueryData<BinderDetail>(KEY)?.name).toBe('arranged')
     expect(qc.getQueryState(['binder', 'mtg', 5])?.isInvalidated).toBe(true)
   })
 })

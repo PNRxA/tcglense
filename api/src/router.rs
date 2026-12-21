@@ -31,10 +31,10 @@ use crate::{
             username_available, verify_email,
         },
         binders::{
-            binders_containing_card, clear_binder_reservation, clear_binder_reservations,
-            create_binder, delete_binder, fill_binder_reservations, get_binder, import_binder,
-            list_binders, move_binder_card, place_binder_cards, preview_binder_import,
-            remove_binder_card, reserve_binder_slots, update_binder,
+            arrange_binder, binders_containing_card, clear_binder_reservation,
+            clear_binder_reservations, create_binder, delete_binder, fill_binder_reservations,
+            get_binder, import_binder, list_binders, move_binder_card, place_binder_cards,
+            preview_binder_import, remove_binder_card, reserve_binder_slots, update_binder,
         },
         cache::{
             conditional_request_layer, no_store_layer, public_cache_layer,
@@ -674,6 +674,13 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/binders/{game}/{binder_id}/cards/{position}",
             delete(remove_binder_card),
+        )
+        // Re-arranging the page order in one transaction (move a block, shift, remove with
+        // close-up, compact): bounded by the slot cap, ranged statements — General. The static
+        // `arrange` segment sits beside `cards` / `import` / `reservations` under `{binder_id}`.
+        .route(
+            "/api/binders/{game}/{binder_id}/arrange",
+            post(arrange_binder),
         )
         // A set's / sealed product's contents in one request (the per-user Import class, by
         // path), its dry run (Analytics; the static `import` segment wins over `{binder_id}`),

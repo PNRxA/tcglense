@@ -552,3 +552,71 @@ test.describe('binder cover gaps', () => {
     }
   })
 })
+
+/*
+ * Rearranging: a card picked up with "Move…" in Insert mode lands on the clicked pocket and the
+ * cards between shift along; rearrange mode selects a run (Shift-click) and removes it, closing
+ * the pockets up, after the exact-count confirmation.
+ */
+test.describe('binder rearranging', () => {
+  test.beforeEach(async ({ request }) => {
+    test.skip(!(await apiReachable(request)), 'API not reachable; skipping')
+    test.skip(
+      !(await seededAccountExists(request)),
+      'seeded e2e account unavailable (API not running with SEED_DUMMY_DATA)',
+    )
+  })
+
+  test('inserts a card and removes a run with close-up', async ({ page, request }) => {
+    const token = await apiToken(request)
+    const headers = { Authorization: `Bearer ${token}` }
+    const created = await request.post('/api/binders/mtg', {
+      headers,
+      data: {
+        name: `Rearrange ${Date.now()}`,
+        linked: false,
+        import: { source: { kind: 'set', code: 'dmu' }, fill: 'all' },
+      },
+    })
+    expect(created.ok()).toBe(true)
+    const binder = await created.json()
+    const cardAt = (b: { slots: { position: number; card: { id: string } | null }[] }) =>
+      new Map(b.slots.map((s) => [s.position, s.card?.id ?? null]))
+    const before = cardAt(binder)
+    const read = async () =>
+      cardAt(await (await request.get(`/api/binders/mtg/${binder.id}`, { headers })).json())
+    try {
+      await loginViaUi(page)
+      await page.goto(`/binders/mtg/${binder.id}`)
+
+      // Insert mode: slot 5's card goes to slot 2, slots 2–4 shift along one.
+      await page.locator('[data-slot-position="4"] [aria-label$=", actions"]').click()
+      await page.getByRole('menuitem', { name: 'Move…' }).click()
+      const banner = page.getByTestId('binder-move-banner')
+      await banner.getByRole('button', { name: 'Insert', exact: true }).click()
+      await page.getByRole('button', { name: 'Insert here — Slot 2', exact: true }).click()
+      await expect(banner).toBeHidden()
+      await expect.poll(async () => (await read()).get(1)).toBe(before.get(4))
+      const inserted = await read()
+      expect(inserted.get(2)).toBe(before.get(1))
+      expect(inserted.get(4)).toBe(before.get(3))
+
+      // Rearrange mode: select slots 1–3 and remove them, closing up.
+      await page.getByRole('button', { name: 'Rearrange' }).click()
+      const bar = page.getByTestId('binder-arrange-bar')
+      await page.locator('[data-slot-position="0"] [data-select]').click()
+      await page.locator('[data-slot-position="2"] [data-select]').click({ modifiers: ['Shift'] })
+      await expect(bar).toContainText('3 selected')
+      await bar.getByRole('button', { name: 'Remove & close up' }).click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog).toContainText('Remove 3 cards?')
+      await dialog.getByRole('button', { name: 'Remove & close up' }).click()
+      await expect(page.getByText('Removed 3 cards, closed up 3 pockets.')).toBeVisible()
+      const after = await read()
+      expect(after.size).toBe(inserted.size - 3)
+      expect(after.get(0)).toBe(inserted.get(3))
+    } finally {
+      await request.delete(`/api/binders/mtg/${binder.id}`, { headers })
+    }
+  })
+})
