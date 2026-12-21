@@ -20,6 +20,7 @@ import { useDeckRolesQuery } from '@/composables/useDeckAnalysis'
 import { ApiError, exportDeckFile } from '@/lib/api'
 import type { DeckCardEntry, DeckExportFormat } from '@/lib/api'
 import { downloadBlob } from '@/lib/download'
+import { siteOrigin } from '@/lib/siteUrl'
 import { useAuthStore } from '@/stores/auth'
 
 interface DeckEditorProps {
@@ -211,9 +212,7 @@ export function useDeckEditor(props: DeckEditorProps) {
   }
 
   const shareUrl = computed(() =>
-    deck.value?.handle
-      ? `${window.location.origin}/u/${deck.value.handle}/decks/${deck.value.id}`
-      : '',
+    deck.value?.handle ? `${siteOrigin()}/u/${deck.value.handle}/decks/${deck.value.id}` : '',
   )
   const copied = ref(false)
   function copyShare() {

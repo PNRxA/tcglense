@@ -11,7 +11,7 @@
 // Rust port is. Change the two in step.
 //
 // Views call these through `usePageMeta(pageMetaOptions(() => …))`; nothing here touches Vue
-// or the DOM (absolute URLs go through `absoluteUrl`, which reads the page origin).
+// or the DOM (absolute URLs go through `absoluteUrl`, which reads the site origin).
 
 import type {
   Card,
@@ -29,7 +29,8 @@ import { productTypeLabel } from '@/lib/productType'
 import { commanderStatsPath } from '@/lib/commanderStats'
 import { releasesPath } from '@/lib/releases'
 import { ruleCrumbs, ruleLabel, ruleMetaDescription, rulePath, rulesPath } from '@/lib/rules'
-import { absoluteUrl, type PageMetaOptions } from '@/lib/seo'
+import { type PageMetaOptions } from '@/lib/seo'
+import { absoluteUrl } from '@/lib/siteUrl'
 import {
   breadcrumbList,
   cardCrumbs,

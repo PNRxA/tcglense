@@ -27,7 +27,7 @@
 import type { Card, KeywordEntry, Product, ProductComponent } from '@/lib/api'
 import { glossaryPath, keywordPath } from '@/lib/keywords'
 import { stripManaBraces } from '@/lib/mana'
-import { absoluteUrl } from '@/lib/seo'
+import { absoluteUrl } from '@/lib/siteUrl'
 
 /** Fixed call-to-action closing every meta description; always survives the length budget. */
 const TRACKING_TAIL = 'Track its price history on TCGLense.'
