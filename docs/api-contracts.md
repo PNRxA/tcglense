@@ -3491,7 +3491,7 @@ fields**.
 10/min.
 
 ```json
-{ "model": "m5dial", "firmware": "0.1.0" }
+{ "model": "jc3636k718c", "firmware": "0.1.0" }
 ```
 
 Both optional (`{}` is fine); each ≤ 40 characters after control characters are dropped
