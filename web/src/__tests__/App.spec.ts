@@ -39,6 +39,7 @@ describe('App', () => {
     apiMocks.getConfig.mockReset().mockResolvedValue({
       maintenance_mode: false,
       turnstile_site_key: null,
+      public_site_url: null,
       signups_enabled: true,
       signups_disabled_message: null,
       alerts_email_enabled: false,
@@ -267,6 +268,7 @@ describe('App', () => {
     apiMocks.getConfig.mockResolvedValueOnce({
       maintenance_mode: true,
       turnstile_site_key: null,
+      public_site_url: null,
       signups_enabled: true,
       signups_disabled_message: null,
       alerts_email_enabled: false,

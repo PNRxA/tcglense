@@ -119,6 +119,7 @@ mod printer_slips;
 mod printers;
 mod products;
 mod public_collection;
+mod public_config;
 mod public_wishlist;
 mod rate_limit;
 mod readiness;

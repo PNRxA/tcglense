@@ -24,6 +24,12 @@ maintenance_mode: boolean,
  */
 turnstile_site_key: string | null, 
 /**
+ * The site's public origin (`PUBLIC_SITE_URL`, no trailing slash), which the SPA builds
+ * share links, invite links and canonical URLs from — or `null` when it names a loopback
+ * host (the unset default), in which case the SPA uses the origin it was loaded from.
+ */
+public_site_url: string | null, 
+/**
  * Whether new-account registration is currently accepted. Closed by default;
  * when `false`, the SPA shows
  * `signups_disabled_message` and disables the signup form. The API is the

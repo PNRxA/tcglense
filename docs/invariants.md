@@ -4962,7 +4962,10 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
 - **A document is a pure function of the URL.** The path, plus `?q=` for the rules contents
   (`load::searching`), and nothing else: the one request header read is `If-None-Match` —
   never `Cookie`, `Authorization` or `Host` — and every absolute URL (canonical, `og:url`,
-  `og:image`, JSON-LD ids) is built from `PUBLIC_SITE_URL` (`structured::absolute_url`). That
+  `og:image`, JSON-LD ids) is built from `PUBLIC_SITE_URL` (`structured::absolute_url`; the SPA's
+  `lib/siteUrl.ts` uses the same value, from `/api/config`'s `public_site_url`, so the head it
+  re-renders agrees — and every share / invite link goes through that seam, never
+  `window.location.origin`, which is not a web address inside a packaged app). That
   is what makes the shared-cacheable `public, no-cache` honest and lets Caddy strip
   credentials upstream; pinned by `spa_html::the_document_ignores_host_cookies_and_authorization`.
   Never add anything per-viewer to a document (a signed-in flag, a currency, a price in the

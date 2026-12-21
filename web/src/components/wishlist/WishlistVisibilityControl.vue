@@ -10,6 +10,7 @@ import {
 } from '@/composables/useWishlistVisibility'
 import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/lib/api'
+import { siteOrigin } from '@/lib/siteUrl'
 
 // The per-game "make this wish list public" control (issue #493) — the wish-list twin of
 // CollectionVisibilityControl, over the independent `wishlist_is_public` flag. A toggle plus,
@@ -29,7 +30,7 @@ const isPublic = computed(() => visibilityQuery.data.value?.public ?? false)
 // back to the visibility response's handle.
 const handle = computed(() => auth.user?.handle ?? visibilityQuery.data.value?.handle ?? null)
 const shareUrl = computed(() =>
-  handle.value ? `${window.location.origin}/u/${handle.value}/wishlist/${game.value}` : '',
+  handle.value ? `${siteOrigin()}/u/${handle.value}/wishlist/${game.value}` : '',
 )
 
 const usernameDialogOpen = ref(false)

@@ -1200,6 +1200,23 @@ impl Config {
         &self.public_site_url
     }
 
+    /// The public site origin to hand to clients that build links for *other people* (the
+    /// SPA's share and invite links, through `GET /api/config`), or `None` when
+    /// `PUBLIC_SITE_URL` names this machine only. The setting defaults to the Vite dev origin
+    /// (and the homelab compose file to `http://localhost:8080`), so a loopback value means
+    /// "not configured": a self-host reached over its LAN address must keep sharing links to
+    /// the address the visitor is on, never to `localhost`. A private LAN address is a real
+    /// choice and is returned.
+    pub fn shareable_site_url(&self) -> Option<&str> {
+        let url = Url::parse(&self.public_site_url).ok()?;
+        let this_machine_only = match url.host()? {
+            Host::Domain(domain) => domain == "localhost" || domain.ends_with(".localhost"),
+            Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+            Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
+        };
+        (!this_machine_only).then_some(self.public_site_url.as_str())
+    }
+
     /// Whether the OAuth 2.1 authorization server is on: `OAUTH_ENABLED` **or**
     /// `MCP_ENABLED` (the MCP endpoint is useless without it). The one gate for every OAuth
     /// route and for accepting a `tcgo_` bearer anywhere.
@@ -1558,6 +1575,32 @@ mod tests {
         assert!(normalize_public_site_url("https://user:pass@example.com").is_err());
         assert!(normalize_public_site_url("https://example.com/app").is_err());
         assert!(normalize_public_site_url("https://example.com/?next=evil").is_err());
+    }
+
+    #[test]
+    fn a_loopback_site_url_is_not_shareable() {
+        let shareable = |site: &str| {
+            Config {
+                public_site_url: site.to_string(),
+                ..crate::test_support::test_config()
+            }
+            .shareable_site_url()
+            .map(str::to_string)
+        };
+        // The unset default, the homelab compose default and their numeric spellings.
+        for local in [
+            "http://localhost:5173",
+            "http://localhost:8080",
+            "http://app.localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+            "http://0.0.0.0:8080",
+        ] {
+            assert_eq!(shareable(local), None, "{local}");
+        }
+        for public in ["https://cards.example", "http://192.168.1.20:8080"] {
+            assert_eq!(shareable(public).as_deref(), Some(public));
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ import {
 } from '@/composables/useCollectionVisibility'
 import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/lib/api'
+import { siteOrigin } from '@/lib/siteUrl'
 
 // The per-game "make this collection public" control (issues #361/#362), now nested inside
 // the collection landing's settings menu (issue #381) — hence a bare content block rather
@@ -29,7 +30,7 @@ const isPublic = computed(() => visibilityQuery.data.value?.public ?? false)
 // back to the visibility response's handle.
 const handle = computed(() => auth.user?.handle ?? visibilityQuery.data.value?.handle ?? null)
 const shareUrl = computed(() =>
-  handle.value ? `${window.location.origin}/u/${handle.value}/${game.value}` : '',
+  handle.value ? `${siteOrigin()}/u/${handle.value}/${game.value}` : '',
 )
 
 const usernameDialogOpen = ref(false)

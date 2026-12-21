@@ -519,8 +519,11 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   jobs stay off, liveness remains healthy, and readiness/application traffic return 503;
   restart or recreate the API container after changing it),
   `PUBLIC_SITE_URL` (`http://localhost:5173`; bare public SPA origin used for the sitemap
-  `<loc>`s **and** every emailed link — completion/verify/reset — so set it to the real
-  HTTPS origin in prod; credentials, paths, queries, and fragments are rejected),
+  `<loc>`s, every emailed link — completion/verify/reset — **and** the SPA's share links,
+  invite links and canonical URLs (served to it as `/api/config`'s `public_site_url`; a loopback
+  value counts as not configured there, and the SPA then uses the address the visitor is on),
+  so set it to the real HTTPS origin in prod; credentials, paths, queries, and
+  fragments are rejected),
   `RUST_LOG` (`info`; at `info` the image proxy still warns on an abnormal upstream
   refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
   snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's
@@ -737,7 +740,9 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `VITE_SITE_URL` (public site origin, default `http://localhost:5173`) — used at
   **build time** for the absolute URLs in the site-root discovery files (`robots.txt`'s
   `Sitemap:` line and `llms.txt`'s spec/docs/sitemap links); in the browser, canonical
-  and OG URLs are resolved at runtime from the live origin, while the server-rendered page
+  and OG URLs are built at runtime from the API's `PUBLIC_SITE_URL` (`/api/config`'s
+  `public_site_url`), or from the page's own origin until that answers and when it is unset or
+  a loopback address, while the server-rendered page
   documents and the sitemap are API-served (so the API's `PUBLIC_SITE_URL` builds their
   absolute URLs and `<loc>`s). Set it in
   production CI (alongside the API's matching `PUBLIC_SITE_URL`).
