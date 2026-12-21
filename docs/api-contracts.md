@@ -88,7 +88,7 @@ email bypass is active.
 | `POST /api/auth/cli/token` | `{ code, code_verifier }` | `200 { access_token, user }` + refresh cookie — exchanges the one-time code + its PKCE verifier for a session, identical to `login` (so the CLI holds a refreshable session) | unauthenticated (the code + verifier **are** the credential) · `401 "invalid or expired code"` for an unknown/expired/already-spent code or a verifier that doesn't match the challenge (generic — no oracle); a wrong verifier does **not** burn the code · a password reset landing after the code was minted invalidates it (session-generation check) |
 | `GET /api/health` | — | `200 { status: "ok" }` (including maintenance mode) | — |
 | `GET /api/ready` | — | `200 { status: "ready" }` after a database round-trip | `503 { status: "unavailable" }` without internal details when storage is unavailable · `503 { status: "maintenance" }` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running (the listener binds first so `/api/health` stays 200; the site presents as maintenance until the schema is ready) |
-| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null, printers_enabled: bool, life_devices_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `printers_enabled` mirrors `PRINTERS_ENABLED` and `life_devices_enabled` mirrors `LIFE_DEVICES_ENABLED` (display-only: the device pages, menu links and print buttons, and the live life game's refresh; their routes' 404 when off stays the source of truth); `no-store` | — |
+| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null, printers_enabled: bool, life_devices_enabled: bool, card_displays_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `printers_enabled` mirrors `PRINTERS_ENABLED`, `life_devices_enabled` `LIFE_DEVICES_ENABLED` and `card_displays_enabled` `CARD_DISPLAYS_ENABLED` (display-only: the device pages, menu links and print buttons, and the live life game's refresh; their routes' 404 when off stays the source of truth); `no-store` | — |
 | `GET /api/currencies` | — | `200 { base: "USD", as_of: "YYYY-MM-DD", rates: Record<string, number> }` — daily display rates; `rates.USD` is `1`; after 12h the last-good snapshot is returned immediately while one background refresh runs, with a hard seven-day stale limit | `502` when no snapshot exists or the last-good snapshot is over seven days old and refresh is unavailable |
 
 With `MAINTENANCE_MODE=true`, startup still applies database migrations but does not
@@ -3723,6 +3723,217 @@ apply. A duplicate is recognised only while the game is active.
   between requests. Verify TLS (no insecure mode; plain `http://` only for a LAN self-host).
 - **Clock.** The device needs none; for "time since the game started" use the response's
   `Date` header against `started_at`.
+
+## Card displays API contract
+
+Pairing a **card display** — an e-paper device that shows the card its owner last sent it (the
+reference hardware is the Xteink X3 / X4 / X4 Pro e-readers; firmware in its own repository,
+`PNRxA/tcglense-card-display-firmware`; any e-paper board can implement the protocol) — to an
+account, sending it a card, and the protocol it uses to learn, fetch and acknowledge what to
+show. It is the third **paired-device kind**: pairing, the device credential, the long-poll
+wake-ups and the prune are the machinery it shares with the
+[thermal printers](#thermal-printers-api-contract) and the
+[life-counter devices](#life-counter-devices-api-contract) (`api/src/devices/`). Opt-in: with
+`CARD_DISPLAYS_ENABLED` unset (the default) **none** of these routes exist (`404`) and
+`/api/config`'s `card_displays_enabled` is `false`. Every route is `no-store`. Rules and
+rationale: [`invariants.md`](./invariants.md#card-displays),
+[`tradeoffs.md`](./tradeoffs.md#card-displays).
+
+**Latest wins — not a queue.** A display has at most one **current card**, stored as an intent
+(game, card, face, when), never as pixels. Sending a card replaces it, clearing removes it,
+nothing expires and there is no history: a display asleep for a week shows the latest card when
+it next wakes. The server renders the raster on demand, for the panel the display last described.
+
+### Session-only routes (pairing, management, sending)
+
+Out of the OpenAPI spec (SPA session flow): an API key or OAuth token is `403`
+`session_required` on **every** route, sending included (v1), and there is no MCP tool. A foreign,
+unknown or other-kind display is `404`, checked before the card is looked at. Per-user General
+bucket, except the preview (Analytics); the two pairing routes also have a per-IP class
+(`card_display_claim`, 30/min). Codes are per kind: another kind's code typed here is the generic
+`404`, and vice versa. JSON bodies are at most 4 KiB.
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/card-displays` | — | `CardDisplayList { displays: CardDisplayInfo[] }`, oldest first |
+| `POST /api/card-displays/pairing/preview` | `PairingPreviewRequest { code }` | `PairingPreview { model, firmware, created_at, expires_at }` (the shared DTOs). The code matches case-insensitively, ignoring `-` and whitespace. Unknown, expired, already approved, malformed, or another kind's code → one generic `404` |
+| `POST /api/card-displays/pairing/approve` | `ApprovePairingRequest { code, name }` | `201 CardDisplayInfo`. `name` 1–40 characters after control/bidi characters are dropped (`422`, checked **before** the code, so a bad name never spends it). Same lookup and `404` as the preview; single use. `422` when the account already has **12** card displays |
+| `PATCH /api/card-displays/{id}` | `RenameCardDisplayRequest { name }` | `CardDisplayInfo` — rename (same name rule) |
+| `DELETE /api/card-displays/{id}` | — | `204` — unpair: the token stops working at once, the display's state goes with it, a waiting long poll ends (`401`) |
+| `PUT /api/card-displays/{id}/card` | `SendDisplayCardRequest { game, card_id, face? }` | `CardDisplayInfo` — this is now the display's card. Nothing is rendered here; a waiting poll is woken. `card_id` is the external card id (1–64 characters, else `422`); unknown game or card `404`; `face` is 0-based, default `0` (the card itself, or a multi-faced card's front), out of range `422`; a card (or face) with no image of its own `422` with `code: "no_image"` — including face `1` of a split or adventure card, whose one image is face `0`. Sending the same card again is a new version: it asks for a redraw |
+| `DELETE /api/card-displays/{id}/card` | — | `CardDisplayInfo` — nothing to show; a waiting poll is woken. Idempotent: clearing an already empty display changes nothing, its version included |
+| `GET /api/card-displays/{id}/preview?game=&card_id=&face=` | — | `CardDisplayPreview` — the raster the display would get for that card (`game` defaults to `mtg`), or with no parameters for its current card (`404` when it has none; `game` or `face` without a `card_id` is `422`), on the panel it last reported — before its first check-in, 480 × 800, 1-bit, rotation 0. Sends nothing. The send's refusals, plus `503` when the card's image could not be fetched just now |
+
+```ts
+CardDisplayInfo = {
+  id, name, model: string | null, firmware: string | null,
+  created_at, last_seen_at: string | null, online: boolean,
+  panel: { width, height, bits, rotation } | null,          // null before the first check-in
+  battery_percent: number | null,                            // 0..100, when it has reported one
+  current: { game, card_id, face, name, set_code, collector_number, sent_at, version } | null,
+  shown: { version, status: 'shown' | 'failed', at, detail: string | null } | null,
+}
+CardDisplayPreview = { width, height, bits, rotation, upright_width, upright_height, raster }
+```
+
+- **On screen or waiting:** the card is on the display when `current.version == shown.version`
+  and `shown.status == "shown"`; `failed` with the same version means the display tried and could
+  not; anything else means it has not woken yet. `online` keeps the shared meaning (seen in the
+  last 60 s), so a healthy display, which mostly sleeps, usually reads `false`. `last_seen_at` is
+  its last `/state` call.
+- `current.name` / `set_code` / `collector_number` come from the catalog. If it has since dropped
+  the printing, `name` is the `card_id` and the other two are empty strings.
+- `CardDisplayPreview.raster` is standard base64 (the printer preview's field and encoding) of
+  exactly the bytes the device would fetch, in the panel's **native** scan order
+  (`width × height`). Turn it **counter-clockwise** by `rotation` degrees to draw it upright
+  (`upright_width × upright_height`).
+
+Never a token or hash. A password reset unpairs every device of every kind (and spends any
+pairing approved but not yet collected); deleting the account cascades.
+
+### Card display device protocol
+
+The contract the display firmware implements. Base: `{server}/api/card-displays/device`. JSON
+bodies need `Content-Type: application/json` and are at most 4 KiB. Errors are
+`{ "error": "<message>" }` — branch on the status, never on the message. A `429` (per-IP limit)
+carries `Retry-After` (whole seconds). Nothing here is cacheable (`Cache-Control: no-store`).
+Every response object may gain fields: **ignore unknown fields**.
+
+**Credentials.** Two, never mixed:
+
+- During pairing, the device's `device_secret` (64 hex characters) in the body of `/token`.
+- After pairing, the device token `tcge_<64 hex>` (69 characters) as
+  `Authorization: Bearer tcge_…` on steps 3–5. It reaches only this display's own current card
+  and is accepted by no other route (a plain `401` there, including the other kinds' device
+  routes and `/api/mcp`); steps 3–5 accept nothing but it. **A `401` on steps 3–5 means the token
+  is dead** (the user unpaired the display, or reset their password): wipe it and pair again.
+
+**1. `POST /pair`** — open a pairing. Unauthenticated; per-IP class `card_display_pair`, 10/min.
+
+```json
+{ "model": "xteink-x4-pro", "firmware": "0.1.0" }
+```
+
+Both optional (`{}` is fine); each ≤ 40 characters after control characters are dropped
+(longer → `422`). `200`:
+
+```json
+{
+  "device_secret": "<64 hex>",
+  "user_code": "ABCD-EFGH",
+  "verification_url": "https://tcglense.example/card-displays/pair?code=ABCD-EFGH",
+  "expires_in": 600,
+  "interval": 5
+}
+```
+
+Show `user_code` and `verification_url` as a QR code (it is exactly
+`{PUBLIC_SITE_URL}/card-displays/pair?code=<user_code>`); keep `device_secret` in RAM. The code
+is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` shown as `XXXX-XXXX`; the user types it
+(or the QR opens it pre-filled) on the signed-in `/card-displays/pair` page. `expires_in` is
+seconds; `interval` the poll period for step 2, in seconds.
+
+**2. `POST /token`** — poll every `interval` seconds until approved. Unauthenticated; per-IP
+class `card_display_token`, 120/min.
+
+```json
+{ "device_secret": "<64 hex>" }
+```
+
+- `200 { "status": "pending" }` — not approved yet; poll again.
+- `200 { "status": "approved", "token": "tcge_…", "device_id": 12, "name": "Desk display" }`
+  — **exactly once**. The pairing is spent by this response and the token is never shown again:
+  persist it (NVS, together with the server URL it belongs to) before anything else. If this
+  response is lost, the device cannot recover the token; the user unpairs the stranded display
+  and pairs again.
+- `401` — unknown, expired (10 minutes after `/pair`, or after approval), already exchanged, or
+  another kind's secret: start over at step 1.
+
+**The frame routes (3–5)** — Bearer `tcge_…`; per-IP class `card_display_device`, 300/min shared
+by all three.
+
+**3. `GET /state?width=&height=&bits=&rotation=&have=&wait=&battery=`** — describe the panel,
+learn what to show. Stamps the display's `last_seen_at` and stores the panel.
+
+- `width`, `height` (required) — the raster's dimensions in pixels in the panel's **native scan
+  order**, so its bytes can be copied straight into a framebuffer. Each 64–1600, and
+  `width × height ≤ 1 000 000`.
+- `bits` (required) — grey depth, `1` or `2`.
+- `rotation` (default `0`) — `0`, `90`, `180` or `270`. The server composes an **upright** image
+  of `width × height` (rotation 0/180) or `height × width` (90/270) and turns it **clockwise** by
+  `rotation` degrees to get the native raster. An 800 × 480 landscape panel held portrait reports
+  `width=800&height=480` with `rotation=90` or `270`, depending on how it is mounted.
+- A missing, malformed or out-of-range panel value is `422` (and not recorded as a check-in).
+- `have` — the `version` the display is showing now (omit it when it shows none).
+- `wait` — seconds, `0`–`25` (default `0`, larger is clamped; not a whole number is `400`). When
+  `have` **is** the current version the answer is held until that changes or the wait is up;
+  otherwise it comes at once. The server holds no database connection while waiting. A change made
+  through this server instance ends the wait at once; one made through another instance of a
+  multi-instance deploy arrives within ~5 s. An unpair or password reset ends it with `401`.
+- `battery` — optional whole percent `0`–`100`, shown on the management page. Anything else is
+  ignored.
+
+`200`:
+
+```json
+{ "version": "9f2c41d07a3be815", "frame": null, "next_check_seconds": 900 }
+{ "version": "41ab09c3d2e4f560",
+  "frame": { "width": 800, "height": 480, "bits": 1, "size": 48000 },
+  "next_check_seconds": 900 }
+```
+
+- `version` — an **opaque** string (today 16 lowercase hex characters), the identity of what the
+  display should be showing. It changes whenever that does: a card sent (even the same one again),
+  a clear, a different panel report, or a server renderer change. Persist the version last drawn
+  and compare for equality only; versions are not ordered. "Nothing to show" has a version too.
+- `frame` — the raster to fetch (`size` in bytes), or `null`: nothing to show, draw the idle
+  screen.
+- `next_check_seconds` — the server's suggested sleep before the next timed wake (900 today).
+  Clamp it to 60–86400; a device may ignore it.
+
+**4. `GET /frames/{version}/raster?offset=<n>&limit=<m>`** — the raster of the version `/state`
+answered. `Content-Type: application/octet-stream`, `Content-Length` always set. With neither
+parameter, all `size` bytes. With either, a chunk: `offset` defaults to 0 and `limit` defaults to
+— and is capped at — 16,384 bytes; the last chunk may be shorter.
+
+- `416` with `Content-Range: bytes */<size>` — `offset` at or past the end (read while
+  `offset < size`).
+- `404` — `version` is not this display's **current** version (a newer card was sent, maybe
+  between two chunks; or there is nothing to show). Drop what was read and call `/state` again.
+- `503` — the card's image can't be had just now. Keep showing the old card, keep the old `have`,
+  and try again on the next wake; it is never a remembered failure.
+
+**5. `POST /frames/{version}/ack`** — how drawing it went. Body
+`{ "status": "shown" | "failed", "detail": "optional, ≤ 200 characters" }` → `204`. Send it for a
+`frame: null` version too, once the idle screen is drawn. Any version is accepted, but only a
+report on the still-current one is recorded; safe to repeat. Any other `status`, or a longer
+`detail`, is `422`.
+
+**Raster format.** Row-major, rows top to bottom, each row padded with zero bits to a whole byte,
+in the native scan order of the panel the display described. `size == row bytes × height`.
+
+- `bits=1` — 1 bit per pixel, the most significant bit of each byte the leftmost pixel, `1` =
+  black, `0` = white (the printer raster's convention). A row is `ceil(width / 8)` bytes.
+- `bits=2` — 2 bits per pixel, the most significant pair the leftmost pixel, the value its
+  **darkness**: `0` white, `1` light grey, `2` dark grey, `3` black. A row is `ceil(width / 4)`
+  bytes.
+
+Many e-paper controllers use the opposite polarity (`1` = white): invert while copying. The card
+is scaled to fit the upright image, centred, on white; error-diffused to the panel's levels.
+
+**Wake behaviour.** E-paper keeps its image unpowered, so a battery device sleeps (deep sleep,
+Wi-Fi off) between checks:
+
+- **Timed wake**, every `next_check_seconds` (clamped to 60 s–24 h): Wi-Fi up, one
+  `/state?wait=0` with `have`; if the version changed, fetch, draw, persist the version, ack;
+  sleep.
+- **Button wake**: the same check, then stay awake long-polling (`wait=25` back to back) for an
+  "awake window" — 120 s by default, restarted by each new frame or button press — so "press the
+  button, then send from the phone" updates within a second or two. Then sleep.
+- Never a permanently open long poll on battery. A mains-powered device may long-poll
+  continuously; the server allows it.
+- After a network error or a `5xx`, back off a few seconds while awake, or just sleep until the
+  next wake.
 
 ## Tools API contract — life counter
 

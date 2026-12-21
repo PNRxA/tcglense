@@ -2897,7 +2897,7 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)). The printer is the fi
 are the shared seam `api/src/devices/` (+ `api/src/handlers/devices/`) over
 `devices::DeviceKind::Printer`, whose rules — every device-table query names its kind, codes,
 secrets, tokens and ids never cross kinds — are in [Life-counter devices](#life-counter-devices),
-the second kind. The printer's wire contract did not change with the move.
+the second kind; [Card displays](#card-displays) are the third. The printer's wire contract did not change with the move.
 
 - **Off means absent.** `Config::printers_enabled` gates every `/api/printers…` route
   (none registered → 404, the OAuth/mirror precedent) and the two MCP
@@ -2907,8 +2907,9 @@ the second kind. The printer's wire contract did not change with the move.
   when off); the session-only routes (pairing preview/approve, rename/unpair) and the device
   routes keep their `INTENTIONALLY_UNDOCUMENTED` rows. `/api/config`'s `printers_enabled` is
   display-only. The short-period device prune (`devices::prune::run`, the print-queue pass
-  included) is **not** printer-only: it runs while `PRINTERS_ENABLED` **or**
-  `LIFE_DEVICES_ENABLED` is on (see [Life-counter devices](#life-counter-devices)).
+  included) is **not** printer-only: it runs while **any** device feature is on
+  (`PRINTERS_ENABLED`, `LIFE_DEVICES_ENABLED`, `CARD_DISPLAYS_ENABLED`; see
+  [Life-counter devices](#life-counter-devices)).
 - **The `tcgp_` token is the device routes' only credential, and they accept nothing else.**
   `printers::extractor::PrinterDevice` (a wrapper over `devices::extractor::authenticate`
   with kind `printer`) resolves `Authorization: Bearer tcgp_…` (through the one
@@ -3093,10 +3094,12 @@ and `api/src/handlers/devices/`; the wire contract in
   them with a kind filter. A source
   scan (`devices::tests::the_device_tables_are_queried_only_from_this_module`) fails on a
   `PairedDevice::`/`DevicePairing::` query anywhere else (security tests and the migration
-  excepted). Each kind has its own token prefix (`DeviceKind::token_prefix`, `tcgp_` / `tcgd_`,
+  excepted). Each kind has its own token prefix (`DeviceKind::token_prefix`, `tcgp_` / `tcgd_` / `tcge_`,
   pinned distinct and clear of `tcgl_`/`tcgo_`/`tcgc_`/`tcgr_`), its own cap (12 life
-  counters, counted per kind), its own pairing page, its own per-IP classes. A third kind is a
-  `DeviceKind` variant and its routes, never a migration.
+  counters or card displays, 5 printers, counted per kind), its own pairing page, its own per-IP classes. A new kind is a
+  `DeviceKind` variant and its routes — the shared tables never need a migration, though a kind
+  may bring a table of its own (`life_device_changes`, `card_display_states`), which `unpair` and
+  `revoke_all_for_user` must then clear. The third is [Card displays](#card-displays).
 - **The `tcgd_` token reaches its owner's `mtg` life-counter games and nothing else.**
   `life_devices::extractor::LifeCounterDevice` (over `devices::extractor::authenticate`, kind
   `life_counter`) is the four game routes' only credential: a session JWT, a `tcgl_` key, a
@@ -3138,7 +3141,7 @@ and `api/src/handlers/devices/`; the wire contract in
   every instance. The list path (`from_response`) and the row path (`from_session`) are pinned
   equal. No writer needs to bump anything.
 - **The long poll holds no DB connection and is bounded.** `games/{id}?since=&wait=` (≤ 25 s,
-  clamped) arms **both** `AppState::life_signals` (keyed by session id) and
+  clamped; the shared `devices::long_poll::long_poll`) arms **both** `AppState::life_signals` (keyed by session id) and
   `device_signals` (keyed by device id) **before** each read, re-reads at least every 5 s
   (another instance's change), each read its own pooled query; a changed version answers at
   once, an unpair/reset **401**, a delete **404**. Every life core that changes what the shape
@@ -3159,6 +3162,80 @@ and `api/src/handlers/devices/`; the wire contract in
   (`lib/lifeLiveRefresh.ts`): only while active, visible, and with no tap pending or committing,
   and each tap commit cancels a read in flight first — so a background read never lands after
   a commit's authoritative answer.
+
+## Card displays
+
+Pairing an e-paper **card display** (the reference hardware is the Xteink X3 / X4 / X4 Pro
+e-readers) to an account and showing it the card the user last sent (`CARD_DISPLAYS_ENABLED`, off
+by default; the shared device seam `api/src/devices/`, domain `api/src/card_displays/`, handlers
+`api/src/handlers/card_displays/`; the wire contract in
+[`api-contracts.md`](./api-contracts.md#card-displays-api-contract), the why in
+[`tradeoffs.md`](./tradeoffs.md#card-displays)). The third paired-device kind: the seam's rules
+(every query names its kind, codes/secrets/tokens/ids never cross kinds) are in
+[Life-counter devices](#life-counter-devices) and hold here unchanged.
+
+- **Off means absent.** `Config::card_displays_enabled` gates every `/api/card-displays…` route
+  (none registered → 404); `/api/config`'s `card_displays_enabled` is display-only. Every route
+  is out of OpenAPI (`INTENTIONALLY_UNDOCUMENTED`: the session flow and the device protocol).
+- **Session-only, sending included (v1).** List, pairing, rename, unpair, send, clear and preview
+  are all `SessionUser` (an API key or OAuth token is **403** `session_required`), and there is no
+  MCP tool — so `oauthConsent.ts` is untouched. Opening any of them to a delegated credential, or
+  adding a tool, means revisiting the consent wording. A foreign/unknown/other-kind id is **404**
+  before the card is looked at.
+- **The `tcge_` token reaches its own display's current card and nothing else.**
+  `card_displays::extractor::CardDisplayDevice` (over `devices::extractor::authenticate`, kind
+  `card_display`) is the three frame routes' only credential: every other credential, another
+  kind's token included, is the same **401** there, and a `tcge_` bearer is a plain **401**
+  everywhere else (`devices::is_device_token`, flag on or off).
+- **Latest wins; the intent is stored, never pixels.** `card_display_states` holds one row per
+  display (PK `device_id`, device FK cascading; created lazily by the first state poll or send):
+  the current card as `(game, external card id, face, sent_at)` or all NULL, a `revision`, the
+  panel the device last described, and its last report. A send replaces, a clear removes, nothing
+  expires or is claimed. Never add a queue, a history or a stored raster here. The row is read and
+  written only through `card_displays::states` (plus `devices::store`'s unpair and password-reset
+  deletes); the device's columns (panel, battery, shown) and the owner's (card, revision) are
+  separate column-wise `UPDATE`s, so neither overwrites the other. A send always bumps the
+  revision; clearing an empty display writes nothing.
+- **The version is a digest, computed in one place.** `card_displays::version::version_of` over
+  (device id, revision, game, card id, face, width, height, bits, rotation, `RENDER_VERSION`),
+  first 16 hex of the SHA-256; "nothing to show" has one too. `/state`, the raster read, the ack
+  and `CardDisplayInfo.current` all derive it from the stored row. The raster route serves **only**
+  the current version (else 404), and an ack is recorded only for it (else 204, dropped; the
+  revision is in the `UPDATE`'s predicate). The catalog image's own version is not an input: a
+  re-published image redraws nothing by itself.
+- **The device describes its panel; the server renders exactly that.** `panel::Panel::new` is the
+  one validation (sides 64–1600, ≤ 1,000,000 pixels, 1 or 2 bits, a quarter-turn rotation; 422),
+  re-applied when a stored panel is read. The raster is composed upright, then turned
+  **clockwise** by `rotation` into the native scan order (pinned by an asymmetric test image at
+  all four), packed MSB-first with values as darkness and zero-padded rows. That layout is a wire
+  contract with shipped firmware.
+- **One core renders, on the server's shared seams.** `card_displays::raster::raster_for` backs
+  the device's raster read and the user's preview, so the page shows the display's exact bytes.
+  The image comes through the lazy image cache (`handlers::catalog::card_face_image` /
+  `fetch_card_face_image`, over the image proxy's `resolve_card_source` — allow-list included;
+  never a bulk path, never a second fetcher), is decoded and resampled by the print's `ArtImage`,
+  and rendered on the print's blocking pool and process-wide `RENDER_LIMIT`
+  (`printers::print::on_render_pool`), with no DB connection held across the fetch or the render.
+  The memo (64 rasters, cleared when full) is keyed on the versioned image URL, the panel and
+  `RENDER_VERSION`, and keeps only finished renders. A change to the rendered output bumps
+  `card_displays::render::RENDER_VERSION` (its own constant, not the printer's), which makes every
+  display redraw. The tone and resampling shared with the print live in
+  `printers::render::{art,dither}`: a change there that moves pixels bumps **both** versions.
+- **No image is refused at the send; a failed fetch is "not now".** A card (or face) without an
+  image is **422** `no_image` — never a text stand-in. On the raster route anything that keeps a
+  *current* card from being drawn (the fetch, the decode, a card the catalog has since dropped) is
+  **503**, never 404: a 404 means "not the current version", and would send the device straight
+  back to `/state` for the same one.
+- **The long poll is the shared one.** `state?wait=` (≤ 25 s, clamped) runs
+  `devices::long_poll::long_poll` like the printer's and the life counter's: the device's
+  `device_signals` handle armed **before** each look, a look at least every 5 s, no DB connection
+  held, **401** once the device is gone. Send, clear, unpair and the password reset wake it, after
+  their commit.
+- **Rate limiting.** Four per-IP classes (failing open): `CardDisplayPair` (10/min),
+  `CardDisplayToken` (120/min), `CardDisplayDevice` (the three frame routes, 300/min) and
+  `CardDisplayClaim` (pairing preview/approve, 30/min) on top of the per-user bucket. The raster
+  preview is per-user **Analytics** (it renders); everything else, the send included, General.
+  The device routes are their own `no-store` group outside the per-user limiter. Bodies ≤ 4 KiB.
 
 ## Tools: the life counter
 
