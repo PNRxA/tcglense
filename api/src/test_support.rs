@@ -61,6 +61,7 @@ pub(crate) fn test_config() -> Config {
         oauth_explicitly_enabled: false,
         mcp_enabled: false,
         printers_enabled: false,
+        life_devices_enabled: false,
         fingerprint_algo_version: 1,
         fingerprint_top_k: 8,
         fingerprint_max_distance: 96,

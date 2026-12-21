@@ -1,4 +1,4 @@
-//! The pairing code a person reads off the printer and types into the SPA.
+//! The pairing code a person reads off a device (a printer, a life counter) and types into the SPA.
 //!
 //! Eight characters from a 32-letter alphabet with no look-alikes (no `0`/`O`, `1`/`I`) —
 //! 40 bits — shown as `XXXX-XXXX`. Matching is case-insensitive and ignores `-` and

@@ -61,11 +61,17 @@ pub struct PublicConfig {
     /// printers page and the "print" actions; the `/api/printers…` routes themselves (404
     /// when off) are the source of truth.
     pub printers_enabled: bool,
+    /// Whether this deployment supports pairing life-counter devices
+    /// (`LIFE_DEVICES_ENABLED`). Display only — to show or hide the life-devices page and
+    /// the life counter's live refresh; the `/api/life-devices…` routes themselves (404 when
+    /// off) are the source of truth.
+    pub life_devices_enabled: bool,
 }
 
 /// `GET /api/config` -> `200 { "maintenance_mode": …, "turnstile_site_key": … ,
 /// "signups_enabled": …, "signups_disabled_message": …, "alerts_email_enabled": …,
-/// "oauth_enabled": …, "mcp_enabled": …, "mcp_url": …, "printers_enabled": … }`.
+/// "oauth_enabled": …, "mcp_enabled": …, "mcp_url": …, "printers_enabled": …,
+/// "life_devices_enabled": … }`.
 ///
 /// Registered in the private (no-store) router group: the value only changes on a
 /// redeploy and the payload is tiny, so there is nothing to cache. Panic-free.
@@ -94,5 +100,6 @@ pub async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
             .mcp_enabled
             .then(|| state.config.mcp_resource_url()),
         printers_enabled: state.config.printers_enabled,
+        life_devices_enabled: state.config.life_devices_enabled,
     })
 }

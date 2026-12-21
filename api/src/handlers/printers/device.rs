@@ -16,20 +16,18 @@ use super::dto::{
     DeviceTokenResponse, NextJobQuery, NextJobResponse, RasterQuery,
 };
 use crate::{
+    devices::{DeviceKind, store},
     error::AppError,
     extract::{JsonBody, Path, Query},
+    handlers::devices::pairing::{TokenPoll, pair_for, token_for},
     printers::{
-        self, PAIRING_POLL_INTERVAL_SECS, PAIRING_TTL, codes, devices,
+        self,
         extractor::{PrinterDevice, unauthorized},
         jobs::{self, ClaimedJob},
-        pairing::{self, Exchange},
         raster,
     },
     state::AppState,
 };
-
-/// Max characters of the device-reported `model` / `firmware`.
-const MAX_DEVICE_FIELD_CHARS: usize = 40;
 
 /// Max characters of an ack's `detail`.
 const MAX_ACK_DETAIL_CHARS: usize = 200;
@@ -44,21 +42,7 @@ pub async fn pair(
     State(state): State<AppState>,
     JsonBody(body): JsonBody<DevicePairRequest>,
 ) -> Result<Json<DevicePairResponse>, AppError> {
-    let model = printers::clean_optional(body.model.as_deref(), "model", MAX_DEVICE_FIELD_CHARS)?;
-    let firmware =
-        printers::clean_optional(body.firmware.as_deref(), "firmware", MAX_DEVICE_FIELD_CHARS)?;
-    let opened = pairing::open(&state.db, model, firmware).await?;
-    let user_code = codes::display(&opened.user_code);
-    Ok(Json(DevicePairResponse {
-        device_secret: opened.device_secret,
-        verification_url: format!(
-            "{}/printers/pair?code={user_code}",
-            state.config.public_site_url
-        ),
-        user_code,
-        expires_in: PAIRING_TTL.num_seconds(),
-        interval: PAIRING_POLL_INTERVAL_SECS,
-    }))
+    Ok(Json(pair_for(&state, DeviceKind::Printer, body).await?))
 }
 
 /// `POST /api/printers/device/token` — `pending` until approved, then the token exactly
@@ -67,18 +51,13 @@ pub async fn token(
     State(state): State<AppState>,
     JsonBody(body): JsonBody<DeviceTokenRequest>,
 ) -> Result<Json<DeviceTokenResponse>, AppError> {
-    let invalid = || AppError::Unauthorized("invalid or expired pairing".to_string());
-    if body.device_secret.is_empty() || body.device_secret.len() > 128 {
-        return Err(invalid());
-    }
-    match pairing::exchange(&state.db, &body.device_secret).await? {
-        Exchange::Pending => Ok(Json(DeviceTokenResponse::Pending)),
-        Exchange::Approved { token, printer } => Ok(Json(DeviceTokenResponse::Approved {
+    match token_for(&state, DeviceKind::Printer, body).await? {
+        TokenPoll::Pending => Ok(Json(DeviceTokenResponse::Pending)),
+        TokenPoll::Approved { token, device } => Ok(Json(DeviceTokenResponse::Approved {
             token,
-            printer_id: printer.id,
-            name: printer.name,
+            printer_id: device.id,
+            name: device.name,
         })),
-        Exchange::Invalid => Err(invalid()),
     }
 }
 
@@ -90,10 +69,10 @@ pub async fn next_job(
     PrinterDevice(printer): PrinterDevice,
     Query(query): Query<NextJobQuery>,
 ) -> Result<Json<NextJobResponse>, AppError> {
-    devices::stamp_seen(&state.db, printer.id).await?;
+    store::stamp_seen(&state.db, DeviceKind::Printer, printer.id).await?;
     let wait = Duration::from_secs(query.wait.unwrap_or(0).min(printers::MAX_WAIT_SECS));
     let deadline = tokio::time::Instant::now() + wait;
-    let signal = state.printer_signals.handle(printer.id);
+    let signal = state.device_signals.handle(printer.id);
     loop {
         // Arm the wake-up before looking, so an enqueue between the look and the wait
         // is never missed.
@@ -116,7 +95,7 @@ pub async fn next_job(
             () = tokio::time::sleep(nap) => {}
         }
         // Unpaired (or swept by a password reset) while waiting: the token is dead.
-        if !devices::exists(&state.db, printer.id).await? {
+        if !store::exists(&state.db, DeviceKind::Printer, printer.id).await? {
             return Err(unauthorized());
         }
     }

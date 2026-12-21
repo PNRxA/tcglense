@@ -77,6 +77,19 @@ use crate::{
             shared_cards, update_deck, update_folder, update_section,
         },
         health::{health, maintenance, maintenance_ready, ready},
+        life_devices::{
+            MAX_LIFE_DEVICE_REQUEST_BYTES,
+            device::{
+                change_life as life_device_change_life, create_game as life_device_create_game,
+                list_games as life_device_list_games, pair as life_device_pair,
+                read_game as life_device_read_game, token as life_device_token,
+            },
+            manage::{list_life_devices, rename_life_device, unpair_life_device},
+            pairing::{
+                approve_pairing as approve_life_device_pairing,
+                preview_pairing as preview_life_device_pairing,
+            },
+        },
         mirror::{
             currency_proxy, fingerprint_index, mtgjson_all_printings, scryfall_bulk_data,
             scryfall_file, scryfall_sets, scryfall_sld_drops, spellbook_combos, tcgcsv_proxy,
@@ -882,6 +895,35 @@ pub fn build_router(state: AppState) -> Router {
         private
     };
 
+    // The signed-in user's half of the life-counter devices (`LIFE_DEVICES_ENABLED`, see
+    // `handlers::life_devices`): list, pairing preview/approve, rename/unpair — every one
+    // `SessionUser` (a delegated credential never pairs, lists or unpairs a device). They join
+    // this group for the per-user General bucket and `no-store`; the pairing pair also has its
+    // own per-IP class (`IpRoute::LifeDeviceClaim`). Not registered at all when off. The
+    // literal `device` segment of the device routes never reaches `{id}` (they are merged
+    // separately below, and axum prefers a literal segment anyway).
+    let private = if state.config.life_devices_enabled {
+        let small = || DefaultBodyLimit::max(MAX_LIFE_DEVICE_REQUEST_BYTES);
+        private
+            .route("/api/life-devices", get(list_life_devices))
+            .route(
+                "/api/life-devices/pairing/preview",
+                post(preview_life_device_pairing).layer(small()),
+            )
+            .route(
+                "/api/life-devices/pairing/approve",
+                post(approve_life_device_pairing).layer(small()),
+            )
+            .route(
+                "/api/life-devices/{id}",
+                patch(rename_life_device)
+                    .layer(small())
+                    .delete(unpair_life_device),
+            )
+    } else {
+        private
+    };
+
     let private = private
         // Rate limiting, two complementary middlewares (each picks a quota by path
         // and no-ops for the rest): per-IP for the unauthenticated auth endpoints,
@@ -1434,6 +1476,45 @@ pub fn build_router(state: AppState) -> Router {
             ))
             .layer(map_response(no_store_layer));
         app = app.merge(printer_device);
+    }
+
+    // The life-counter device protocol (`LIFE_DEVICES_ENABLED`, off by default — see
+    // `handlers::life_devices::device` and `docs/api-contracts.md`): opening a pairing and
+    // polling for its token (unauthenticated), then the four game routes (`LifeCounterDevice`
+    // — a `tcgd_` bearer and nothing else). Per-IP limited by their own classes
+    // (`IpRoute::LifeDevicePair` / `LifeDeviceToken` / `LifeDevice`) and outside the per-user
+    // limiter, like the printer's. `no-store`; small bodies.
+    if state.config.life_devices_enabled {
+        let small = || DefaultBodyLimit::max(MAX_LIFE_DEVICE_REQUEST_BYTES);
+        let life_device = Router::new()
+            .route(
+                "/api/life-devices/device/pair",
+                post(life_device_pair).layer(small()),
+            )
+            .route(
+                "/api/life-devices/device/token",
+                post(life_device_token).layer(small()),
+            )
+            .route(
+                "/api/life-devices/device/games",
+                get(life_device_list_games)
+                    .post(life_device_create_game)
+                    .layer(small()),
+            )
+            .route(
+                "/api/life-devices/device/games/{game_id}",
+                get(life_device_read_game),
+            )
+            .route(
+                "/api/life-devices/device/games/{game_id}/players/{player_id}/life",
+                post(life_device_change_life).layer(small()),
+            )
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::rate_limit,
+            ))
+            .layer(map_response(no_store_layer));
+        app = app.merge(life_device);
     }
 
     // The remote MCP server (`MCP_ENABLED`, off by default — `crate::mcp`): one route, the

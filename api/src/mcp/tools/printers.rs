@@ -15,8 +15,9 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::devices::{DeviceKind, store as devices};
 use crate::printers::{
-    devices, jobs,
+    jobs,
     print::{MAX_CARD_ID_CHARS, MAX_COPIES, print_card_for},
 };
 
@@ -141,7 +142,9 @@ pub async fn list(
     }
     let now = Utc::now();
     let mut printers = Vec::new();
-    for printer in devices::list_for_user(&ctx.state.db, ctx.principal.user.id).await? {
+    for printer in
+        devices::list_for_user(&ctx.state.db, DeviceKind::Printer, ctx.principal.user.id).await?
+    {
         let queued_jobs = jobs::queued_count(&ctx.state.db, printer.id).await?;
         printers.push(PrinterSummary {
             online: devices::is_online(&printer, now),

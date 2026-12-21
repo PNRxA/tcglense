@@ -127,6 +127,14 @@ impl PgTestDb {
     /// `CREATE` a uniquely-named database off `base`, connect to it, and run every
     /// migration. `CREATE DATABASE` is serialised (see [`CREATE_DB_LOCK`]).
     async fn create(base: &str) -> Self {
+        let db = Self::create_unmigrated(base).await;
+        Migrator::up(&db.conn, None).await.expect("migrate");
+        db
+    }
+
+    /// [`Self::create`] without running the migrations — for a test that walks the chain
+    /// itself (seeding rows part-way).
+    async fn create_unmigrated(base: &str) -> Self {
         let admin = Database::connect(it_connect_options(base))
             .await
             .expect("connect admin");
@@ -147,7 +155,6 @@ impl PgTestDb {
         let conn = Database::connect(it_connect_options(&url))
             .await
             .expect("connect test db");
-        Migrator::up(&conn, None).await.expect("migrate");
         Self {
             admin,
             conn,
@@ -281,6 +288,19 @@ async fn migration_down_up_roundtrip_on_pg() {
     Migrator::up(db.conn(), None)
         .await
         .expect("migrate back up");
+    db.teardown().await;
+}
+
+/// The printer → paired-device rename (`m…103`) keeps every row, id and cascade on
+/// Postgres too (the SQLite leg is the migration's own unit test).
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn paired_devices_rename_preserves_printer_rows_on_pg() {
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create_unmigrated(&base).await;
+    crate::migrator::paired_devices_preservation::check(db.conn()).await;
     db.teardown().await;
 }
 

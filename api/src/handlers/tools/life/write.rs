@@ -23,9 +23,9 @@ use super::{
     LifeSessionResponse, MAX_FORMAT, MAX_PLAYER_NAME, MAX_PLAYERS, MAX_SESSION_NAME,
     MAX_SESSIONS_PER_GAME, RESULT_DRAW, RESULT_LOSS, RESULT_NONE, RESULT_WIN, STATUS_ACTIVE,
     STATUS_FINISHED, SeatRefs, UpdateLifeSessionRequest, default_layout_for, default_rotation_for,
-    load_session, require_active, require_single_link, resolve_commander_ref, resolve_deck_ref,
-    seats_of, session_detail, session_response, validate_layout, validate_rotation,
-    validate_starting_life,
+    load_session, notify_changed, require_active, require_single_link, resolve_commander_ref,
+    resolve_deck_ref, seats_of, session_detail, session_response, validate_layout,
+    validate_rotation, validate_starting_life,
 };
 
 /// The life total a game starts on when neither the request nor a copied session says.
@@ -410,6 +410,7 @@ pub(crate) async fn update_session_for(
     }
     active.updated_at = Set(Utc::now());
     let session = active.update(&state.db).await?;
+    notify_changed(state, session.id);
 
     let seats = seats_of(&state.db, session.id).await?;
     let refs = SeatRefs::resolve(&state.db, user_id, game, &seats).await?;
@@ -494,6 +495,7 @@ pub(crate) async fn finish_session_for(
     active.updated_at = Set(now);
     let session = active.update(&txn).await?;
     txn.commit().await?;
+    notify_changed(state, session.id);
 
     session_detail(state, user_id, &session).await
 }
@@ -542,5 +544,6 @@ pub(crate) async fn delete_session_for(
     LifeSession::delete_by_id(session.id)
         .exec(&state.db)
         .await?;
+    notify_changed(state, session.id);
     Ok(())
 }

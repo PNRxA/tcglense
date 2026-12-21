@@ -21,9 +21,9 @@ use crate::state::AppState;
 use super::write::{SeatDefaults, resolve_seat};
 use super::{
     LifeSeatInput, LifeSeatResponse, LifeSessionDetail, MAX_PLAYER_NAME, MAX_PLAYERS, RESULT_NONE,
-    ReorderLifeSeatsRequest, UpdateLifeSeatRequest, load_seat, load_session, require_active,
-    require_single_link, resolve_commander_ref, resolve_deck_ref, seat_response, seats_of,
-    session_detail, touch_session, validate_rotation,
+    ReorderLifeSeatsRequest, UpdateLifeSeatRequest, load_seat, load_session, notify_changed,
+    require_active, require_single_link, resolve_commander_ref, resolve_deck_ref, seat_response,
+    seats_of, session_detail, touch_session, validate_rotation,
 };
 
 /// Add a player
@@ -112,6 +112,7 @@ pub(crate) async fn add_player_for(
     .await?;
     touch_session(&txn, session.id, now).await?;
     txn.commit().await?;
+    notify_changed(state, session.id);
 
     session_detail(state, user_id, &session).await
 }
@@ -188,6 +189,7 @@ pub(crate) async fn update_player_for(
     active.updated_at = Set(now);
     let seat = active.update(&state.db).await?;
     touch_session(&state.db, session.id, now).await?;
+    notify_changed(state, session.id);
 
     seat_response(state, user_id, game, seat).await
 }
@@ -259,6 +261,7 @@ pub(crate) async fn remove_player_for(
     renumber(&txn, seats.iter().filter(|s| s.id != seat.id), now).await?;
     touch_session(&txn, session.id, now).await?;
     txn.commit().await?;
+    notify_changed(state, session.id);
 
     session_detail(state, user_id, &session).await
 }
@@ -346,6 +349,7 @@ pub(crate) async fn reorder_players_for(
     }
     touch_session(&txn, session.id, now).await?;
     txn.commit().await?;
+    notify_changed(state, session.id);
 
     session_detail(state, user_id, &session).await
 }

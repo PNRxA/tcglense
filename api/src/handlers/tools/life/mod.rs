@@ -79,7 +79,9 @@ pub use write::{create_session, delete_session, finish_session, update_session};
 
 // The in-process cores behind the REST handlers above, shared with the MCP life tools
 // (`crate::mcp::tools::life`) so both surfaces answer with the same semantics.
-pub(crate) use events::{adjust_life_for, undo_life_event_for};
+pub(crate) use events::{
+    Adjusted, DeviceChangeKey, adjust_life_for, adjust_life_with, undo_life_event_for,
+};
 pub(crate) use players::{
     add_player_for, remove_player_for, reorder_players_for, update_player_for,
 };
@@ -1059,6 +1061,17 @@ pub(crate) async fn touch_session<C: sea_orm::ConnectionTrait>(
         .exec(db)
         .await?;
     Ok(())
+}
+
+/// Wake every paired life counter long-polling this game on this instance
+/// (`crate::life_devices`, `state.life_signals`). Called **after the commit** by every core
+/// that changes something the device's view of a game shows — a life change
+/// (`adjust_life_with`) or its undo, a seat added, edited, removed or reordered, the game
+/// edited, finished or deleted. A missed call costs latency only (the poll re-reads every
+/// 5 s and its version is a content digest), never correctness. Not needed: creating a game
+/// (nobody waits on a new id) and the leagues' `league_player_id` writes (not shown).
+pub(crate) fn notify_changed(state: &AppState, session_id: i32) {
+    state.life_signals.wake(session_id);
 }
 
 #[cfg(test)]

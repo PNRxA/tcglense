@@ -63,10 +63,10 @@ pub(crate) async fn resolve_principal(
     let token = bearer_token(&parts.headers)
         .ok_or_else(|| AppError::Unauthorized("malformed authorization header".to_string()))?;
 
-    // A printer's `tcgp_` token is accepted by the printer device routes alone
-    // (`printers::extractor::PrinterDevice`): here it is a plain 401 before any lookup or
-    // JWT decode, whether printers are enabled or not.
-    if token.starts_with(crate::printers::PRINTER_TOKEN_PREFIX) {
+    // A paired device's token (a printer's `tcgp_`, a life counter's `tcgd_`) is accepted
+    // by its own kind's device routes alone (`crate::devices::extractor`): here it is a
+    // plain 401 before any lookup or JWT decode, whether the feature is enabled or not.
+    if crate::devices::is_device_token(token) {
         return Err(AppError::Unauthorized(
             "invalid or expired token".to_string(),
         ));

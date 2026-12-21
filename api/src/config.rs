@@ -214,6 +214,13 @@ pub struct Config {
     /// **none** of the `/api/printers…` routes are registered (they 404) and a `tcgp_`
     /// printer token is a plain `401` everywhere. **Not** a secret.
     pub printers_enabled: bool,
+    /// Master switch for **life-counter devices** (`LIFE_DEVICES_ENABLED`, see
+    /// [`crate::life_devices`]): pairing a small table device (an ESP32 with a knob) to an
+    /// account with a pairing code, and the protocol it uses to list, start, read and change
+    /// the account's life-counter games. Default `false`: when off **none** of the
+    /// `/api/life-devices…` routes are registered (they 404) and a `tcgd_` device token is a
+    /// plain `401` everywhere (it is anyway, everywhere but those routes). **Not** a secret.
+    pub life_devices_enabled: bool,
     /// Version tag stamped on built fingerprints and used to load the match index.
     /// Bump it to invalidate every stored fingerprint and force a rebuild when the hash
     /// algorithm changes (it also cache-busts the client). Default `1`.
@@ -360,6 +367,7 @@ impl std::fmt::Debug for Config {
             .field("oauth_explicitly_enabled", &self.oauth_explicitly_enabled)
             .field("mcp_enabled", &self.mcp_enabled)
             .field("printers_enabled", &self.printers_enabled)
+            .field("life_devices_enabled", &self.life_devices_enabled)
             .field("fingerprint_algo_version", &self.fingerprint_algo_version)
             .field("fingerprint_top_k", &self.fingerprint_top_k)
             .field("fingerprint_max_distance", &self.fingerprint_max_distance)
@@ -1053,6 +1061,8 @@ impl Config {
         let mcp_enabled = env_bool("MCP_ENABLED", false);
         // Thermal token printers: opt-in like OAuth/MCP — off, none of their routes exist.
         let printers_enabled = env_bool("PRINTERS_ENABLED", false);
+        // Life-counter devices: opt-in the same way.
+        let life_devices_enabled = env_bool("LIFE_DEVICES_ENABLED", false);
         let fingerprint_algo_version = env_parse::<i32>("FINGERPRINT_ALGO_VERSION").unwrap_or(1);
         let fingerprint_top_k = env_parse::<u32>("FINGERPRINT_TOP_K")
             .filter(|k| *k > 0)
@@ -1146,6 +1156,7 @@ impl Config {
             oauth_explicitly_enabled,
             mcp_enabled,
             printers_enabled,
+            life_devices_enabled,
             fingerprint_algo_version,
             fingerprint_top_k,
             fingerprint_max_distance,

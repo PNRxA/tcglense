@@ -149,7 +149,7 @@ fn spawn_maintenance(
                 }
             }
             prune_oauth(&db).await;
-            prune_printers(&db).await;
+            prune_devices(&db).await;
             match prune_stale_pending_users(&db).await {
                 Ok(n) if n > 0 => {
                     tracing::info!("pruned {n} stale pending (never-completed) accounts")
@@ -165,33 +165,34 @@ fn spawn_maintenance(
     });
 }
 
-/// Bound the thermal-printer tables (`printers::prune`): dead pairings, token-less
-/// printers nobody can collect any more, expired queued jobs' rasters, day-old job rows.
-/// A no-op on empty tables, so the 6-hourly maintenance runs it whatever the flag; while
-/// `PRINTERS_ENABLED` [`spawn_printer_maintenance`] also runs it every few minutes so
-/// queued rasters don't sit in the database for hours.
-async fn prune_printers(db: &DatabaseConnection) {
-    match crate::printers::prune::run(db).await {
+/// Bound the paired-device tables (`devices::prune`): dead pairings, token-less devices
+/// nobody can collect any more, expired queued jobs' rasters, day-old job rows, a life
+/// counter's day-old `change_id`s. A no-op on empty tables, so the 6-hourly maintenance runs
+/// it whatever the flags; while `PRINTERS_ENABLED` or `LIFE_DEVICES_ENABLED`
+/// [`spawn_device_maintenance`] also runs it every few minutes so queued rasters don't sit
+/// in the database for hours.
+async fn prune_devices(db: &DatabaseConnection) {
+    match crate::devices::prune::run(db).await {
         Ok(pruned) => {
-            if pruned != crate::printers::prune::Pruned::default() {
-                tracing::info!(?pruned, "pruned printer pairings and jobs");
+            if pruned != crate::devices::prune::Pruned::default() {
+                tracing::info!(?pruned, "pruned device pairings, jobs and changes");
             }
         }
-        Err(err) => tracing::warn!(error = %err, "failed to prune printer pairings and jobs"),
+        Err(err) => tracing::warn!(error = %err, "failed to prune device pairings and jobs"),
     }
 }
 
-/// The printers' own short-period housekeeping (`PRINTERS_ENABLED` only); see
-/// [`prune_printers`]. Every rule it applies is also enforced where the rows are read, so
+/// The devices' own short-period housekeeping (a device feature on); see
+/// [`prune_devices`]. Every rule it applies is also enforced where the rows are read, so
 /// its period only bounds storage.
-fn spawn_printer_maintenance(db: DatabaseConnection) {
+fn spawn_device_maintenance(db: DatabaseConnection) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(5 * 60));
         // The first tick is immediate; the 6-hourly maintenance already covers boot.
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            prune_printers(&db).await;
+            prune_devices(&db).await;
         }
     });
 }
@@ -782,8 +783,8 @@ pub async fn start(state: &AppState, http: &Client) {
         state.user_rate_limiters.clone(),
     );
 
-    if state.config.printers_enabled {
-        spawn_printer_maintenance(state.db.clone());
+    if state.config.printers_enabled || state.config.life_devices_enabled {
+        spawn_device_maintenance(state.db.clone());
     }
 
     // The play tool's persistence + eviction sweeper: the live tables are in memory (see

@@ -102,6 +102,13 @@ mod m20240101_000099_create_binder_reservations;
 mod m20240101_000100_add_life_events_session_counter_index;
 mod m20240101_000101_create_printer_tables;
 mod m20240101_000102_add_binder_cover_slots;
+mod m20240101_000103_generalise_paired_devices;
+mod m20240101_000104_create_life_device_changes;
+
+// The printer → paired-device rename's data-preservation check, run on SQLite in its own
+// module and on Postgres by `integration_pg.rs`.
+#[cfg(test)]
+pub(crate) use m20240101_000103_generalise_paired_devices::preservation as paired_devices_preservation;
 
 #[cfg(test)]
 pub(crate) use m20240101_000023_consolidate_foil_star_holdings::consolidate_foil_star_holdings;
@@ -214,6 +221,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000100_add_life_events_session_counter_index::Migration),
             Box::new(m20240101_000101_create_printer_tables::Migration),
             Box::new(m20240101_000102_add_binder_cover_slots::Migration),
+            Box::new(m20240101_000103_generalise_paired_devices::Migration),
+            Box::new(m20240101_000104_create_life_device_changes::Migration),
         ]
     }
 }

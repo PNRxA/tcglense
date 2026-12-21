@@ -6,36 +6,19 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    entities::printer,
-    printers::{
-        devices,
-        jobs::{AckStatus, JobRow, PrintJobStatus},
-    },
+    devices::store,
+    entities::paired_device,
+    printers::jobs::{AckStatus, JobRow, PrintJobStatus},
+};
+
+// The pairing shapes are shared by every device kind (same names, so the SPA's generated
+// types are unchanged); re-exported here for the printer handlers.
+pub use crate::handlers::devices::dto::{
+    ApprovePairingRequest, DevicePairRequest, DevicePairResponse, DeviceTokenRequest,
+    PairingPreview, PairingPreviewRequest,
 };
 
 // ---------- Device protocol ----------
-
-/// `POST /api/printers/device/pair` — what the device says about itself (both optional).
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct DevicePairRequest {
-    pub model: Option<String>,
-    pub firmware: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DevicePairResponse {
-    pub device_secret: String,
-    pub user_code: String,
-    pub verification_url: String,
-    pub expires_in: i64,
-    pub interval: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct DeviceTokenRequest {
-    pub device_secret: String,
-}
 
 /// `POST /api/printers/device/token` → `{ "status": "pending" }` or the one-time token.
 #[derive(Debug, Serialize)]
@@ -100,8 +83,8 @@ pub struct PrinterInfo {
 }
 
 impl PrinterInfo {
-    pub fn from_model(model: printer::Model, now: DateTime<Utc>) -> Self {
-        let online = devices::is_online(&model, now);
+    pub fn from_model(model: paired_device::Model, now: DateTime<Utc>) -> Self {
+        let online = store::is_online(&model, now);
         Self {
             id: model.id,
             name: model.name,
@@ -118,33 +101,6 @@ impl PrinterInfo {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PrinterList {
     pub printers: Vec<PrinterInfo>,
-}
-
-/// `POST /api/printers/pairing/preview`.
-#[derive(Debug, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-pub struct PairingPreviewRequest {
-    /// The code the printer shows (`ABCD-EFGH`; case, `-` and spaces ignored).
-    pub code: String,
-}
-
-/// What the approval page shows about the device before the user approves it.
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-pub struct PairingPreview {
-    pub model: Option<String>,
-    pub firmware: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-}
-
-/// `POST /api/printers/pairing/approve`.
-#[derive(Debug, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
-pub struct ApprovePairingRequest {
-    pub code: String,
-    /// 1–40 characters (control and bidi characters are dropped).
-    pub name: String,
 }
 
 /// `PATCH /api/printers/{id}`.
