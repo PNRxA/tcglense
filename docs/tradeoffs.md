@@ -1080,7 +1080,9 @@ page of its own). Two choices to keep:
 
 `PRINTERS_ENABLED` pairs a small ESP32 receipt printer (58 mm, 384 dots — the reference is
 the M5Stack ATOM Printer) to an account so a card's token can be printed — from the SPA, the
-REST API or an AI assistant over MCP. The shape of it (`api/src/printers/`, rules in `invariants.md` § Thermal printers):
+REST API or an AI assistant over MCP. The shape of it (`api/src/printers/`, its pairing on the
+shared paired-device seam `api/src/devices/` — see [Life-counter devices](#life-counter-devices) —
+rules in `invariants.md` § Thermal printers):
 
 - **One renderer, on the server.** A card print is the card re-set for the strip (name and
   cost, the art dithered, type line, rules text, P/T, a set line) — not a shrunken card image,
@@ -1150,6 +1152,61 @@ REST API or an AI assistant over MCP. The shape of it (`api/src/printers/`, rule
   and gets a tight class; the token poll and job routes are sized for several printers
   behind one NAT. Code guessing on the signed-in approve is bounded by the 40-bit code, the
   10-minute life and both limiters.
+
+## Life-counter devices
+
+`LIFE_DEVICES_ENABLED` pairs a physical life counter (a small table device with a knob — the
+reference is the M5Stack Dial) to an account so it can list, start, read and change the
+account's life-counter games. It is the second **paired-device kind** after the thermal printer
+(rules in `invariants.md` § Life-counter devices, wire contract in `api-contracts.md`). The
+calls made, and what each costs:
+
+- **The printer's tables, generalised in place — not sibling tables.** `printers` became
+  `paired_devices` and `printer_pairings` became `device_pairings` (`printer_id` →
+  `device_id`), each with a `kind` column; existing rows are `printer`. Renaming kept every id,
+  so a printer's `printer_id` on the wire, its jobs' foreign key and its token survived with no
+  data copy, and a third kind (a ticker, #854) is an enum variant, not a migration. Sibling
+  `life_devices` / `life_device_pairings` tables would have duplicated the whole pairing
+  machinery or forced it generic over two entity types. The cost: every query must name its
+  kind, or a printer list shows a life counter and a life token resolves on a printer route —
+  answered three ways at once: a per-kind token prefix checked before any lookup, `kind` in every
+  predicate of the one module that queries the tables (`devices/`), and a source-scan test that
+  fails on a query anywhere else; plus cross-kind security tests.
+- **The version is a content digest, not `updated_at` or the newest event id.** A device must
+  tell "changed" from "unchanged" across instances. `updated_at` ties and skews between
+  instances and moves on edits the device doesn't show (commander damage); the newest event id
+  goes *down* on an undo and misses a rename; a stored counter needs every writer to bump it. A
+  SHA-256 over the device's own view of the game changes exactly when that view does, on any
+  instance, with no writer discipline. The signals the life cores fire after their commits only
+  buy latency (the poll re-reads every 5 s anyway). The cost: each poll check re-reads the game
+  (two small indexed queries), and the versions are unordered, so a device can't tell which of
+  two answers is newer — the contract has it discard a poll answer older than a write it adopted.
+- **`change_id` + a table, not in-memory dedupe and not "absolute totals".** A knob turn is sent
+  as a delta (so changes from the app, an assistant or a second device compose instead of
+  overwriting each other), which makes a retry after a lost response dangerous: it would apply
+  twice. The device freezes each coalesced change with an id and resends it verbatim; the server
+  remembers `(device, change_id)` for 24 h in `life_device_changes`, looked up and written in the
+  adjust core's own transaction under the session lock, so apply + remember are atomic and the
+  answer survives a restart and a multi-instance deploy (an in-process map would do neither).
+  The cost: one extra indexed read and insert per device write, a prune, and a 24 h horizon the
+  firmware must respect (it drops a change unsent for 12 h). The SPA still doesn't retry a failed
+  tap commit — it has no idempotency key, and adding one there is a separate change.
+- **Long polling, not a socket.** The device holds one HTTP long poll (≤ 25 s) and writes on a
+  second connection — the printer's precedent, trivial on an ESP32's HTTP client, through any
+  proxy, and multi-instance-safe through the 5 s re-check. A socket would need the play table's
+  registry machinery for a device that changes a few numbers a minute.
+- **Twelve per account.** One unit per seat of the life counter's largest table (12 seats), so a
+  pod can give every player a dial; printers stay at 5. Counted per kind.
+- **Life only, no undo, no finish, no counters (v1).** A knob is good at "−3"; undo needs a
+  history list, finishing needs a winner picker, commander damage needs a source — all better on
+  a phone. The device's view omits what it can't change, which is also what keeps the version
+  from moving on things the device doesn't show. The game slug is fixed to `mtg` server-side
+  (the reference firmware's only game); a `?game=` is reserved.
+- **The web view polls only when the flag is on.** The live game had no background refresh (a
+  read in flight could clobber a just-committed total). With a device able to change the game,
+  it now re-reads every 5 s — only when devices are enabled on the server, the page is visible,
+  the game is active and no tap is pending or committing, and each commit cancels a read in
+  flight first. Off by default, so a deployment without devices pays nothing.
 
 ## Rate limiting & anti-abuse
 
