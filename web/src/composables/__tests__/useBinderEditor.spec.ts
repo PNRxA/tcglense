@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { computed, defineComponent, h, ref } from 'vue'
+import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useBinderEditor } from '@/composables/useBinderEditor'
 
@@ -96,7 +96,9 @@ describe('useBinderEditor insert mode', () => {
     mocks.arrange.mockResolvedValue({})
     const editor = setup()
     editor.moveMode.value = 'insert'
-    expect(localStorage.getItem('tcglense_binder_move_mode')).toBeNull()
+    // The setter reaches the store, which persists it (its watch flushes before the next tick).
+    await nextTick()
+    expect(localStorage.getItem('tcglense_binder_move_mode')).toBe('insert')
     editor.pickUp(9)
     await editor.drop(2)
     expect(mocks.arrange).toHaveBeenCalledWith({

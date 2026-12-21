@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { plural, shareOf } from '@/lib/commanderStats'
+import { shareOf } from '@/lib/commanderStats'
+import { plural } from '@/lib/plural'
 
 // New commanders per year of first printing, as a column per year (the deck curve's strip
 // idiom, `DeckStatBars`), for whatever the page has picked — one identity, or all of them.

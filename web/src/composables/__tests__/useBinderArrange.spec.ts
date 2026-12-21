@@ -287,3 +287,36 @@ describe('removal and compaction', () => {
     expect(arrange.notice.value).toBe('Closed 8 empty pockets — 3 cards and gaps moved back.')
   })
 })
+
+describe('messages and reach', () => {
+  it('leaving (or entering) ends the last line, a notice or a refusal', async () => {
+    mocks.arrange.mockRejectedValueOnce(new ApiError('Slot 3 is in the way.', 409))
+    const arrange = setup()
+    arrange.startShift(4)
+    await arrange.land(2)
+    expect(arrange.error.value).toBe('Slot 3 is in the way.')
+    arrange.leave()
+    expect(arrange.error.value).toBe('')
+    mocks.arrange.mockResolvedValueOnce(answer({ moved: 1 }))
+    await arrange.insertPocketAt(4)
+    expect(arrange.notice.value).toBe('Added an empty pocket at slot 5.')
+    arrange.enter()
+    expect(arrange.notice.value).toBe('')
+  })
+
+  it('reaches the furthest landing while a target is picked', () => {
+    const arrange = setup()
+    expect(arrange.reach.value).toBeNull()
+    // The last card is at 12: from 4 it may start as far as 1079 - (12 - 4).
+    arrange.startShift(4)
+    expect(arrange.reach.value).toBe(1079 - 8)
+    expect(arrange.landingAt(1079 - 8)?.label).toBe('Shift here')
+    arrange.cancelTarget()
+    expect(arrange.reach.value).toBeNull()
+    arrange.enter()
+    arrange.toggle(0)
+    arrange.toggle(1)
+    arrange.startBlockMove()
+    expect(arrange.reach.value).toBe(1078)
+  })
+})

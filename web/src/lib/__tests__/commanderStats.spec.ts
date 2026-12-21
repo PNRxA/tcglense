@@ -10,7 +10,6 @@ import {
   identityLabel,
   identityName,
   identityPips,
-  plural,
   rankLabel,
   shareOf,
   totalByYear,
@@ -84,8 +83,6 @@ describe('commander landscape helpers', () => {
     expect(bracketTagLabel('S')).toBe('S')
     expect(bracketTagLabel(null)).toBe('Untagged')
     expect(rankLabel(1204)).toBe('#1,204')
-    expect(plural(1, 'combo')).toBe('1 combo')
-    expect(plural(2500, 'combo')).toBe('2,500 combos')
   })
 
   it('agrees the verb with the count in the banned and undated notes', () => {

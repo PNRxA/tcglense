@@ -14,6 +14,7 @@ import type {
   BinderImportStart,
 } from '@/lib/api'
 import { pageOf } from '@/lib/binderPages'
+import { plural } from '@/lib/plural'
 
 export type BinderImportKind = 'set' | 'product'
 
@@ -80,10 +81,6 @@ export function importSpec(
   if (gapsApply(form, ctx) && form.leaveGaps) spec.leave_gaps = true
   if (!ctx.empty) spec.start = form.start
   return spec
-}
-
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n.toLocaleString()} ${n === 1 ? one : many}`
 }
 
 /** "pages 3–5" / "page 3" — the 1-based pages `count` slots from `start` span. */

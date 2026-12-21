@@ -25,7 +25,11 @@ import type { SlotLanding } from '@/lib/binderArrange'
 // whole binder is already loaded). While something is being placed, `landing` says what each
 // pocket offers (`BinderSlotCell`'s overlay); in rearrange mode (`selecting`) the page pockets
 // toggle their selection and the cover's are locked — it isn't part of the page order, which a
-// line under it says. The pockets on show are exposed (`visiblePositions`) for "Select page".
+// line under it says. In rearrange mode and while a rearranging landing spot is picked
+// (`picking`) a page pocket's own controls are frozen, so nothing but a landing overlay (or the
+// selection toggle) acts — no menu, add button or drag can drop a selection. While a landing
+// spot is picked, `reach` (its furthest landing slot) keeps the pages up to it reachable. The
+// pockets on show are exposed (`visiblePositions`) for "Select page".
 const props = defineProps<{
   game: string
   binder: Pick<
@@ -44,6 +48,8 @@ const props = defineProps<{
   selected?: ReadonlySet<number>
   /** A landing spot is being picked: selection holds still (still shown) until it lands. */
   picking?: boolean
+  /** The furthest page slot a landing spot being picked may take (none = the usual pages). */
+  reach?: number | null
 }>()
 const emit = defineEmits<{
   add: [position: number]
@@ -80,6 +86,7 @@ const pages = useBinderPages({
   cols: computed(() => props.binder.cols),
   coverSlots: computed(() => props.binder.cover_slots),
   positions: computed(() => usedPositions(props.binder)),
+  reach: computed(() => props.reach ?? null),
 })
 
 // A page's width follows its column count (few columns would otherwise make huge cards), and
@@ -156,6 +163,7 @@ defineExpose({
             :busy="busy"
             :owned="owned?.get(position)"
             :selectable="selecting && !picking"
+            :frozen="selecting || picking"
             :selected="selected?.has(position)"
             @add="emit('add', $event)"
             @remove="emit('remove', $event)"

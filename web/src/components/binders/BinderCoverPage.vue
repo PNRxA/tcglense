@@ -23,8 +23,9 @@ import type { SlotLanding } from '@/lib/binderArrange'
 // pockets laid out by `coverColumns`. The pockets are the pages' own `BinderSlotCell`, so add,
 // remove, pick up, drag, drop, a reserved gap (fill / reserve for another / clear — a cover
 // pocket is reserved only by its explicit position), the "you own" chip and the
-// not-in-collection badge work here unchanged. Sized near one page of the binder so turning to page 1 doesn't jump, but grown
-// when a small page would leave its pockets unreadable (`coverFootprint`).
+// not-in-collection badge work here unchanged. Sized near one page of the binder so turning to
+// page 1 doesn't jump, but grown when a small page would leave its pockets unreadable
+// (`coverFootprint`).
 const props = defineProps<{
   game: string
   binder: Pick<BinderDetail, 'name' | 'color' | 'rows' | 'cols' | 'cover_slots'>

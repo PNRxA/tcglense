@@ -342,4 +342,18 @@ describe('BinderSlotCell', () => {
     expect(wrapper.find('[data-select]').exists()).toBe(false)
     expect(wrapper.get('[inert]').classes()).toContain('opacity-50')
   })
+
+  it('frozen while a landing spot is picked: only the landing overlay acts', async () => {
+    const wrapper = await render({ pocket: pocket(), frozen: true, selected: true })
+    // Not dimmed, but nothing under it is reachable or draggable.
+    const inert = wrapper.get('[inert]')
+    expect(inert.classes()).not.toContain('opacity-50')
+    expect(inert.find('[aria-label="Sol Ring — Slot 5, actions"]').exists()).toBe(true)
+    expect(wrapper.get('[draggable]').attributes('draggable')).toBe('false')
+    await wrapper.get('[draggable]').trigger('dragstart')
+    expect(wrapper.emitted('dragStart')).toBeUndefined()
+    await wrapper.setProps({ landing: { label: 'Shift here', aria: 'Shift here — Slot 5' } })
+    await wrapper.get('[data-landing]').trigger('click')
+    expect(wrapper.emitted('drop')).toEqual([[4]])
+  })
 })

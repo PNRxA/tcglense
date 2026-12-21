@@ -26,13 +26,14 @@ import { isCoverPosition } from '@/lib/binderPages'
 // target, a selected block's), the spread hands each pocket its `landing` — the word and the
 // accessible name of what a click there does (swap, move, insert, shift) — and a click lands it.
 // In rearrange mode a page pocket is `selectable`: one button over the whole pocket toggles it
-// (`aria-pressed`, a ring and a check when `selected`), and nothing under it reacts; a cover
-// pocket is `locked` then (dimmed, inert). `missing_from_collection` (owner's linked binder only) gets the warning badge. Public
-// binders pass `readonly`: a filled pocket is just a link to the card (`CardModalLink` — the
-// modal on a plain click, the card page as its href) — and, for a signed-in visitor, `owned`
-// (the visitor's own collection, `useBinderOwnership`) adds the `success` "You own N" chip when
-// they hold the printing (one line, input-transparent like the other badges, so a tap reaches
-// the card link — which carries the ownership tooltip).
+// (`aria-pressed`, a ring and a check when `selected`), and nothing under it reacts; while a
+// landing spot is being picked it is `frozen` (inert, not dimmed — only a landing overlay acts);
+// a cover pocket is `locked` then (dimmed, inert). `missing_from_collection` (owner's linked
+// binder only) gets the warning badge. Public binders pass `readonly`: a filled pocket is just a
+// link to the card (`CardModalLink` — the modal on a plain click, the card page as its href) —
+// and, for a signed-in visitor, `owned` (the visitor's own collection, `useBinderOwnership`)
+// adds the `success` "You own N" chip when they hold the printing (one line, input-transparent
+// like the other badges, so a tap reaches the card link — which carries the ownership tooltip).
 // Reserved (a gap — an import's, or one the owner reserved; owner only — the public read
 // carries none, so never an `owned` chip): a dimmed, greyed ghost of the card it waits for, in
 // a dashed pocket, numbered — its menu places that card here (the normal placement flow), puts
@@ -57,6 +58,9 @@ const props = defineProps<{
   selected?: boolean
   /** Rearrange mode on a pocket that can't be selected (the cover): dimmed and inert. */
   locked?: boolean
+  /** A rearranging landing spot is being picked: the contents are inert (no menu, add button
+   * or drag) but not dimmed — only the landing overlay, where there is one, takes a click. */
+  frozen?: boolean
   /** The viewer's copies of this slot's printing (someone else's public binder only). */
   owned?: SlotOwnership
 }>()
@@ -93,8 +97,9 @@ const isSource = computed(() => props.moving != null && props.moving === props.p
 // "Slot 4" on a page, "Cover pocket 2" on the front cover (a negative position).
 const label = computed(() => slotTitle(props.position))
 const arrangeable = computed(() => !isCoverPosition(props.position))
-// Nothing under the selection button (or a locked pocket) takes a click, a key or a drag.
-const inert = computed(() => props.selectable || props.locked)
+// Nothing under the selection button (or a locked or frozen pocket) takes a click, a key or a
+// drag.
+const inert = computed(() => props.selectable || props.locked || props.frozen)
 const selectAria = computed(() => {
   const what = props.pocket
     ? (card.value?.name ?? 'Missing card')

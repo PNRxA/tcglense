@@ -36,6 +36,7 @@ import { useBinderArrange } from '@/composables/useBinderArrange'
 import { useBinderEditor } from '@/composables/useBinderEditor'
 import type { BinderPickerMode } from '@/composables/useBinderGapReserve'
 import { useBinderReservations } from '@/composables/useBinderReservations'
+import { useLatestMessage } from '@/composables/useLatestMessage'
 import type { ImportBinderResponse } from '@/lib/api'
 import { moveLanding } from '@/lib/binderArrange'
 import { pageOf, pageQueryValue } from '@/lib/binderPages'
@@ -48,7 +49,8 @@ import { usePageMeta } from '@/lib/seo'
 // gap's "Reserve for another card" at that pocket, the cover's included); moving, removing,
 // editing and deleting are `useBinderEditor`'s; gaps (an import's or reserved by hand, the
 // cover's included: fill one, fill every one the collection can — `BinderFillGaps` — and
-// clear) are `useBinderReservations`'; a finished import turns to the page it starts on.
+// clear) are `useBinderReservations`'; a finished import turns to the page it starts on. The one
+// status line under the toolbar is whichever of those flows spoke last (`useLatestMessage`).
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
 const binderId = computed(() => Number(props.id))
@@ -88,13 +90,21 @@ function land(position: number) {
 const spread = ref<InstanceType<typeof BinderSpread> | null>(null)
 
 const gaps = useBinderReservations(game, binder)
+const status = useLatestMessage([
+  { error: () => editor.slotError.value, busy: () => editor.slotBusy.value },
+  {
+    error: () => arrange.error.value,
+    notice: () => arrange.notice.value,
+    busy: () => arrange.busy.value,
+  },
+  { error: () => gaps.error.value, notice: () => gaps.notice.value, busy: () => gaps.busy.value },
+])
 const importOpen = ref(false)
-const importNotice = ref('')
 const route = useRoute()
 const router = useRouter()
 function onImported({ plan, binder: b }: ImportBinderResponse) {
   const gapsLeft = plan.reserved > 0 ? `, ${plan.reserved} gaps left` : ''
-  importNotice.value = `Imported ${plan.placed} cards from ${plan.source_name}${gapsLeft}.`
+  status.say(`Imported ${plan.placed} cards from ${plan.source_name}${gapsLeft}.`)
   // An import never lands on the cover, so this is a page (an explicit `?page=1` when the
   // binder opens on its cover).
   const page = pageQueryValue(pageOf(plan.start_position, b.rows, b.cols), b.cover_slots)
@@ -202,18 +212,12 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         @done="arrange.leave"
       />
       <p
-        v-if="editor.slotError.value || arrange.error.value || gaps.error.value"
-        class="text-destructive mb-3 text-sm"
+        v-if="status.message.value"
+        :class="status.message.value.tone === 'error' ? 'text-destructive' : 'text-success'"
+        class="mb-3 text-sm"
         aria-live="polite"
       >
-        {{ editor.slotError.value || arrange.error.value || gaps.error.value }}
-      </p>
-      <p
-        v-else-if="arrange.notice.value || gaps.notice.value || importNotice"
-        class="text-success mb-3 text-sm"
-        aria-live="polite"
-      >
-        {{ arrange.notice.value || gaps.notice.value || importNotice }}
+        {{ status.message.value.text }}
       </p>
 
       <BinderSpread
@@ -226,6 +230,7 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         :selecting="arrange.active.value"
         :selected="arrange.selected.value"
         :picking="!!arrange.target.value"
+        :reach="arrange.reach.value"
         @add="openPicker"
         @remove="editor.removeAt"
         @pick-up="pickUp"

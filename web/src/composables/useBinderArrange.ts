@@ -7,6 +7,8 @@ import {
   arrangeOccupancy,
   blockLanding,
   emptyPocketCount,
+  furthestBlockLanding,
+  furthestShiftLanding,
   removeConfirmTitle,
   shiftLanding,
   sortedPositions,
@@ -72,11 +74,17 @@ export function useBinderArrange(
     selected.value = new Set()
     anchor.value = null
   }
+  /** Entering or leaving ends what the last rearrangement said: an old line never outlives it. */
+  function clearMessages() {
+    notice.value = ''
+    error.value = ''
+  }
   function enter() {
     options.onStart?.()
     target.value = null
     confirm.value = null
     clearSelection()
+    clearMessages()
     active.value = true
   }
   function leave() {
@@ -84,6 +92,7 @@ export function useBinderArrange(
     target.value = null
     confirm.value = null
     clearSelection()
+    clearMessages()
   }
   function toggleMode() {
     if (active.value) leave()
@@ -117,6 +126,14 @@ export function useBinderArrange(
   function cancelTarget() {
     target.value = null
   }
+  /** The furthest page slot the target being picked may land on (none = no target): the pages
+   * up to it stay reachable while picking, so a far landing is one turn away, not several. */
+  const reach = computed(() => {
+    const t = target.value
+    if (!t) return null
+    if (t.kind === 'shift') return furthestShiftLanding(occupancy.value, t.from)
+    return furthestBlockLanding(selected.value.size)
+  })
   /** The landing spot `position` offers for the target being picked, if any. */
   function landingAt(position: number): SlotLanding | null {
     const t = target.value
@@ -233,6 +250,7 @@ export function useBinderArrange(
     summary,
     emptyCount,
     target,
+    reach,
     confirm,
     notice,
     error,

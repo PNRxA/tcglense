@@ -58,6 +58,18 @@ describe('binderPages', () => {
     expect(pageCount([BINDER_MAX_SLOTS - 1], 6, 6)).toBe(30)
   })
 
+  it('reaches as far as a landing spot being picked, within the cap', () => {
+    // Without a reach (or one inside the usual pages) nothing changes.
+    expect(pageCount([0, 20], 3, 3, null)).toBe(4)
+    expect(pageCount([0, 20], 3, 3, 30)).toBe(4)
+    // Slot 80 sits on page 9 (0-based 8).
+    expect(pageCount([0, 20], 3, 3, 80)).toBe(9)
+    expect(pageCount([], 3, 3, 9)).toBe(2)
+    expect(pageCount([0], 3, 3, BINDER_MAX_SLOTS - 1)).toBe(120)
+    expect(pageCount([0], 3, 3, 99_999)).toBe(120)
+    expect(pageCount([0], 3, 3, -1)).toBe(2)
+  })
+
   it('counts the pages holding cards, the capped last page included', () => {
     expect(filledPageCount([], 3, 3)).toBe(1)
     expect(filledPageCount([0], 3, 3)).toBe(1)

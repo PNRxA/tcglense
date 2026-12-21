@@ -5,6 +5,7 @@
 
 import type { CommanderIdentity } from '@/lib/api'
 import { colorLettersToText } from '@/lib/mana'
+import { plural } from '@/lib/plural'
 import { statsPagePath } from '@/lib/statsPages'
 
 /** The page's path for a game — the canonical URL (the page has no view state). */
@@ -139,11 +140,6 @@ export function bracketTagLabel(tag: string | null): string {
 /** `#1,204` — an EDHREC rank as the lists print it. */
 export function rankLabel(rank: number): string {
   return `#${rank.toLocaleString('en-US')}`
-}
-
-/** "1 commander" / "3 commanders". */
-export function plural(count: number, one: string, many = `${one}s`): string {
-  return `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
 }
 
 /** "is" for one, "are" for any other count — the verb that follows a counted noun. */

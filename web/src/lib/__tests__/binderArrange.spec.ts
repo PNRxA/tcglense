@@ -9,6 +9,8 @@ import {
   compactConfirmTitle,
   describeSummary,
   emptyPocketCount,
+  furthestBlockLanding,
+  furthestShiftLanding,
   isBinderMoveMode,
   lastOccupied,
   moveLanding,
@@ -74,6 +76,25 @@ describe('canShiftTo', () => {
     expect(canShiftTo(o, 3, 3 + (BINDER_MAX_SLOTS - 8))).toBe(false)
     // Nothing after `from`: a no-op the server accepts.
     expect(canShiftTo(o, 20, 30)).toBe(true)
+  })
+})
+
+describe('furthest landings', () => {
+  it("a shift's is where the last card or gap lands on the last slot", () => {
+    const o = occ([2, 3, 6], [8])
+    const far = furthestShiftLanding(o, 3)!
+    expect(far).toBe(3 + (BINDER_MAX_SLOTS - 1 - 8))
+    expect(canShiftTo(o, 3, far)).toBe(true)
+    expect(canShiftTo(o, 3, far + 1)).toBe(false)
+    // Nothing at or after `from`, or the cover: nothing to reach for.
+    expect(furthestShiftLanding(o, 9)).toBeNull()
+    expect(furthestShiftLanding(o, -1)).toBeNull()
+  })
+  it("a block's is where its last pocket lands on the last slot", () => {
+    expect(furthestBlockLanding(3)).toBe(BINDER_MAX_SLOTS - 3)
+    expect(canBlockLand(3, furthestBlockLanding(3)!)).toBe(true)
+    expect(canBlockLand(3, furthestBlockLanding(3)! + 1)).toBe(false)
+    expect(furthestBlockLanding(0)).toBeNull()
   })
 })
 

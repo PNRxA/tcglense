@@ -146,7 +146,10 @@ export function useBinderEditor(game: Ref<string>, binder: Ref<BinderDetail | un
     cancelMove,
     drop,
     removeAt,
-    slotBusy: computed(() => move.isPending.value || arrange.isPending.value),
+    /** A slot write is in flight (a move, an insert or a removal). */
+    slotBusy: computed(
+      () => move.isPending.value || arrange.isPending.value || remove.isPending.value,
+    ),
     editOpen,
     editError,
     editPending: update.isPending,

@@ -8,6 +8,7 @@
 
 import type { BinderDetail } from '@/lib/api'
 import { BINDER_MAX_SLOTS, isCoverPosition, slotName } from '@/lib/binderPages'
+import { plural } from '@/lib/plural'
 
 /** What sits in the binder's page slots: copies and reserved gaps (cover pockets left out). */
 export interface ArrangeOccupancy {
@@ -51,6 +52,15 @@ export function canShiftTo(occ: ArrangeOccupancy, from: number, to: number): boo
   return last < 0 || last + (to - from) < BINDER_MAX_SLOTS
 }
 
+/** The furthest slot a shift of everything at `from` and after may start at (`canShiftTo`'s
+ * rightward bound: the last card or gap lands on the binder's last slot), or `null` when nothing
+ * sits at or after `from` (nothing to shift). */
+export function furthestShiftLanding(occ: ArrangeOccupancy, from: number): number | null {
+  const last = lastOccupied(occ, from)
+  if (from < 0 || last < 0) return null
+  return BINDER_MAX_SLOTS - 1 - (last - from)
+}
+
 /** Empty pockets at or after `from` before the last card or gap — what "Close empty pockets"
  * closes. */
 export function emptyPocketCount(occ: ArrangeOccupancy, from = 0): number {
@@ -63,6 +73,12 @@ export function emptyPocketCount(occ: ArrangeOccupancy, from = 0): number {
 /** Whether a block of `size` pockets may land with its first on `to`. */
 export function canBlockLand(size: number, to: number): boolean {
   return size > 0 && to >= 0 && to + size <= BINDER_MAX_SLOTS
+}
+
+/** The furthest slot a block of `size` pockets may land its first on (`canBlockLand`), or
+ * `null` for an empty block. */
+export function furthestBlockLanding(size: number): number | null {
+  return size > 0 ? BINDER_MAX_SLOTS - size : null
 }
 
 /** Every page slot from `a` to `b`, both included, ascending. */
@@ -131,10 +147,6 @@ export function summarize(occ: ArrangeOccupancy, positions: Iterable<number>): S
 /** The selection's positions, ascending (the order an op sends them in). */
 export function sortedPositions(selected: Iterable<number>): number[] {
   return [...selected].sort((a, b) => a - b)
-}
-
-export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`
 }
 
 /** "2 cards, 1 gap and 3 empty pockets" — the parts that aren't zero; "nothing" when none is. */

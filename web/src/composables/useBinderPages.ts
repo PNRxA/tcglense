@@ -28,6 +28,10 @@ export interface BinderPagesInput {
    * has loaded: the `?page=` deep link is read at setup and clamped against this count (the
    * views render the spread only after their query resolves, so it is never a placeholder). */
   positions: Ref<number[]>
+  /** A page slot that must stay reachable past those pages — while a landing spot is being
+   * picked, the furthest one it may take (`pageCount`'s `reach`); absent or null = none. Only
+   * the count of pages offered changes; the page maths are the same. */
+  reach?: Ref<number | null>
 }
 
 /** Wide enough for two pages of cards side by side. */
@@ -48,7 +52,14 @@ export function useBinderPages(input: BinderPagesInput) {
   const perView = computed(() => (wide.value ? 2 : 1))
 
   const hasCover = computed(() => input.coverSlots.value > 0)
-  const count = computed(() => pageCount(input.positions.value, input.rows.value, input.cols.value))
+  const count = computed(() =>
+    pageCount(
+      input.positions.value,
+      input.rows.value,
+      input.cols.value,
+      input.reach?.value ?? null,
+    ),
+  )
   /** The page asked for: 0-based, or `COVER_PAGE`. */
   const page = ref(pageFromQuery(route.query.page, input.coverSlots.value))
 

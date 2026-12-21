@@ -2,7 +2,8 @@
 import { computed } from 'vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import type { CommanderCounts } from '@/lib/api'
-import { identityName, plural, totalByYear } from '@/lib/commanderStats'
+import { identityName, totalByYear } from '@/lib/commanderStats'
+import { plural } from '@/lib/plural'
 
 // The landscape's headline tiles — how many commanders there are, how many arrived in the
 // latest year, and the identity with the most — and, under them, exactly what was counted:

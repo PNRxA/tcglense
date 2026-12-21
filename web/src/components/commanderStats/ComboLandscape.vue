@@ -8,9 +8,9 @@ import {
   groupByColours,
   identityKey,
   identityName,
-  plural,
   shareOf,
 } from '@/lib/commanderStats'
+import { plural } from '@/lib/plural'
 
 // The Commander Spellbook combo database's shape: how many combos each colour identity holds,
 // how upstream tags them by bracket, and the cards that are pieces of the most combos.
