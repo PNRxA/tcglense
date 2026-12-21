@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { BYTES_PER_ROW, PRINT_WIDTH, decodeBase64, unpackRaster } from '../raster'
+import { decodeBase64 } from '@/lib/grayImage'
+import { BYTES_PER_ROW, PRINT_WIDTH, bitmapToGray, unpackRaster } from '../raster'
 
 function b64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
@@ -23,6 +24,13 @@ describe('unpackRaster', () => {
     expect(() => unpackRaster({ width: PRINT_WIDTH, height: 2, raster: b64(bytes) })).toThrow(
       /size mismatch/,
     )
+  })
+})
+
+describe('bitmapToGray', () => {
+  it('paints dots black on white', () => {
+    const image = bitmapToGray({ width: 2, height: 1, bits: new Uint8Array([1, 0]) })
+    expect(image).toEqual({ width: 2, height: 1, gray: new Uint8Array([0, 255]) })
   })
 })
 

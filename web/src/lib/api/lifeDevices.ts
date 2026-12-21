@@ -1,5 +1,5 @@
 import { request } from './client'
-import { makeDevicePairingApi } from './devicePairing'
+import { makePairedDeviceApi } from './devicePairing'
 import type { LifeDeviceInfo, LifeDeviceList } from './generated'
 
 // ---------- Life-counter devices (per-user) ----------
@@ -19,13 +19,13 @@ export type LifeDevice = LifeDeviceInfo
 /** Most life counters one account may pair (a further approval is a 422). */
 export const MAX_LIFE_DEVICES = 12
 
-const pairing = makeDevicePairingApi<LifeDevice>('/api/life-devices')
+const device = makePairedDeviceApi<LifeDevice>('/api/life-devices')
 
 /** What a life counter's pairing code would pair (generic 404 when unknown / expired / used). */
-export const previewLifeDevicePairing = pairing.previewPairing
+export const previewLifeDevicePairing = device.previewPairing
 
 /** Approve a life counter's pairing code under a name; resolves to the new device. */
-export const approveLifeDevicePairing = pairing.approvePairing
+export const approveLifeDevicePairing = device.approvePairing
 
 /** The signed-in user's paired life counters, oldest first. */
 export function listLifeDevices(token: string): Promise<LifeDeviceList> {
@@ -33,15 +33,7 @@ export function listLifeDevices(token: string): Promise<LifeDeviceList> {
 }
 
 /** Rename a life counter. */
-export function renameLifeDevice(token: string, id: number, name: string): Promise<LifeDevice> {
-  return request<LifeDevice>(`/api/life-devices/${id}`, {
-    method: 'PATCH',
-    token,
-    body: { name },
-  })
-}
+export const renameLifeDevice = device.rename
 
 /** Unpair a life counter: its credential dies at once. The account's games are untouched. */
-export function unpairLifeDevice(token: string, id: number): Promise<void> {
-  return request<void>(`/api/life-devices/${id}`, { method: 'DELETE', token })
-}
+export const unpairLifeDevice = device.unpair

@@ -8,6 +8,7 @@ import CardPriceSummary from '@/components/cards/CardPriceSummary.vue'
 import CollectionControls from '@/components/collection/CollectionControls.vue'
 import SetPriceAlertButton from '@/components/alerts/SetPriceAlertButton.vue'
 import PrintCardButton from '@/components/printers/PrintCardButton.vue'
+import SendToDisplayButton from '@/components/cardDisplays/SendToDisplayButton.vue'
 import CardLegalities from '@/components/cards/CardLegalities.vue'
 import CardTags from '@/components/cards/CardTags.vue'
 import CardPrints from '@/components/cards/CardPrints.vue'
@@ -198,6 +199,9 @@ const alertFinishes = computed<AlertFinish[]>(() => cardAlertFinishes(card.value
             <!-- Print this card on a paired thermal printer. Renders nothing unless the
                  signed-in user has at least one printer (and the server has printers on). -->
             <PrintCardButton :game="game" :card="card" />
+
+            <!-- …or show it on a paired e-paper display, on the same terms. -->
+            <SendToDisplayButton :game="game" :card="card" />
 
             <!-- Track how many copies you own (signed-in users). -->
             <CollectionControls :game="game" :card="card" />

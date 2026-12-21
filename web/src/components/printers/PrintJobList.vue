@@ -4,7 +4,8 @@ import { X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import PrintJobStatusChip from '@/components/printers/PrintJobStatusChip.vue'
 import { useCancelPrintJobMutation, usePrintJobsQuery } from '@/composables/printerQueries'
-import { cancelErrorMessage, timeAgo } from '@/lib/printers'
+import { timeAgo } from '@/lib/devices'
+import { cancelErrorMessage } from '@/lib/printers'
 
 // One printer's recent jobs (newest first, ≤ 50 from the API; the first few shown, the rest
 // behind "Show all"), each with its status chip and — while still queued — a cancel button.

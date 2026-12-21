@@ -44,6 +44,7 @@ describe('App', () => {
       mcp_url: null,
       printers_enabled: false,
       life_devices_enabled: false,
+      card_displays_enabled: false,
     })
   })
 
@@ -148,6 +149,7 @@ describe('App', () => {
       mcp_url: null,
       printers_enabled: false,
       life_devices_enabled: false,
+      card_displays_enabled: false,
     })
     const router = makeRouter()
     await router.push('/')

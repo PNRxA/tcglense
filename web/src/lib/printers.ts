@@ -1,17 +1,10 @@
-import { ApiError, type PrintJobStatus, type Printer } from '@/lib/api'
+import { ApiError, type PrintJobStatus } from '@/lib/api'
 import { devicePairingErrorMessage } from '@/lib/devicePairing'
+import { MUTED_CHIP, type StatusChip } from '@/lib/devices'
 
 // Presentation rules for the thermal-printer pages — pure, so they're unit-tested apart from
-// the views: job-status chips (design tokens only), last-seen wording, and the readable
-// messages for the API's refusals.
-
-export interface StatusChip {
-  label: string
-  /** Chip classes over the status tokens (`bg-<token>/15 text-<token>`), never palette classes. */
-  classes: string
-}
-
-const MUTED_CHIP = 'bg-muted text-muted-foreground'
+// the views: job-status chips (design tokens only) and the readable messages for the API's
+// refusals. What every paired-device kind words alike (last seen, model line) is `lib/devices.ts`.
 
 export const JOB_STATUS_CHIPS: Readonly<Record<PrintJobStatus, StatusChip>> = {
   queued: { label: 'Queued', classes: 'bg-info/15 text-info' },
@@ -25,48 +18,6 @@ export const JOB_STATUS_CHIPS: Readonly<Record<PrintJobStatus, StatusChip>> = {
 /** The chip for a job status (an unknown future status reads as itself, muted). */
 export function jobStatusChip(status: string): StatusChip {
   return JOB_STATUS_CHIPS[status as PrintJobStatus] ?? { label: status, classes: MUTED_CHIP }
-}
-
-/** A compact "how long ago" for a timestamp (`just now`, `5 min ago`, `3 h ago`, a date). */
-export function timeAgo(iso: string | null, now: number = Date.now()): string | null {
-  if (!iso) return null
-  const then = new Date(iso).getTime()
-  if (Number.isNaN(then)) return null
-  const seconds = Math.max(0, Math.round((now - then) / 1000))
-  if (seconds < 60) return 'just now'
-  const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes} min ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `${hours} h ago`
-  return new Date(then).toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  })
-}
-
-/** The printer's connection line: online, when it was last seen, or never. */
-export function printerPresence(
-  printer: Pick<Printer, 'online' | 'last_seen_at'>,
-  now?: number,
-): StatusChip & { detail: string | null } {
-  if (printer.online)
-    return { label: 'Online', classes: 'bg-success/15 text-success', detail: null }
-  const ago = timeAgo(printer.last_seen_at, now)
-  return {
-    label: 'Offline',
-    classes: MUTED_CHIP,
-    detail: ago ? `Last seen ${ago}` : 'Not connected yet',
-  }
-}
-
-/** "ATOM Printer · firmware 0.1.0" — whatever the device reported, or null. */
-export function printerModelLine(printer: Pick<Printer, 'model' | 'firmware'>): string | null {
-  const parts = [
-    printer.model ?? null,
-    printer.firmware ? `firmware ${printer.firmware}` : null,
-  ].filter((part): part is string => Boolean(part))
-  return parts.length ? parts.join(' · ') : null
 }
 
 /** Why queueing a print failed, in words a person can act on. */

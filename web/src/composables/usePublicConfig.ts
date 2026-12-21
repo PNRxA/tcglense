@@ -66,3 +66,14 @@ export function useLifeDevicesEnabled() {
   const query = usePublicConfigQuery()
   return computed(() => query.data.value?.life_devices_enabled === true)
 }
+
+/**
+ * Whether this deployment serves the card-display routes (`card_displays_enabled`). Same
+ * semantics as `usePrintersEnabled`: `false` until the config answers, and on a failed or older
+ * (field-less) config — so no display query fires, and no link or "Send to display" button
+ * shows, on a server that would 404 them.
+ */
+export function useCardDisplaysEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.card_displays_enabled === true)
+}

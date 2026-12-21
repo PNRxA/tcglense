@@ -3,8 +3,10 @@
 // decodes a packed raster and paints it. 1 bit per pixel, row-major, MSB = leftmost pixel,
 // 1 = black, exactly 384 dots (48 bytes) a row and `48 × height` bytes in all.
 //
-// Pure (typed arrays in and out) so it runs under vitest without a DOM; `paintBitmap` is the
-// one canvas call, kept beside it so the preview component stays a template.
+// Pure (typed arrays in and out) so it runs under vitest without a DOM; the canvas call is
+// `lib/grayImage.ts`'s.
+
+import { decodeBase64, type GrayImage } from '@/lib/grayImage'
 
 /** Printable width in dots. */
 export const PRINT_WIDTH = 384
@@ -23,14 +25,6 @@ export interface WireRaster {
   width: number
   height: number
   raster: string
-}
-
-/** Standard (RFC 4648) base64 to bytes. */
-export function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes
 }
 
 /**
@@ -54,20 +48,7 @@ export function unpackRaster(wire: WireRaster): Bitmap {
   return { width, height, bits }
 }
 
-/** Draw a 1-bit bitmap onto a canvas (black on white), one canvas pixel per dot. */
-export function paintBitmap(canvas: HTMLCanvasElement, bitmap: Bitmap): void {
-  canvas.width = bitmap.width
-  canvas.height = bitmap.height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return
-  const image = ctx.createImageData(bitmap.width, bitmap.height)
-  for (let i = 0; i < bitmap.bits.length; i++) {
-    const v = bitmap.bits[i] ? 0 : 255
-    const o = i * 4
-    image.data[o] = v
-    image.data[o + 1] = v
-    image.data[o + 2] = v
-    image.data[o + 3] = 255
-  }
-  ctx.putImageData(image, 0, 0)
+/** A bitmap as the greyscale image the preview canvas paints (black dots on white paper). */
+export function bitmapToGray({ width, height, bits }: Bitmap): GrayImage {
+  return { width, height, gray: bits.map((bit) => (bit ? 0 : 255)) }
 }

@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue'
+import { ref, type Ref } from 'vue'
 import { MAX_PRINT_COPIES, type Printer, type PrintCardResponse, type SlipRequest } from '@/lib/api'
 import { printErrorMessage } from '@/lib/printers'
 import {
@@ -9,6 +9,7 @@ import {
   type PrintCardVars,
   type PrintSlipVars,
 } from '@/composables/printerQueries'
+import { useDeviceChoice } from '@/composables/useDeviceChoice'
 import { usePrinterPreferencesStore } from '@/stores/printerPreferences'
 
 // The engines behind the print dialogs and the test print. The server renders every print
@@ -38,23 +39,7 @@ export function usePrintQueue<V>(print: PrintJobMutation<V>) {
   const { printers, query: printersQuery } = usePrinters()
   const prefs = usePrinterPreferencesStore()
 
-  const chosenId = ref<number | null>(null)
-  /** The selected printer: the explicit choice, else the remembered one, else the first. */
-  const printer = computed<Printer | null>(() => {
-    const list = printers.value
-    return (
-      list.find((p) => p.id === chosenId.value) ??
-      list.find((p) => p.id === prefs.lastPrinterId) ??
-      list[0] ??
-      null
-    )
-  })
-  const selectedId = computed({
-    get: () => (printer.value ? String(printer.value.id) : ''),
-    set: (value: string) => {
-      chosenId.value = Number(value) || null
-    },
-  })
+  const { device: printer, selectedId } = useDeviceChoice(printers, () => prefs.lastPrinterId)
 
   const copies = ref(1)
   const queued = ref<PrintCardResponse | null>(null)

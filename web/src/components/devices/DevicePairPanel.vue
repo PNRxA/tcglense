@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { MAX_DEVICE_NAME, type DevicePairing } from '@/composables/useDevicePairing'
-import { printerModelLine, timeAgo } from '@/lib/printers'
+import { deviceModelLine, timeAgo } from '@/lib/devices'
 
 // The body of a `/<kind>/pair` page, shared by every paired-device kind: the manual code entry,
 // the preview of the device asking (with the "only your own device" warning), naming and
@@ -14,7 +14,7 @@ import { printerModelLine, timeAgo } from '@/lib/printers'
 // `paired` (what happens next) and `help` (where a code comes from).
 const props = defineProps<{
   pairing: DevicePairing<{ name: string }>
-  /** "printer" / "life counter". */
+  /** "printer" / "life counter" / "card display". */
   noun: string
   /** Label of the manual code field ("Code printed by your printer"). */
   codeLabel: string
@@ -39,7 +39,7 @@ const {
 const device = computed(() => preview.data.value ?? null)
 const askedAgo = computed(() => timeAgo(device.value?.created_at ?? null))
 const modelLine = computed(() =>
-  device.value ? (printerModelLine(device.value) ?? 'Unknown model') : null,
+  device.value ? (deviceModelLine(device.value) ?? 'Unknown model') : null,
 )
 </script>
 

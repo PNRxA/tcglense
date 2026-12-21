@@ -1,5 +1,4 @@
-import { computed, toValue, type MaybeRefOrGetter } from 'vue'
-import { useQueryClient } from '@tanstack/vue-query'
+import { computed } from 'vue'
 import {
   approveLifeDevicePairing,
   listLifeDevices,
@@ -8,9 +7,9 @@ import {
   unpairLifeDevice,
   type LifeDevice,
   type LifeDeviceList,
-  type PairingPreview,
 } from '@/lib/api'
-import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
+import { useAuthedQuery } from '@/lib/queries'
+import { makePairedDeviceQueries } from '@/composables/pairedDeviceQueries'
 import { useLifeDevicesEnabled } from '@/composables/usePublicConfig'
 
 // ---------- Life-counter device query + mutation composables ----------
@@ -45,59 +44,20 @@ export function useLifeDevices(opts: { poll?: boolean } = {}) {
   return { query, devices, lifeDevicesEnabled }
 }
 
-/** What a life counter's pairing code would pair; a query keyed by the code (see the printer's). */
-export function useLifeDevicePairingPreviewQuery(
-  code: MaybeRefOrGetter<string>,
-  enabled: MaybeRefOrGetter<boolean>,
-) {
-  const lifeDevicesEnabled = useLifeDevicesEnabled()
-  const options = {
-    queryKey: ['life-device-pairing', code] as const,
-    queryFn: (token: string) => previewLifeDevicePairing(token, toValue(code)),
-    staleTime: 0,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
-    enabled: computed(() => lifeDevicesEnabled.value && toValue(enabled)),
-  }
-  return useAuthedQuery<PairingPreview>(options)
-}
+const device = makePairedDeviceQueries<LifeDevice>({
+  listKey: LIFE_DEVICES_KEY,
+  pairingKey: 'life-device-pairing',
+  useEnabled: useLifeDevicesEnabled,
+  api: {
+    previewPairing: previewLifeDevicePairing,
+    approvePairing: approveLifeDevicePairing,
+    rename: renameLifeDevice,
+    unpair: unpairLifeDevice,
+  },
+})
 
-export interface ApproveLifeDevicePairingVars {
-  code: string
-  name: string
-}
-
-export function useApproveLifeDevicePairingMutation() {
-  const qc = useQueryClient()
-  const options = {
-    mutationFn: (token: string, vars: ApproveLifeDevicePairingVars) =>
-      approveLifeDevicePairing(token, vars.code, vars.name),
-    onSettled: () => qc.invalidateQueries({ queryKey: LIFE_DEVICES_KEY }),
-  }
-  return useAuthedMutation<LifeDevice, ApproveLifeDevicePairingVars>(options)
-}
-
-export interface RenameLifeDeviceVars {
-  id: number
-  name: string
-}
-
-export function useRenameLifeDeviceMutation() {
-  const qc = useQueryClient()
-  const options = {
-    mutationFn: (token: string, vars: RenameLifeDeviceVars) =>
-      renameLifeDevice(token, vars.id, vars.name),
-    onSettled: () => qc.invalidateQueries({ queryKey: LIFE_DEVICES_KEY, exact: true }),
-  }
-  return useAuthedMutation<LifeDevice, RenameLifeDeviceVars>(options)
-}
-
-export function useUnpairLifeDeviceMutation() {
-  const qc = useQueryClient()
-  const options = {
-    mutationFn: (token: string, id: number) => unpairLifeDevice(token, id),
-    onSettled: () => qc.invalidateQueries({ queryKey: LIFE_DEVICES_KEY, exact: true }),
-  }
-  return useAuthedMutation<void, number>(options)
-}
+/** The pairing, rename and unpair hooks every device kind shares. */
+export const useLifeDevicePairingPreviewQuery = device.usePairingPreview
+export const useApproveLifeDevicePairingMutation = device.useApprove
+export const useRenameLifeDeviceMutation = device.useRename
+export const useUnpairLifeDeviceMutation = device.useUnpair

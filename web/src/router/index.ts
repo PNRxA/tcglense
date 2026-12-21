@@ -717,6 +717,20 @@ const router = createRouter({
       component: () => import('@/views/LifeDevicePairView.vue'),
       meta: { requiresAuth: true },
     },
+    // E-paper card displays (CARD_DISPLAYS_ENABLED): list/rename/unpair/clear, and approving a
+    // display's pairing code (its QR opens /card-displays/pair?code=…). Same rules as above.
+    {
+      path: '/card-displays',
+      name: 'card-displays',
+      component: () => import('@/views/CardDisplaysView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/card-displays/pair',
+      name: 'card-display-pair',
+      component: () => import('@/views/CardDisplayPairView.vue'),
+      meta: { requiresAuth: true },
+    },
     {
       path: '/login',
       name: 'login',
