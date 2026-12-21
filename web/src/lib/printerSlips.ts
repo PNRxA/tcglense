@@ -70,7 +70,8 @@ export function copyOfMax(limits: CustomSlipLimits): number {
 // also matches U+FEFF.
 const WHITESPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
 const WHITESPACE_ALL = new RegExp(WHITESPACE.source, 'g')
- 
+// Matching control characters is the point here.
+// oxlint-disable-next-line no-control-regex
 const STRIPPED = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 /** Drop every control and bidi-control character (what the server never prints). */

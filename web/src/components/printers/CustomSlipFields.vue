@@ -67,8 +67,10 @@ defineExpose({ focusName })
 </script>
 
 <template>
-  <!-- A native fieldset: disabling it disables every control inside, the toggle's buttons too. -->
-  <fieldset class="m-0 min-w-0 space-y-4 border-0 p-0" :disabled="disabled">
+  <!-- A native fieldset: disabling it disables every control inside, the toggle's buttons too.
+       No margin class on it: the form's `space-y-*` spaces it from the printer row by its
+       bottom margin. -->
+  <fieldset class="min-w-0 space-y-4" :disabled="disabled">
     <legend class="sr-only">Token</legend>
     <SegmentedToggle v-model="mode" :options="MODES" label="Kind of token" />
 
