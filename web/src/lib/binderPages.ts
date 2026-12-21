@@ -188,11 +188,19 @@ export function binderCardIds(slots: Pick<BinderDetail, 'slots'>['slots']): stri
 
 /** The pages to offer: every page up to the last filled one, plus one empty page after it
  * (so there is always somewhere to add a card), never past the slot cap. An empty binder has
- * one page. Cover positions (negative) never count — the `-1` seed already ignores them. */
-export function pageCount(positions: readonly number[], rows: number, cols: number): number {
+ * one page. Cover positions (negative) never count — the `-1` seed already ignores them.
+ * `reach` (a page slot; none = `null`) widens that to the page it sits on — while a landing spot
+ * is being picked, the furthest one it may take — still never past the slot cap. */
+export function pageCount(
+  positions: readonly number[],
+  rows: number,
+  cols: number,
+  reach: number | null = null,
+): number {
   const last = positions.reduce((max, p) => Math.max(max, p), -1)
   const wanted = last < 0 ? 1 : pageOf(last, rows, cols) + 2
-  return Math.min(wanted, maxPages(rows, cols))
+  const reached = reach != null && reach >= 0 ? pageOf(reach, rows, cols) + 1 : 0
+  return Math.min(Math.max(wanted, reached), maxPages(rows, cols))
 }
 
 /** The pages that hold cards: every page up to the last filled one (the spread's extra empty

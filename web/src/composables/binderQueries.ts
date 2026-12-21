@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/vue-query'
 import { computed, type Ref } from 'vue'
 import {
+  arrangeBinder,
   clearBinderReservation,
   clearBinderReservations,
   createBinder,
@@ -19,6 +20,8 @@ import {
   reserveBinderSlots,
   updateBinder,
   type ApiError,
+  type ArrangeBinderRequest,
+  type ArrangeBinderResponse,
   type Binder,
   type BinderDetail,
   type BinderImportPlan,
@@ -256,6 +259,27 @@ export function useMoveBinderCardMutation() {
     ) => moveBinderCard(token, vars.game, vars.binderId, vars.from, vars.to),
     onSuccess: (detail: BinderDetail, vars: { game: string }) =>
       invalidateBinders(qc, vars.game, { detail }),
+  }
+  return useAuthedMutation(options)
+}
+
+export interface ArrangeBinderVars {
+  game: string
+  binderId: number
+  body: ArrangeBinderRequest
+}
+
+/** Rearrange the page slots (move a block, shift, remove, compact). The detail is seeded from
+ * the answer; only a write that removed copies marks the other binders stale (their "not in
+ * collection" flags read the linked allocation, which a move or a cleared gap never changes).
+ * It never touches the collection. */
+export function useArrangeBinderMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: ArrangeBinderVars) =>
+      arrangeBinder(token, vars.game, vars.binderId, vars.body),
+    onSuccess: (res: ArrangeBinderResponse, vars: ArrangeBinderVars) =>
+      invalidateBinders(qc, vars.game, { detail: res.binder, otherDetails: res.removed > 0 }),
   }
   return useAuthedMutation(options)
 }

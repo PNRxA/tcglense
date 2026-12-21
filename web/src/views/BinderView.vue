@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Eraser, Import, Pencil, Plus, SquareDashed, Trash2, X } from '@lucide/vue'
+import {
+  ArrowLeft,
+  Eraser,
+  Import,
+  LayoutGrid,
+  Pencil,
+  Plus,
+  SquareDashed,
+  Trash2,
+} from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Dialog,
@@ -10,20 +19,26 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
+import BinderArrangeBar from '@/components/binders/BinderArrangeBar.vue'
+import BinderArrangeConfirm from '@/components/binders/BinderArrangeConfirm.vue'
 import BinderCardPicker from '@/components/binders/BinderCardPicker.vue'
 import BinderFillGaps from '@/components/binders/BinderFillGaps.vue'
 import BinderFormDialog from '@/components/binders/BinderFormDialog.vue'
 import BinderImportDialog from '@/components/binders/BinderImportDialog.vue'
+import BinderMoveBanner from '@/components/binders/BinderMoveBanner.vue'
 import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.vue'
 import BinderShareButton from '@/components/binders/BinderShareButton.vue'
 import BinderSpread from '@/components/binders/BinderSpread.vue'
 import BinderSummaryLine from '@/components/binders/BinderSummaryLine.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import { useBinderQuery } from '@/composables/binderQueries'
+import { useBinderArrange } from '@/composables/useBinderArrange'
 import { useBinderEditor } from '@/composables/useBinderEditor'
 import type { BinderPickerMode } from '@/composables/useBinderGapReserve'
 import { useBinderReservations } from '@/composables/useBinderReservations'
+import { useLatestMessage } from '@/composables/useLatestMessage'
 import type { ImportBinderResponse } from '@/lib/api'
+import { moveLanding } from '@/lib/binderArrange'
 import { pageOf, pageQueryValue } from '@/lib/binderPages'
 import { usePageMeta } from '@/lib/seo'
 
@@ -34,7 +49,8 @@ import { usePageMeta } from '@/lib/seo'
 // gap's "Reserve for another card" at that pocket, the cover's included); moving, removing,
 // editing and deleting are `useBinderEditor`'s; gaps (an import's or reserved by hand, the
 // cover's included: fill one, fill every one the collection can — `BinderFillGaps` — and
-// clear) are `useBinderReservations`'; a finished import turns to the page it starts on.
+// clear) are `useBinderReservations`'; a finished import turns to the page it starts on. The one
+// status line under the toolbar is whichever of those flows spoke last (`useLatestMessage`).
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
 const binderId = computed(() => Number(props.id))
@@ -44,21 +60,51 @@ const binder = computed(() => query.data.value)
 usePageMeta({ title: computed(() => binder.value?.name ?? 'Binder'), noindex: true })
 
 const editor = useBinderEditor(game, binder)
+const arrange = useBinderArrange(game, binder, { onStart: editor.cancelMove })
 const picker = ref<InstanceType<typeof BinderCardPicker> | null>(null)
 const pickerOpen = ref(false)
 function openPicker(position?: number, mode: BinderPickerMode = 'add') {
   editor.cancelMove()
+  arrange.leave()
   picker.value?.openAt(position ?? null, { mode })
 }
+function pickUp(position: number, drag = false) {
+  arrange.leave()
+  if (drag) editor.startDrag(position)
+  else editor.pickUp(position)
+}
+
+// What a click on each pocket lands while a target is picked: the rearranging target first,
+// else the card picked up (swap or insert, by the remembered mode).
+const filled = computed(() => new Set(binder.value?.slots.map((s) => s.position)))
+function landingAt(position: number) {
+  if (arrange.target.value) return arrange.landingAt(position)
+  const from = editor.moving.value
+  if (from == null) return null
+  return moveLanding(from, position, filled.value.has(position), editor.moveMode.value)
+}
+function land(position: number) {
+  if (arrange.target.value) void arrange.land(position)
+  else void editor.drop(position)
+}
+const spread = ref<InstanceType<typeof BinderSpread> | null>(null)
 
 const gaps = useBinderReservations(game, binder)
+const status = useLatestMessage([
+  { error: () => editor.slotError.value, busy: () => editor.slotBusy.value },
+  {
+    error: () => arrange.error.value,
+    notice: () => arrange.notice.value,
+    busy: () => arrange.busy.value,
+  },
+  { error: () => gaps.error.value, notice: () => gaps.notice.value, busy: () => gaps.busy.value },
+])
 const importOpen = ref(false)
-const importNotice = ref('')
 const route = useRoute()
 const router = useRouter()
 function onImported({ plan, binder: b }: ImportBinderResponse) {
   const gapsLeft = plan.reserved > 0 ? `, ${plan.reserved} gaps left` : ''
-  importNotice.value = `Imported ${plan.placed} cards from ${plan.source_name}${gapsLeft}.`
+  status.say(`Imported ${plan.placed} cards from ${plan.source_name}${gapsLeft}.`)
   // An import never lands on the cover, so this is a page (an explicit `?page=1` when the
   // binder opens on its cover).
   const page = pageQueryValue(pageOf(plan.start_position, b.rows, b.cols), b.cover_slots)
@@ -102,6 +148,14 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
           <Button variant="outline" size="sm" @click="openPicker(undefined, 'gap')">
             <SquareDashed class="size-4" /> Leave gaps
           </Button>
+          <Button
+            :variant="arrange.active.value ? 'default' : 'outline'"
+            size="sm"
+            :aria-pressed="arrange.active.value"
+            @click="arrange.toggleMode"
+          >
+            <LayoutGrid class="size-4" /> Rearrange
+          </Button>
           <Button variant="outline" size="sm" @click="importOpen = true">
             <Import class="size-4" /> Import set or product
           </Button>
@@ -135,47 +189,74 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         @confirm="gaps.fillAll"
       />
 
-      <div
+      <BinderMoveBanner
         v-if="editor.moving.value != null"
-        class="bg-primary/10 mb-3 flex items-center justify-between gap-2 rounded-md px-3 py-2 text-sm"
-        role="status"
-      >
-        <span
-          >Pick a pocket to move the card to — a filled one swaps. Turn pages with the arrows.</span
-        >
-        <Button variant="ghost" size="sm" @click="editor.cancelMove"
-          ><X class="size-4" /> Cancel</Button
-        >
-      </div>
+        v-model:mode="editor.moveMode.value"
+        kind="move"
+        @cancel="editor.cancelMove"
+      />
+      <BinderMoveBanner
+        v-else-if="arrange.target.value?.kind === 'shift'"
+        kind="shift"
+        @cancel="arrange.cancelTarget"
+      />
+      <BinderArrangeBar
+        v-if="arrange.active.value"
+        :summary="arrange.summary.value"
+        :picking="!!arrange.target.value"
+        :busy="arrange.busy.value"
+        :empty-count="arrange.emptyCount.value"
+        @select-page="arrange.selectPage(spread?.visiblePositions ?? [])"
+        @move="arrange.startBlockMove"
+        @remove="arrange.requestRemove(false)"
+        @remove-close-up="arrange.requestRemove(true)"
+        @clear="arrange.clearSelection"
+        @compact="arrange.requestCompact"
+        @cancel-pick="arrange.cancelTarget"
+        @done="arrange.leave"
+      />
       <p
-        v-if="editor.slotError.value || gaps.error.value"
-        class="text-destructive mb-3 text-sm"
+        v-if="status.message.value"
+        :class="status.message.value.tone === 'error' ? 'text-destructive' : 'text-success'"
+        class="mb-3 text-sm"
         aria-live="polite"
       >
-        {{ editor.slotError.value || gaps.error.value }}
-      </p>
-      <p
-        v-else-if="gaps.notice.value || importNotice"
-        class="text-success mb-3 text-sm"
-        aria-live="polite"
-      >
-        {{ gaps.notice.value || importNotice }}
+        {{ status.message.value.text }}
       </p>
 
       <BinderSpread
+        ref="spread"
         :game="game"
         :binder="binder"
         :moving="editor.moving.value"
-        :busy="editor.slotBusy.value"
+        :landing="landingAt"
+        :busy="editor.slotBusy.value || arrange.busy.value"
+        :selecting="arrange.active.value"
+        :selected="arrange.selected.value"
+        :picking="!!arrange.target.value"
+        :reach="arrange.reach.value"
         @add="openPicker"
         @remove="editor.removeAt"
-        @pick-up="editor.pickUp"
-        @drag-start="editor.startDrag"
+        @pick-up="pickUp"
+        @drag-start="pickUp($event, true)"
         @drag-end="editor.endDrag"
-        @drop="editor.drop"
+        @drop="land"
         @fill="gaps.fill"
         @clear="gaps.clear"
         @reserve="openPicker($event, 'gap')"
+        @shift-from="arrange.startShift"
+        @insert-pocket="arrange.insertPocketAt"
+        @close-up="arrange.closeUpAt"
+        @toggle="arrange.toggle"
+      />
+      <BinderArrangeConfirm
+        :confirm="arrange.confirm.value"
+        :summary="arrange.summary.value"
+        :empty-count="arrange.emptyCount.value"
+        :linked="binder.linked"
+        :busy="arrange.busy.value"
+        @confirm="arrange.confirmPending"
+        @cancel="arrange.cancelConfirm"
       />
 
       <BinderCardPicker ref="picker" v-model:open="pickerOpen" :game="game" :binder="binder" />

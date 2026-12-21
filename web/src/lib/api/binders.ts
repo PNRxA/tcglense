@@ -1,5 +1,7 @@
 import { request } from './client'
 import type {
+  ArrangeBinderRequest,
+  ArrangeBinderResponse,
   Binder,
   BinderDetail,
   CardBinderRef,
@@ -27,6 +29,8 @@ import type {
 // an access `token`; the public (handle-addressed) reads take none.
 
 export type {
+  ArrangeBinderRequest,
+  ArrangeBinderResponse,
   Binder,
   BinderDetail,
   BinderFillCopy,
@@ -136,6 +140,23 @@ export function moveBinderCard(
   return request<BinderDetail>(`${binderBase(game, binderId)}/cards/move`, {
     method: 'POST',
     body: { from, to },
+    token,
+  })
+}
+
+/** Rearrange the binder's page slots in one write — a block move, a shift, a removal (with or
+ * without closing up) or a compaction (`op`). The request is intent only (the positions the user
+ * picked); the server lays the binder out and answers it with what moved, was removed and was
+ * cleared. Page slots only: a cover position is a 422. */
+export function arrangeBinder(
+  token: string,
+  game: string,
+  binderId: number,
+  body: ArrangeBinderRequest,
+): Promise<ArrangeBinderResponse> {
+  return request<ArrangeBinderResponse>(`${binderBase(game, binderId)}/arrange`, {
+    method: 'POST',
+    body,
     token,
   })
 }

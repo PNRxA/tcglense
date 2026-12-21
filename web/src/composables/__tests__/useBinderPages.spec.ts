@@ -36,6 +36,7 @@ async function setup(opts: {
   coverSlots?: number
   positions?: number[]
   wide?: boolean
+  reach?: number | null
 }) {
   stubWide(opts.wide ?? false)
   const router: Router = createRouter({
@@ -45,6 +46,7 @@ async function setup(opts: {
   await router.push(opts.at ?? '/b')
   await router.isReady()
   const coverSlots = ref(opts.coverSlots ?? 0)
+  const reach = ref<number | null>(opts.reach ?? null)
   let pages!: ReturnType<typeof useBinderPages>
   const wrapper = mount(
     defineComponent({
@@ -55,6 +57,7 @@ async function setup(opts: {
           coverSlots,
           // Cards up to page 3 (slot 20), so four pages are offered.
           positions: ref(opts.positions ?? [0, 20]),
+          reach,
         })
         return () => h('div')
       },
@@ -67,7 +70,7 @@ async function setup(opts: {
     await router.isReady()
     await new Promise((r) => setTimeout(r))
   }
-  return { pages, router, coverSlots, settle }
+  return { pages, router, coverSlots, reach, settle }
 }
 
 describe('useBinderPages with a cover', () => {
@@ -149,5 +152,36 @@ describe('useBinderPages with a cover', () => {
     expect(pages.onCover.value).toBe(false)
     expect(pages.start.value).toBe(0)
     expect(pages.label.value).toBe('Page 1 of 4')
+  })
+})
+
+describe('useBinderPages reach (a landing spot being picked)', () => {
+  it('offers the pages up to the furthest landing, then falls back when it ends', async () => {
+    const { pages, router, reach, settle } = await setup({})
+    expect(pages.count.value).toBe(4)
+    // A shift may land as far as slot 80 (page 9): the pages up to it can be turned to.
+    reach.value = 80
+    expect(pages.count.value).toBe(9)
+    for (let i = 0; i < 8; i++) pages.next()
+    await settle()
+    expect(pages.start.value).toBe(8)
+    expect(pages.canNext.value).toBe(false)
+    expect(pages.label.value).toBe('Page 9 of 9')
+    expect(router.currentRoute.value.query.page).toBe('9')
+    // Picking over: back to the usual pages, the open one clamped to the last.
+    reach.value = null
+    await settle()
+    expect(pages.count.value).toBe(4)
+    expect(pages.start.value).toBe(3)
+    expect(router.currentRoute.value.query.page).toBe('4')
+  })
+
+  it('never reaches past the binder', async () => {
+    const { pages, reach } = await setup({})
+    reach.value = 5000
+    expect(pages.count.value).toBe(120)
+    // A reach inside the usual pages changes nothing.
+    reach.value = 3
+    expect(pages.count.value).toBe(4)
   })
 })

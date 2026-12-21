@@ -2,7 +2,7 @@
 import CardModalLink from '@/components/cards/CardModalLink.vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import type { GameChangerList } from '@/lib/api'
-import { plural } from '@/lib/commanderStats'
+import { plural } from '@/lib/plural'
 
 // Wizards' Game Changers list as the catalog flags it: every card on it, by name, with its
 // colour identity, and a chip on the ones that can themselves lead a Commander deck (the same

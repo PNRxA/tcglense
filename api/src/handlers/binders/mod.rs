@@ -41,6 +41,11 @@
 //! one alike — in one request (linked only; it never adds to the collection) — the owner's
 //! detail carries its dry-run count (`summary.fillable_count`).
 //!
+//! The page order is re-arranged in one request by [`arrange`]: move a block of pockets (closing
+//! up behind it), shift everything after a slot, remove pockets (optionally closing them up)
+//! or compact — cards and reserved gaps moving together, each copy keeping its row id, page
+//! slots only (never the cover), never touching the collection.
+//!
 //! Per-binder public sharing (`is_public`, like a deck's) is the read-only mirror in
 //! `handlers::sharing::binders`. Every route here is in the router's `private` group
 //! (`AuthUser` reads / `WritableUser` writes, `no-store`, the per-user General class — the
@@ -60,6 +65,7 @@ use crate::entities::prelude::Binder;
 use crate::error::AppError;
 
 pub(crate) mod allocation;
+mod arrange;
 mod cards;
 mod containing;
 mod dto;
@@ -69,6 +75,9 @@ mod read;
 mod reservations;
 mod write;
 
+pub use arrange::arrange_binder;
+#[cfg(test)]
+pub(crate) use arrange::{ArrangeBinderRequest, arrange_request_in};
 pub use cards::{move_binder_card, place_binder_cards, remove_binder_card};
 pub use containing::binders_containing_card;
 pub use dto::{
@@ -85,6 +94,7 @@ pub use write::{create_binder, delete_binder, update_binder};
 
 // The `#[utoipa::path]`-generated route metadata structs, re-exported so
 // `crate::openapi::ApiDoc` can name them at `crate::handlers::binders::__path_<fn>`.
+pub use arrange::__path_arrange_binder;
 pub use cards::{__path_move_binder_card, __path_place_binder_cards, __path_remove_binder_card};
 pub use containing::__path_binders_containing_card;
 pub use fill::__path_fill_binder_reservations;

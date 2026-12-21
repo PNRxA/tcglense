@@ -2268,6 +2268,19 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   map and forwards every page cell's event (a gap's fill / reserve for another / clear included);
   the shelf tile's window shows a reserved pocket as empty (`preview` is filled pockets only). The
   cover is drawn in the binder colour — the same one inline-style exception (`lib/binderColor.ts`).
+- **The SPA rearranges by intent, never by layout** (`web/src/composables/useBinderArrange.ts`,
+  `lib/binderArrange.ts`): every rearrangement — rearrange mode's block move, removal (pockets
+  kept or closed up) and "Close empty pockets", a pocket menu's "Shift from here…", "Add an empty
+  pocket here" and "Remove/Clear and close up", and a single card's **insert** move — is one
+  `POST …/arrange` carrying the op and the positions the user picked; the server lays the binder
+  out and the detail is seeded from its answer (other binders go stale only when it `removed`
+  copies). The cover is never part of it: cover pockets aren't selectable or shift sources/targets,
+  and a single-card move with a cover pocket at either end always **swaps** through `…/cards/move`
+  whatever the remembered Swap | Insert mode (`stores/binderPreferences.ts`; the landing spot says
+  "Swap"/"Move here" there, "Insert here" only where it inserts). The landing spots a shift
+  offers (`canShiftTo`: leftward over empty pockets only, rightward while the last card or gap
+  fits) are affordance only — the server decides, and its refusal message is what the page shows.
+  Removing more than one card and closing empty pockets are confirmed with exact counts first.
 - **`linked` is fixed at creation** (the PATCH body is `deny_unknown_fields`, so sending it is a
   422). A **linked** binder's copies are the collection's, decided once in
   `binders/allocation.rs`: per `(card, finish)` *allocated* = slots across **all** the owner's
@@ -2405,6 +2418,32 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   confirms first; the detail is `staleTime: 0`, so a collection edit elsewhere refreshes it,
   and an in-app collection card write (`holdingQueries.ts`) marks every detail stale — the card
   modal edits the collection with the binder page open.
+- **Arranging the page order** (`binders/arrange/`, `POST …/{binder_id}/arrange`) treats a
+  binder's **page slots** as an ordered list of pockets — each a card, a reserved gap or empty —
+  and moves cards **and gaps together**, in one `begin_binder_write` transaction (shape checks
+  before it; the occupancy read through it, after the lock). One tagged op per request: `move`
+  (the pockets at `positions`, ascending, become one block at `to..to+k`; the rest of the span
+  `min(first, to)..=max(last, to+k-1)` keeps its order, nothing outside it moves; an empty
+  selected pocket travels as spacing; `to + k` past the last page slot 422), `shift` (everything
+  at `from` or later by `to - from`; rightward overflow 422 naming it, leftward onto a card or
+  gap in `[to, from)` **409** naming the first slot in the way), `remove` (empty the selected
+  pockets — a card deleted, a gap cleared, an empty one fine; `close_up` also removes the
+  pockets, everything after moving back by the selected pockets before it) and `compact` (pack
+  everything at `from` or later, gaps kept). **Page slots only**: a negative position anywhere
+  in the body is a 422 pointing at `…/cards/move`, and cover rows are never read or touched.
+  The pure planner (`arrange/plan.rs`: occupied slots + op → deletions and an old → new
+  mapping) is a **bijection** over the elements it keeps — a card never lands on a gap and a
+  move never releases a reservation (only `remove` clears the ones selected) — pinned
+  exhaustively against a naive Vec-of-pockets model. The apply (`arrange/apply.rs`) updates
+  rows **in place** (`binder_cards.id` kept — the newest-first cover rule keys on it, so a
+  `missing_from_collection` flag travels with its copy) in **two phases**, because the unique
+  `(binder_id, position)` index is checked per row on both backends: park every moving row at
+  `position - PARK_OFFSET` (`1_000_000`, clear of the cover and the swap's `i32::MIN`; chunked
+  `IN` lists), then land each run of equal delta with one ranged `UPDATE` per table — a shift
+  is one run, not a statement per row; both tables take the same mapping. It never reads or
+  writes the collection (a removed copy just stops being allocated, like `DELETE
+  …/cards/{position}`), and a plan that changes nothing is rolled back (not even the lock's
+  `updated_at`) and answers `200` with zero counts. General class.
 - **The SPA never adds to the collection on its own** (`web/src/composables/useBinderPlacement.ts`):
   a linked placement is sent without `add_to_collection`; a `not_in_collection` refusal (read
   off `ApiError.code`, never the message) parks the request and the picker asks "add it to

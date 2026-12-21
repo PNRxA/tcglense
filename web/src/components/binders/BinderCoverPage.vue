@@ -15,6 +15,7 @@ import {
   coverRows,
 } from '@/lib/binderPages'
 import type { SlotOwnership } from '@/lib/binderOwnership'
+import type { SlotLanding } from '@/lib/binderArrange'
 
 // The binder's front cover, shown alone before page 1 (a closed binder): the owner's colour
 // (data — the one inline-style colour, lib/binderColor.ts) with the spine and rings of the
@@ -22,8 +23,9 @@ import type { SlotOwnership } from '@/lib/binderOwnership'
 // pockets laid out by `coverColumns`. The pockets are the pages' own `BinderSlotCell`, so add,
 // remove, pick up, drag, drop, a reserved gap (fill / reserve for another / clear — a cover
 // pocket is reserved only by its explicit position), the "you own" chip and the
-// not-in-collection badge work here unchanged. Sized near one page of the binder so turning to page 1 doesn't jump, but grown
-// when a small page would leave its pockets unreadable (`coverFootprint`).
+// not-in-collection badge work here unchanged. Sized near one page of the binder so turning to
+// page 1 doesn't jump, but grown when a small page would leave its pockets unreadable
+// (`coverFootprint`).
 const props = defineProps<{
   game: string
   binder: Pick<BinderDetail, 'name' | 'color' | 'rows' | 'cols' | 'cover_slots'>
@@ -32,8 +34,12 @@ const props = defineProps<{
   reservedBySlot?: ReadonlyMap<number, BinderReservedSlot>
   readonly?: boolean
   moving?: number | null
+  /** The landing spot each pocket offers while a card is being moved (none = not one). */
+  landing?: (position: number) => SlotLanding | null
   busy?: boolean
   owned?: ReadonlyMap<number, SlotOwnership>
+  /** Rearrange mode is on: the cover's pockets aren't selectable, so they're locked. */
+  locked?: boolean
 }>()
 const emit = defineEmits<{
   add: [position: number]
@@ -135,8 +141,10 @@ const gridStyle = computed(() => {
               :reserved="reservedBySlot?.get(position)"
               :readonly="readonly"
               :moving="moving"
+              :landing="landing?.(position) ?? null"
               :busy="busy"
               :owned="owned?.get(position)"
+              :locked="locked"
               @add="emit('add', $event)"
               @remove="emit('remove', $event)"
               @pick-up="emit('pickUp', $event)"

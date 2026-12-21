@@ -3,7 +3,8 @@ import { computed } from 'vue'
 import CardModalLink from '@/components/cards/CardModalLink.vue'
 import IdentityPips from '@/components/commanderStats/IdentityPips.vue'
 import type { CommanderIdentity, RankedCommander } from '@/lib/api'
-import { identityName, plural, rankLabel } from '@/lib/commanderStats'
+import { identityName, rankLabel } from '@/lib/commanderStats'
+import { plural } from '@/lib/plural'
 
 // The most popular commanders — honest about what "popular" means. The rank is EDHREC's
 // **global** popularity (how often a card is played across every Commander deck), the same
