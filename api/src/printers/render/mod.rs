@@ -1,5 +1,6 @@
-//! The **one** thermal-print renderer: a catalog card (or the test pattern) in, the 384-dot
-//! 1-bit wire raster ([`crate::printers::raster`]) out. Every print door — the SPA's print
+//! The **one** thermal-print renderer: a catalog card (or a text-only slip,
+//! [`crate::printers::slips`], or the test pattern) in, the 384-dot 1-bit wire raster
+//! ([`crate::printers::raster`]) out. Every print door — the SPA's print
 //! dialog and its live preview, the REST print route for API keys / OAuth apps, and the MCP
 //! `print_card` tool — goes through it, so a card prints the same whichever way it was asked
 //! for (`docs/tradeoffs.md` § Thermal printers).

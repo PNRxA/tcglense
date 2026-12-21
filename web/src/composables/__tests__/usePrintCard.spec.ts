@@ -24,6 +24,11 @@ const mutation = vi.hoisted(() => ({
 vi.mock('@/composables/printerQueries', () => ({
   usePrinters: () => ({ printers: computed(() => [PRINTER]), query: {} }),
   useTestPrintMutation: () => ({}),
+  usePrintSlipMutation: () => ({
+    isPending: ref(false),
+    reset: mutation.reset,
+    mutateAsync: mutation.mutateAsync,
+  }),
   usePrintCardMutation: () => {
     const isPending = ref(false)
     return {
@@ -47,7 +52,7 @@ vi.mock('@/stores/printerPreferences', () => ({
   }),
 }))
 
-const { usePrintSubmit } = await import('@/composables/usePrintCard')
+const { usePrintSlipSubmit, usePrintSubmit } = await import('@/composables/usePrintCard')
 
 const JOB = { job: { id: 7 } } as unknown as PrintCardResponse
 
@@ -100,5 +105,21 @@ describe('usePrintSubmit body', () => {
       cardId: 'card-9',
       copies: 10,
     })
+  })
+})
+
+describe('usePrintSlipSubmit', () => {
+  it('sends the slip as given with clamped copies, once', async () => {
+    const { submit, copies, queued } = usePrintSlipSubmit()
+    copies.value = 0
+    await submit({ helper: 'monarch' })
+    expect(mutation.mutateAsync).toHaveBeenCalledWith({
+      printerId: 1,
+      slip: { helper: 'monarch' },
+      copies: 1,
+    })
+    expect(queued.value).toEqual(JOB)
+    await submit({ helper: 'monarch' })
+    expect(mutation.mutateAsync).toHaveBeenCalledTimes(1)
   })
 })

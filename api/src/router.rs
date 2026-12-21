@@ -118,6 +118,7 @@ use crate::{
             manage::{list_printers, rename_printer, unpair_printer},
             pairing::{approve_pairing, preview_pairing},
             print::{preview_print, print_card, test_print},
+            slips::{list_slips, preview_slip, print_slip},
         },
         search::universal_search,
         sharing::{
@@ -864,9 +865,10 @@ pub fn build_router(state: AppState) -> Router {
     // `handlers::printers`): pairing preview/approve, rename/unpair (`SessionUser` — a
     // delegated credential never pairs or unpairs a device), the printer and job lists
     // (`AuthUser`), and printing — a server-rendered card, its preview, the test print, a raw
-    // raster — and cancelling (`WritableUser`; the preview `AuthUser`). They join this group
-    // for the per-user limiter (the card print in the Import class, its preview in Analytics)
-    // and `no-store`; the pairing pair also has its own per-IP class
+    // raster, a text-only slip (tabletop helper / custom token) — and cancelling
+    // (`WritableUser`; the previews and the slip catalog `AuthUser`). They join this group
+    // for the per-user limiter (the card and slip prints in the Import class, the card
+    // preview in Analytics, the slip preview General) and `no-store`; the pairing pair also has its own per-IP class
     // (`IpRoute::PrinterClaim`) bounding code guessing. The raw-raster enqueue alone takes a
     // raster-sized body; the rest are small. Not registered at all when printers are off.
     let private = if state.config.printers_enabled {
@@ -894,6 +896,12 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/printers/{id}/jobs/{job_id}", delete(cancel_print_job))
             .route("/api/printers/preview", get(preview_print))
             .route("/api/printers/{id}/print", post(print_card).layer(small()))
+            .route("/api/printers/slips", get(list_slips))
+            .route(
+                "/api/printers/slips/preview",
+                post(preview_slip).layer(small()),
+            )
+            .route("/api/printers/{id}/slips", post(print_slip).layer(small()))
             .route(
                 "/api/printers/{id}/test-print",
                 post(test_print).layer(small()),

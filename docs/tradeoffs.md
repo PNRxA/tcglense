@@ -1106,6 +1106,29 @@ rules in `invariants.md` § Thermal printers):
   § Images); an art fetch that fails prints the card text-only rather than failing the print.
   Text is measured without kerning (the embedded instances carry no GPOS) — a print's spacing
   is a touch looser than a browser's, invisible at 203 dpi.
+- **Slips: hard-coded helper wording, text only, through the same renderer.** The tabletop
+  helpers (The Monarch, The Initiative, Day/Night, City's Blessing, The Ring) are fixed text in
+  `printers::slips`, not token cards resolved from the catalog: they print on any instance
+  whatever its catalog state (a dummy or half-synced catalog, a game without those printings),
+  Day and Night go on one strip (the catalog has them as two faces of one helper card, but the
+  slip wants both sides at the table at once), and the wording is reviewed once against the
+  vendored CR rather than inherited from whichever printing the catalog picked. The cost: a
+  wording change is a code change. Slips are text only by design — a helper or a typed token has
+  no art to fetch — so a slip is a `PrintPlan` with no art slots through the one renderer (no
+  second layout, card output untouched) and needs no memo. A custom token is the user's own
+  text, cleaned and bounded, refused when too long like a card, never truncated.
+- **The slip preview rides General, unlike the card preview.** The card preview is Analytics
+  because it fetches art and renders a card; a slip preview fetches nothing and touches no DB —
+  a few milliseconds of CPU already bounded by `RENDER_LIMIT` — and the SPA re-previews as a
+  custom token is typed, which Analytics' 30 a minute would starve. Measured (release, the
+  ignored `slips::tests::slip_render_timing` probe): about 1.5 ms for The Ring and under 2 ms
+  for the worst custom slips (every field at its cap — wide letters, 500 characters of
+  symbols, or 45 short lines stepping down to compact), so even a full General burst on one
+  account is well under a second of one render permit. The slip *print* is Import
+  like the card print: paper comes out.
+- **No MCP slip tool yet.** A tool means a new write tool (counts pinned by test), bytes against
+  the tool-list budget and a consent-wording change — a follow-up, not part of shipping the
+  REST surface. API keys and OAuth API grants reach the REST routes already.
 - **The raw-raster upload stays, for API clients.** `POST /api/printers/{id}/jobs` takes an
   already-packed 1-bit raster (an API client's own artwork or label) and the server validates
   and relays it byte for byte, never interpreting it. The cost: the request body is up to

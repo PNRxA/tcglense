@@ -41,7 +41,7 @@ async function onCancel(jobId: number) {
       Couldn't load this printer's jobs.
     </p>
     <p v-else-if="jobs.length === 0" class="text-muted-foreground text-sm">
-      Nothing printed yet. Use the Print button on any card page.
+      Nothing printed yet. Print a tabletop slip above, or use the Print button on any card page.
     </p>
     <ul v-else class="divide-border divide-y">
       <li v-for="job in visible" :key="job.id" class="flex items-center gap-3 py-2 text-sm">

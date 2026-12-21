@@ -137,7 +137,9 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   (write — including importing into or replacing the collection, creating and deleting
   decks, restoring and deleting deck snapshots, creating, editing and deleting binders —
   placing a card in a linked binder can add it to the collection — changing the username and
-  display settings, and making the collection, wish list, decks or binders public). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
+  display settings, and making the collection, wish list, decks or binders public — and, with
+  printers on, printing on the user's printers: cards, the test print, raw rasters and text-only
+  slips (tabletop helpers, custom tokens), `PRINTER_ACCESS`). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
   revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
   the grant can **never** do (`notGranted`: the email address, changing account settings
@@ -2752,7 +2754,7 @@ the second kind. The printer's wire contract did not change with the move.
   (none registered → 404, the OAuth/mirror precedent) and the two MCP
   printer tools (`mcp::server::tool_list_for` drops them: neither listed nor callable — an
   unknown tool). The delegated-credential routes (list, print, preview, test print, raw
-  raster, the job list, cancel) are in OpenAPI under "Printers" (documented as opt-in, 404
+  raster, the job list, cancel, and the slips' catalog, preview and print) are in OpenAPI under "Printers" (documented as opt-in, 404
   when off); the session-only routes (pairing preview/approve, rename/unpair) and the device
   routes keep their `INTENTIONALLY_UNDOCUMENTED` rows. `/api/config`'s `printers_enabled` is
   display-only. The short-period device prune (`devices::prune::run`, the print-queue pass
@@ -2777,8 +2779,9 @@ the second kind. The printer's wire contract did not change with the move.
 - **A delegated credential prints; only a session pairs.** Pairing preview/approve, rename
   and unpair are `SessionUser` (an API key or OAuth token is the usual **403**
   `session_required` — a delegated credential never pairs, renames or unpairs a device). The
-  printer list, the job list and the print preview are `AuthUser`; printing a card, the test
-  print, the raw-raster enqueue and cancel are `WritableUser` (a read-only key or `read` grant
+  printer list, the job list, the print preview and the slip catalog and preview are
+  `AuthUser`; printing a card or a slip, the test print, the raw-raster enqueue and cancel are
+  `WritableUser` (a read-only key or `read` grant
   is **403** `read_only_credential`). Because those reach delegated credentials, the OAuth
   consent wording covers them — `oauthConsent.ts` `PRINTER_ACCESS`, appended by
   `accessDescriptions(kind, { printers })` only when the consent preview's `printers` field
@@ -2801,6 +2804,32 @@ the second kind. The printer's wire contract did not change with the move.
   failure is retried — so a preview followed by its print renders once; bump
   `render::RENDER_VERSION` with any change that alters the output for the same card. The
   queued raster goes through the same `jobs::enqueue` as a raw upload (cap, TTL, wake).
+- **Slips are text-only plans through the same renderer and queue.** A slip — a tabletop
+  helper (`monarch`, `initiative`, `day_night` — both sides on one strip — `citys_blessing`,
+  `ring`) or a custom token (name, type line, rules text, P/T) — is a `PrintPlan` with no art
+  slots (`printers::slips`, pure) rendered by the same `render::render_card` and queued by
+  `printers::print::print_slip_for` / `render_slip_for` (`GET /api/printers/slips`,
+  `POST /api/printers/slips/preview`, `POST /api/printers/{id}/slips`); no second layout,
+  so card output and `RENDER_VERSION` are untouched by slips. The helper wording is fixed in
+  `printers::slips` (the official helper cards, checked against the vendored CR) — a wording
+  change is a code change, never data. A custom token's fields are cleaned (every whitespace
+  character — a tab included — becomes a space first, then control and bidi characters are
+  dropped — the newline kept in `text` only as a paragraph break — spaces collapsed, trimmed,
+  blank = absent) and bounded (`CUSTOM_*_MAX`: name 1–60, type line ≤ 60, text ≤ 500,
+  power/toughness ≤ 4 each with no whitespace inside — judged on the raw trimmed input — both or
+  neither) — **422**, never truncated. Two more **422**s keep a slip from printing anything but
+  what was typed: a `{…}` in `text` (the name and type line are plain text, never tokenised)
+  must have a body of 1–`SYMBOL_BODY_MAX` (5) characters without whitespace — a longer one
+  would be one unbreakable label wider than the strip, i.e. clipped — and every character of
+  every field must be drawable by the embedded Inter faces (`Fonts::can_print`, after the
+  renderer's own look-alike fallbacks; a symbol body by `can_print_symbol`) — Latin and common
+  punctuation, never Greek, Cyrillic, CJK, Arabic, emoji or arrows, which would print as boxes.
+  Catalog cards are never so checked; the request carries exactly one of `helper` /
+  `custom` (both or neither **422**, an unknown helper id **422** naming the valid ids); a slip
+  too long for one strip is the render's **422**. Order: the body's shape (slip, then copies)
+  → the printer (**404**) → render → queue; a slip job has `card_id: null` and the slip's name
+  as its title. No memo (no art, a few ms). No MCP tool yet — adding one is a tool-count,
+  tool-list-budget and consent-wording change.
 - **Fonts are embedded and licensed.** `render::fonts` `include_bytes!`es static instances of
   Inter (500/600/700/800, italic 500) and a subset of the Mana symbol font from
   `api/assets/fonts/`, each beside its SIL OFL 1.1 text; a font change rebuilds those files
@@ -2867,7 +2896,11 @@ the second kind. The printer's wire contract did not change with the move.
   per-user General bucket every user route rides — except the card print
   (`/api/printers/{id}/print`, per-user **Import**: an art fetch plus render CPU, and paper —
   the expensive-write bucket the imports use) and its preview (`/api/printers/preview`,
-  **Analytics**: the same render as a memoised read). The MCP `print_card` charges the same
+  **Analytics**: the same render as a memoised read). The slip print
+  (`/api/printers/{id}/slips`) is **Import** too (paper comes out); the slip preview
+  (`/api/printers/slips/preview`) and catalog stay **General** on purpose — no art fetch, no DB,
+  a few ms of CPU already bounded by `RENDER_LIMIT`, and the SPA re-previews as a custom token
+  is typed (`UserRoute::from_path` keeps `slips/…` off the `{id}/…` arms, pinned by test). The MCP `print_card` charges the same
   Import class in-tool (`tools::rate::PRINT`) after its shape checks, before any DB work. Guessing a live code is bounded by the
   40-bit space, the 10-minute TTL and those two limiters (≤ 30 guesses a minute per address,
   ≤ 300 per account). The device routes are in their own `no-store` group outside the

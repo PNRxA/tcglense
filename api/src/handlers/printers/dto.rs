@@ -250,3 +250,126 @@ pub struct PrintPreview {
     pub raster: String,
     pub render: PrintRenderInfo,
 }
+
+// ---------- Slips: tabletop helpers and custom tokens ----------
+
+/// One built-in tabletop helper slip.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct HelperSlipInfo {
+    /// The stable id a print or preview names (`monarch`, `initiative`, `day_night`,
+    /// `citys_blessing`, `ring`).
+    pub id: String,
+    pub name: String,
+    /// One line on what the slip says.
+    pub summary: String,
+}
+
+/// The bounds of a custom token slip's fields (characters, after control characters are
+/// dropped and the ends trimmed).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct CustomSlipLimits {
+    pub name_max: u32,
+    pub type_line_max: u32,
+    pub text_max: u32,
+    /// Power and toughness, each.
+    pub pt_max: u32,
+}
+
+/// `GET /api/printers/slips` — what can be printed without a catalog card.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SlipCatalog {
+    pub helpers: Vec<HelperSlipInfo>,
+    pub custom: CustomSlipLimits,
+}
+
+/// A custom token slip.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct CustomSlipRequest {
+    /// 1–60 characters (`Beast`, `Copy of Sol Ring`).
+    pub name: String,
+    /// ≤ 60 characters (`Token Creature — Beast`).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub type_line: Option<String>,
+    /// Rules text, ≤ 500 characters; a newline starts a paragraph (tabs and other whitespace
+    /// become one space). `{T}`-style symbols (a brace body of 1–5 characters, no whitespace)
+    /// and parenthesised reminder text print as on a card. Every field takes only characters
+    /// the printer's font has (Latin letters and common punctuation).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub text: Option<String>,
+    /// ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub power: Option<String>,
+    /// ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub toughness: Option<String>,
+}
+
+impl CustomSlipRequest {
+    fn input(&self) -> crate::printers::slips::CustomSlipInput<'_> {
+        crate::printers::slips::CustomSlipInput {
+            name: &self.name,
+            type_line: self.type_line.as_deref(),
+            text: self.text.as_deref(),
+            power: self.power.as_deref(),
+            toughness: self.toughness.as_deref(),
+        }
+    }
+}
+
+/// `POST /api/printers/slips/preview` — exactly one of `helper` or `custom`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SlipRequest {
+    /// A helper id from `GET /api/printers/slips`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub helper: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub custom: Option<CustomSlipRequest>,
+}
+
+impl SlipRequest {
+    /// The validated slip (`422` for both or neither, an unknown helper, a bad field).
+    pub fn spec(&self) -> Result<crate::printers::slips::SlipSpec, crate::error::AppError> {
+        crate::printers::slips::slip_spec(
+            self.helper.as_deref(),
+            self.custom.as_ref().map(CustomSlipRequest::input),
+        )
+    }
+}
+
+/// `POST /api/printers/{id}/slips` — exactly one of `helper` or `custom`, plus `copies`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PrintSlipRequest {
+    /// A helper id from `GET /api/printers/slips`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub helper: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub custom: Option<CustomSlipRequest>,
+    /// 1–10; defaults to 1.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub copies: Option<i32>,
+}
+
+impl PrintSlipRequest {
+    /// The validated slip, as [`SlipRequest::spec`].
+    pub fn spec(&self) -> Result<crate::printers::slips::SlipSpec, crate::error::AppError> {
+        crate::printers::slips::slip_spec(
+            self.helper.as_deref(),
+            self.custom.as_ref().map(CustomSlipRequest::input),
+        )
+    }
+}

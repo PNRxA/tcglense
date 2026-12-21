@@ -14,7 +14,10 @@
 //! * [`render`] — the one card renderer (and the test print): a catalog card in, the wire
 //!   raster out. Every print door uses it, so a card prints the same from the SPA, the REST
 //!   API and MCP.
-//! * [`print`] — the core those doors call: render a card (or the test print) and queue it.
+//! * [`slips`] — what a text-only slip says (a tabletop helper or a custom token): a print
+//!   plan for the same renderer, no catalog card; pure.
+//! * [`print`] — the core those doors call: render a card, a slip (or the test print) and
+//!   queue it.
 //! * [`extractor`] — [`extractor::PrinterDevice`], the device routes' only credential.
 //!
 //! The device's credential is a `tcgp_` token (SHA-256 at rest) accepted **only** by the
@@ -22,8 +25,8 @@
 //! and the device routes answer every other credential the same way. A stolen printer token
 //! can read and acknowledge that printer's own jobs, nothing else. Pairing, renaming and
 //! unpairing a printer are `SessionUser` (a delegated credential never pairs or unpairs a
-//! device); listing printers and jobs is `AuthUser`; printing (a card, the test print, a raw
-//! raster) and cancelling are `WritableUser` — so an API key, an OAuth app or the MCP
+//! device); listing printers and jobs is `AuthUser`; printing (a card, a slip, the test print,
+//! a raw raster) and cancelling are `WritableUser` — so an API key, an OAuth app or the MCP
 //! `print_card` tool can print.
 
 pub mod extractor;
@@ -31,6 +34,7 @@ pub mod jobs;
 pub mod print;
 pub mod raster;
 pub mod render;
+pub mod slips;
 
 use chrono::Duration;
 

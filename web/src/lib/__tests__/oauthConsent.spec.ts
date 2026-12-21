@@ -293,4 +293,12 @@ describe('resource-kind wording', () => {
       'paper comes out',
     )
   })
+
+  it('words slips for an API grant only (no MCP tool prints one)', () => {
+    const api = levelText(accessDescriptions('api', { printers: true }).write)
+    expect(api).toContain('tabletop helpers, tokens')
+    const mcp = levelText(accessDescriptions('mcp', { printers: true }).write).toLowerCase()
+    expect(mcp).not.toContain('helper')
+    expect(mcp).not.toContain('slip')
+  })
 })
