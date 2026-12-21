@@ -6,3 +6,4 @@
 
 pub mod dto;
 pub mod pairing;
+pub mod raster;

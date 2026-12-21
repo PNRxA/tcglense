@@ -16,11 +16,6 @@ use crate::{
 /// is the printer's whole authority: it reaches nothing but this printer's own jobs.
 pub struct PrinterDevice(pub paired_device::Model);
 
-/// The one rejection of a printer device route.
-pub fn unauthorized() -> AppError {
-    extractor::unauthorized(DeviceKind::Printer)
-}
-
 impl FromRequestParts<AppState> for PrinterDevice {
     type Rejection = AppError;
 

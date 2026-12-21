@@ -25,8 +25,6 @@ pub mod changes;
 pub mod extractor;
 pub mod view;
 
-use std::time::Duration;
-
 /// The game slug a device's games belong to — fixed server-side in v1 (a later `?game=` is
 /// reserved by the contract).
 pub const DEVICE_GAME: &str = "mtg";
@@ -34,10 +32,6 @@ pub const DEVICE_GAME: &str = "mtg";
 /// The longest `games/{id}?wait=` a device may ask for (seconds); longer is clamped.
 pub const MAX_WAIT_SECS: u64 = 25;
 const _: () = assert!(MAX_WAIT_SECS <= 25, "the contract caps a wait at 25 s");
-
-/// How often a long poll re-reads the game even without a wake-up — what makes a change
-/// made through another instance (or a missed wake) reach the device.
-pub const RECHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// How long a device's `change_id` is remembered.
 pub const CHANGE_RETENTION: chrono::Duration = chrono::Duration::hours(24);

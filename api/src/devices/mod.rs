@@ -21,6 +21,7 @@
 
 pub mod codes;
 pub mod extractor;
+pub mod long_poll;
 pub mod pairing;
 pub mod prune;
 pub mod signals;

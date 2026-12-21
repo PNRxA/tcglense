@@ -51,12 +51,6 @@ pub struct NextJobResponse {
     pub job: Option<DeviceJob>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct RasterQuery {
-    pub offset: Option<u64>,
-    pub limit: Option<u64>,
-}
-
 #[derive(Debug, Deserialize)]
 pub struct DeviceAckRequest {
     pub status: AckStatus,

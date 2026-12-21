@@ -3,38 +3,34 @@
 
 use std::time::Duration;
 
-use axum::{
-    Json,
-    body::Body,
-    extract::State,
-    http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use axum::{Json, extract::State, http::StatusCode, response::Response};
 
 use super::dto::{
     DeviceAckRequest, DeviceJob, DevicePairRequest, DevicePairResponse, DeviceTokenRequest,
-    DeviceTokenResponse, NextJobQuery, NextJobResponse, RasterQuery,
+    DeviceTokenResponse, NextJobQuery, NextJobResponse,
 };
 use crate::{
-    devices::{DeviceKind, store},
+    devices::{
+        DeviceKind,
+        long_poll::{Look, long_poll},
+        store,
+    },
     error::AppError,
     extract::{JsonBody, Path, Query},
-    handlers::devices::pairing::{TokenPoll, pair_for, token_for},
+    handlers::devices::{
+        pairing::{TokenPoll, pair_for, token_for},
+        raster::{RasterQuery, raster_response},
+    },
     printers::{
         self,
-        extractor::{PrinterDevice, unauthorized},
+        extractor::PrinterDevice,
         jobs::{self, ClaimedJob},
-        raster,
     },
     state::AppState,
 };
 
 /// Max characters of an ack's `detail`.
 const MAX_ACK_DETAIL_CHARS: usize = 200;
-
-/// How often a long poll re-checks the queue even without a wake-up — what makes a job
-/// queued through another instance (or a missed wake) reach the device.
-const RECHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// `POST /api/printers/device/pair` — open a pairing. Unauthenticated (per-IP limited,
 /// `IpRoute::PrinterPair`).
@@ -71,34 +67,21 @@ pub async fn next_job(
 ) -> Result<Json<NextJobResponse>, AppError> {
     store::stamp_seen(&state.db, DeviceKind::Printer, printer.id).await?;
     let wait = Duration::from_secs(query.wait.unwrap_or(0).min(printers::MAX_WAIT_SECS));
-    let deadline = tokio::time::Instant::now() + wait;
-    let signal = state.device_signals.handle(printer.id);
-    loop {
-        // Arm the wake-up before looking, so an enqueue between the look and the wait
-        // is never missed.
-        let woken = signal.notified();
-        tokio::pin!(woken);
-        woken.as_mut().enable();
-
-        if let Some(job) = jobs::claim_next(&state.db, printer.id).await? {
-            return Ok(Json(NextJobResponse {
-                job: Some(device_job(job)),
-            }));
-        }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            return Ok(Json(NextJobResponse { job: None }));
-        }
-        let nap = (deadline - now).min(RECHECK_EVERY);
-        tokio::select! {
-            () = &mut woken => {}
-            () = tokio::time::sleep(nap) => {}
-        }
-        // Unpaired (or swept by a password reset) while waiting: the token is dead.
-        if !store::exists(&state.db, DeviceKind::Printer, printer.id).await? {
-            return Err(unauthorized());
-        }
-    }
+    let job = long_poll(
+        &state,
+        DeviceKind::Printer,
+        printer.id,
+        None,
+        wait,
+        || async {
+            Ok(match jobs::claim_next(&state.db, printer.id).await? {
+                Some(job) => Look::Ready(Some(device_job(job))),
+                None => Look::Unchanged(None),
+            })
+        },
+    )
+    .await?;
+    Ok(Json(NextJobResponse { job }))
 }
 
 fn device_job(job: ClaimedJob) -> DeviceJob {
@@ -123,27 +106,7 @@ pub async fn job_raster(
     let bytes = jobs::sent_raster(&state.db, printer.id, job_id)
         .await?
         .ok_or_else(|| AppError::NotFound("job not found".to_string()))?;
-    let Some((start, end)) = raster::chunk_range(bytes.len(), query.offset, query.limit) else {
-        let mut response = (
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            Json(serde_json::json!({ "error": "offset is past the end of the raster" })),
-        )
-            .into_response();
-        if let Ok(value) = HeaderValue::from_str(&format!("bytes */{}", bytes.len())) {
-            response.headers_mut().insert(header::CONTENT_RANGE, value);
-        }
-        return Ok(response);
-    };
-    let chunk = bytes[start..end].to_vec();
-    let length = chunk.len();
-    let mut response = Response::new(Body::from(chunk));
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
-    );
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    Ok(response)
+    Ok(raster_response(&bytes, &query))
 }
 
 /// `POST /api/printers/device/jobs/{job_id}/ack` — the device's `printed` / `failed`
