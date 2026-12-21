@@ -1,13 +1,16 @@
-import { computed, toValue, type MaybeRefOrGetter } from 'vue'
-import { useQueryClient, type Query } from '@tanstack/vue-query'
+import { computed, toValue, type MaybeRefOrGetter, type Ref } from 'vue'
+import { useQueryClient, type Query, type QueryKey } from '@tanstack/vue-query'
 import {
   approvePairing,
   cancelPrintJob,
   listPrinters,
   listPrintJobs,
+  listSlips,
   previewPairing,
   previewPrint,
+  previewSlip,
   printCard,
+  printSlip,
   renamePrinter,
   testPrint,
   unpairPrinter,
@@ -19,6 +22,8 @@ import {
   type PrinterList,
   type PrintJob,
   type PrintJobList,
+  type SlipCatalog,
+  type SlipRequest,
 } from '@/lib/api'
 import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
 import { usePrintersEnabled } from '@/composables/usePublicConfig'
@@ -134,6 +139,54 @@ export function usePrintPreviewQuery(
   return useAuthedQuery<PrintPreview>(options)
 }
 
+/**
+ * The printable slips (the tabletop helpers and the custom token's limits). Fixed in the
+ * server's code, so it is fetched once a session and kept.
+ */
+export function useSlipCatalogQuery() {
+  const printersEnabled = usePrintersEnabled()
+  const options = {
+    queryKey: ['printers', 'slips'] as const,
+    queryFn: (token: string) => listSlips(token),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    enabled: printersEnabled,
+  }
+  return useAuthedQuery<SlipCatalog>(options)
+}
+
+const SLIP_PREVIEW_KEY = ['printers', 'slip-preview'] as const
+
+function isCustomSlipKey(key: QueryKey | undefined): boolean {
+  const spec = key?.[SLIP_PREVIEW_KEY.length] as SlipRequest | null | undefined
+  return Boolean(spec?.custom)
+}
+
+/**
+ * Exactly the raster printing a slip would send. A POST on the wire but a pure read (it writes
+ * nothing), so it is a query keyed by the spec ref itself (never its `.value`); the raster is a
+ * pure function of the spec, so it never goes stale. `spec` null (the form isn't valid yet) never asks. While a custom token is re-previewed the
+ * last raster stays on screen (placeholder data) — but only from one custom token to the
+ * next, never a helper's raster under another slip's title. No retry: a 422 is the answer.
+ */
+export function useSlipPreviewQuery(
+  spec: Readonly<Ref<SlipRequest | null>>,
+  enabled: MaybeRefOrGetter<boolean>,
+) {
+  const printersEnabled = usePrintersEnabled()
+  const options = {
+    queryKey: [...SLIP_PREVIEW_KEY, spec] as const,
+    queryFn: (token: string) => previewSlip(token, spec.value!),
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+    placeholderData: (previous: PrintPreview | undefined, previousQuery?: Query) =>
+      spec.value?.custom && isCustomSlipKey(previousQuery?.queryKey) ? previous : undefined,
+    enabled: computed(() => printersEnabled.value && toValue(enabled) && spec.value !== null),
+  }
+  return useAuthedQuery<PrintPreview>(options)
+}
+
 // ----- Mutations -----
 
 export interface ApprovePairingVars {
@@ -199,6 +252,24 @@ export function usePrintCardMutation() {
       afterQueue(qc, vars.printerId, error),
   }
   return useAuthedMutation<PrintCardResponse, PrintCardVars>(options)
+}
+
+export interface PrintSlipVars {
+  printerId: number
+  slip: SlipRequest
+  copies: number
+}
+
+/** Print a helper slip or a custom token: the server renders it and queues it. */
+export function usePrintSlipMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: PrintSlipVars) =>
+      printSlip(token, vars.printerId, { ...vars.slip, copies: vars.copies }),
+    onSettled: (_d: PrintCardResponse | undefined, error: ApiError | null, vars: PrintSlipVars) =>
+      afterQueue(qc, vars.printerId, error),
+  }
+  return useAuthedMutation<PrintCardResponse, PrintSlipVars>(options)
 }
 
 /** Queue the calibration test print on a printer (rendered by the server). */
