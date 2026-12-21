@@ -236,7 +236,10 @@ async function pickByName(name: string): Promise<boolean> {
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 pt-4 sm:pt-6" :class="isReady ? 'pb-32 lg:pb-10' : 'pb-10'">
+  <div
+    class="mx-auto max-w-page px-4 pt-4 sm:pt-6"
+    :class="isReady ? 'pb-[calc(8rem+var(--safe-bottom))] lg:pb-10' : 'pb-10'"
+  >
     <!-- A binder or deck is a way back the sidebar doesn't offer; the two lists it already does. -->
     <div
       v-if="destination.kind === 'binder' || destination.kind === 'deck'"

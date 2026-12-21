@@ -180,7 +180,7 @@ usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, u
         :filtered="types.active.value"
         :loaded="!!query.data.value"
         :hidden-months="hiddenMonths"
-        class="mb-6 xl:sticky xl:top-4 xl:mb-0 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto"
+        class="mb-6 xl:sticky xl:top-safe-4 xl:mb-0 xl:max-h-[calc(100dvh-2rem-var(--safe-top)-var(--safe-bottom))] xl:overflow-y-auto"
         @go="navigate"
       >
         <ReleaseTypeFilter

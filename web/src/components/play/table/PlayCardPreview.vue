@@ -57,7 +57,8 @@ const style = computed(() => {
         )
   return {
     left: `${Math.min(Math.max(MARGIN, left), Math.max(MARGIN, width - PREVIEW_WIDTH - MARGIN))}px`,
-    top: `${top}px`,
+    // Never under the status bar: a pinned preview's close button sits on its top corner.
+    top: `max(${top}px, calc(var(--safe-top) + ${MARGIN}px))`,
     width: `${PREVIEW_WIDTH}px`,
   }
 })

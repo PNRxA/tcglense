@@ -120,7 +120,7 @@ watch(
   <div class="contents">
     <nav
       aria-label="Deck categories"
-      class="bg-background/95 sticky top-0 z-30 -mx-4 mb-4 border-y px-4 py-2 backdrop-blur lg:hidden"
+      class="bg-background/95 top-safe-0 sticky z-30 -mx-4 mb-4 border-y px-4 py-2 backdrop-blur lg:hidden"
     >
       <label class="flex items-center gap-3">
         <span class="shrink-0 text-sm font-medium">Category</span>
@@ -139,7 +139,7 @@ watch(
 
     <nav
       aria-label="Deck categories"
-      class="bg-background/95 sticky top-0 z-30 -mx-4 mb-4 hidden border-y px-4 backdrop-blur lg:block"
+      class="bg-background/95 top-safe-0 sticky z-30 -mx-4 mb-4 hidden border-y px-4 backdrop-blur lg:block"
     >
       <!-- One line however many categories there are (the sections' `scroll-mt-16` counts on
            it): past the page's width it scrolls, following the current one. -->

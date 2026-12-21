@@ -103,7 +103,7 @@ usePageMeta({
 
 <template>
   <!-- The table owns the viewport; every scrap of page chrome is gone while it's up. -->
-  <div v-if="atTable" class="bg-background fixed inset-0 z-50 flex flex-col">
+  <div v-if="atTable" class="bg-background p-safe fixed inset-0 z-50 flex flex-col">
     <PlayTable @leave="leaveTable" />
     <!-- ...except the one message that must survive it: the room closing under the players. -->
     <PlayClosedNotice

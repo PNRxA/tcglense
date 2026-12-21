@@ -41,7 +41,7 @@ function addCopy() {
   <div
     data-testid="scan-capture-dock"
     data-replaces-tab-bar
-    class="bg-background/90 fixed inset-x-0 bottom-(--app-bottom-offset) z-30 md:left-16 border-y px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.08)] backdrop-blur-md lg:static lg:mx-auto lg:mt-3 lg:w-full lg:max-w-md lg:border-0 lg:bg-transparent lg:px-0 lg:py-0 lg:shadow-none lg:backdrop-blur-none"
+    class="bg-background/90 fixed inset-x-0 bottom-(--app-bottom-offset) z-30 md:left-safe-16 border-y px-safe-4 md:pl-4 pt-2 pb-safe-3 shadow-[0_-8px_24px_rgba(0,0,0,0.08)] backdrop-blur-md lg:static lg:mx-auto lg:mt-3 lg:w-full lg:max-w-md lg:border-0 lg:bg-transparent lg:px-0 lg:py-0 lg:shadow-none lg:backdrop-blur-none"
   >
     <div class="mx-auto w-full max-w-md space-y-2">
       <div class="flex min-h-5 items-center gap-2">
