@@ -23,3 +23,12 @@ async fn the_public_site_url_is_served_unless_it_is_loopback() {
     let body = config_body(|c| c.public_site_url = "http://localhost:5173".to_string()).await;
     assert_eq!(body.get("public_site_url"), Some(&Value::Null));
 }
+
+#[tokio::test]
+async fn the_minimum_app_version_is_null_until_configured() {
+    let body = config_body(|_| {}).await;
+    assert_eq!(body.get("min_app_version"), Some(&Value::Null));
+
+    let body = config_body(|c| c.min_app_version = Some("1.2.3".to_string())).await;
+    assert_eq!(body["min_app_version"], "1.2.3");
+}

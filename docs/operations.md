@@ -524,6 +524,10 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   value counts as not configured there, and the SPA then uses the address the visitor is on),
   so set it to the real HTTPS origin in prod; credentials, paths, queries, and
   fragments are rejected),
+  `MIN_APP_VERSION` (unset; the oldest packaged mobile app version this deployment supports,
+  one to three dot-separated numbers such as `1.2.3` — anything else refuses to boot. Served as
+  `/api/config`'s `min_app_version` so an older app can ask its user to update; the website
+  ignores it and the API refuses no request on it),
   `RUST_LOG` (`info`; at `info` the image proxy still warns on an abnormal upstream
   refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
   snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's

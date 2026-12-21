@@ -30,6 +30,12 @@ turnstile_site_key: string | null,
  */
 public_site_url: string | null, 
 /**
+ * The oldest packaged-app version this deployment supports (`MIN_APP_VERSION`, e.g.
+ * `1.2.0`), or `null` for no minimum (the default). An older app build tells its user to
+ * update; the web SPA, always the deployed version, ignores it.
+ */
+min_app_version: string | null, 
+/**
  * Whether new-account registration is currently accepted. Closed by default;
  * when `false`, the SPA shows
  * `signups_disabled_message` and disables the signup form. The API is the
