@@ -118,13 +118,14 @@ pub use write::{__path_create_binder, __path_delete_binder, __path_update_binder
 // The shaping cores the public mirror (`handlers::sharing::binders`) reads through, so a
 // shared binder is the identical query and shape its owner sees — minus the collection — and
 // the cores the MCP binder tools (`mcp/tools/binders/`) call: the list's and the detail's, the
-// containing lookup (with its match mode), the fill, and the display order and orphan count
-// they shape the detail with.
+// containing lookup (with its match mode), the fill, and the display order they shape the
+// detail with (the detail's orphan count rides `binder_detail_with_orphans`, off the wire).
 pub(crate) use cards::display_order;
 pub(crate) use containing::{BinderCardMatch, BinderWithCard, binders_containing_for};
 pub(crate) use fill::fill_reservations_on;
-pub(crate) use read::{BinderViewer, binder_detail, binder_headers, user_binders};
-pub(crate) use reservations::count_reservations;
+pub(crate) use read::{
+    BinderViewer, binder_detail, binder_detail_with_orphans, binder_headers, user_binders,
+};
 
 // The gaps-to-buy cores live in `gaps/` (`pub(crate)`), for an in-process caller (an MCP tool)
 // as well as the routes: `gaps::gaps_to_buy` (the one definition),

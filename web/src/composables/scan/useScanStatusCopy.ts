@@ -68,8 +68,10 @@ export function useScanStatusCopy(input: ScanStatusInput) {
       return 'Keep the whole card inside the guide and hold it still, then try again.'
     }
     const problem = input.commitProblem.value
-    if (problem?.code === 'failed') {
-      return "Couldn't save the last card. Check your connection and retry."
+    // Only a transport/server failure is a connection problem; a refusal says its reason.
+    if (problem?.code === 'failed') return `${problem.message} Check your connection and retry.`
+    if (problem?.code === 'refused') {
+      return `${problem.message} Discard it or choose another destination.`
     }
     if (problem) return problem.message
     if (input.ownedError.value) return "Couldn't load the count for this printing."

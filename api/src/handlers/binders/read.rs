@@ -261,6 +261,29 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
     handle: Option<String>,
     viewer: BinderViewer,
 ) -> Result<BinderDetail, AppError> {
+    Ok(binder_detail_with_orphans(db, binder, handle, viewer)
+        .await?
+        .0)
+}
+
+/// What [`binder_detail`] left off its wire shape because the card is gone: counted from the
+/// very rows the detail read, so an in-process reader (the MCP `get_binder`) never pairs the
+/// detail with a second, later snapshot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BinderOrphans {
+    /// Reservations whose card left the catalog (left out of `reserved`; always 0 for a
+    /// public view, which reads no reservations).
+    pub reserved: u64,
+}
+
+/// [`binder_detail`] plus the [`BinderOrphans`] counted from the same reads. An orphaned slot
+/// needs no count here: it stays in `slots` with `card: null`.
+pub(crate) async fn binder_detail_with_orphans<C: ConnectionTrait>(
+    db: &C,
+    binder: &binder::Model,
+    handle: Option<String>,
+    viewer: BinderViewer,
+) -> Result<(BinderDetail, BinderOrphans), AppError> {
     let rows: Vec<(binder_card::Model, Option<card::Model>)> = BinderCard::find()
         .find_also_related(Card)
         .filter(binder_card::Column::BinderId.eq(binder.id))
@@ -329,10 +352,12 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
     // owner lacks). An orphaned reservation — its card gone — is left out. Each carries the
     // copy the fill route's own planner would place there (`fill_copy`), run unlocked (linked
     // + any gap only).
+    let mut orphans = BinderOrphans::default();
     let (reserved, fillable_count, gaps) = match viewer {
         BinderViewer::Public => (Vec::new(), None, None),
         BinderViewer::Owner => {
             let rows = reserved_with_cards(db, binder.id).await?;
+            orphans.reserved = rows.iter().filter(|(_, card)| card.is_none()).count() as u64;
             let mut copies = fill_copies(db, binder, &rows).await?;
             // What the listed gaps are worth, valued from the very rows `reserved` lists — so
             // it agrees with `reserved_count` (an orphan is in neither).
@@ -363,7 +388,7 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
         BinderViewer::Owner => Some(i64::try_from(reserved.len()).unwrap_or(i64::MAX)),
     };
 
-    Ok(BinderDetail {
+    let detail = BinderDetail {
         id: binder.id,
         game: binder.game.clone(),
         name: binder.name.clone(),
@@ -389,7 +414,8 @@ pub(crate) async fn binder_detail<C: ConnectionTrait>(
         reserved,
         created_at: binder.created_at,
         updated_at: binder.updated_at,
-    })
+    };
+    Ok((detail, orphans))
 }
 
 /// The value of a binder's listed gaps: one copy of each, at its card's cheapest non-etched

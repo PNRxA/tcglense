@@ -95,12 +95,14 @@ function binderReceipt(): ScanReceipt {
 let wrapper: VueWrapper | undefined
 let session: ReturnType<typeof useScanSession>
 let destination: Ref<ScanDestinationKey>
+let invalid: Ref<boolean>
 
 async function mountOn(key: ScanDestinationKey) {
   destination = ref(key)
+  invalid = ref(false)
   const Host = defineComponent({
     setup() {
-      session = useScanSession(ref('mtg'), destination)
+      session = useScanSession(ref('mtg'), destination, { destinationInvalid: invalid })
       return () => null
     },
   })
@@ -330,5 +332,146 @@ describe('useScanSession — add by name into a binder', () => {
     expect(m.binderCommit).toHaveBeenCalledOnce()
     expect(m.saveCollection).not.toHaveBeenCalled()
     expect(session.log.value[0]?.source).toBe('manual')
+  })
+})
+
+describe('useScanSession — consent is bound to the refused card', () => {
+  async function refused() {
+    m.binderCommit.mockRejectedValueOnce(
+      new ScanCommitError('not_in_collection', "Your collection doesn't cover Sol Ring."),
+    )
+    await mountOn(BINDER)
+    await capture()
+    await session.confirmCurrent()
+    expect(session.commitProblem.value?.code).toBe('not_in_collection')
+  }
+
+  it('drops the question when the counts change, so the yes never covers another write', async () => {
+    await refused()
+    session.adjust('foil_quantity', 1)
+    await flushPromises()
+    expect(session.commitProblem.value).toBeNull()
+
+    await session.approveCollectionAdd()
+    expect(m.binderCommit).toHaveBeenCalledOnce()
+  })
+
+  it('drops the question when the printing changes', async () => {
+    const other = makeCard('sol-2', { name: 'Sol Ring' })
+    ;(m.picker.printings as Ref<Card[]>).value = [sol, other]
+    await refused()
+    session.selectId('sol-2')
+    await flushPromises()
+    expect(session.commitProblem.value).toBeNull()
+  })
+
+  it('refuses to send add_to_collection for a panel edited before the question was dropped', async () => {
+    await refused()
+    // Edited and approved in the same tick, before the watcher runs.
+    session.target.quantity = 3
+    await session.approveCollectionAdd()
+    expect(m.binderCommit).toHaveBeenCalledOnce()
+    expect(session.commitProblem.value).toBeNull()
+
+    // The next commit asks again — for the three copies now on screen, without the flag.
+    m.binderCommit.mockRejectedValueOnce(new ScanCommitError('not_in_collection', 'uncovered'))
+    await session.confirmCurrent()
+    expect(m.binderCommit.mock.calls[1]?.[1]).toEqual({ quantity: 3, foil_quantity: 0 })
+    expect(m.binderCommit.mock.calls[1]?.[3]).toEqual({ addToCollection: false })
+    expect(session.commitProblem.value?.code).toBe('not_in_collection')
+  })
+})
+
+describe('useScanSession — part of a failed write landed', () => {
+  it('logs what stayed with its receipt and retries only the rest', async () => {
+    const landed = { ...binderReceipt(), placed: [{ position: 0, foil: false }] } as ScanReceipt
+    m.binderCommit.mockRejectedValueOnce(
+      new ScanCommitError('failed', "Couldn't place the last card.", {
+        receipt: landed,
+        counts: { quantity: 1, foil_quantity: 0 },
+      }),
+    )
+    await mountOn(BINDER)
+    await capture()
+    session.adjust('foil_quantity', 1)
+
+    await session.confirmCurrent()
+    expect(session.commitProblem.value?.code).toBe('failed')
+    expect(session.match.value).not.toBeNull()
+    expect(session.log.value).toHaveLength(1)
+    expect(session.log.value[0]).toMatchObject({ quantity: 1, foil_quantity: 0, receipt: landed })
+
+    await session.confirmCurrent()
+    expect(m.binderCommit.mock.calls[1]?.[1]).toEqual({ quantity: 0, foil_quantity: 1 })
+    expect(session.log.value).toHaveLength(2)
+  })
+})
+
+describe('useScanSession — a destination that no longer exists', () => {
+  it('falls back to the collection without committing to the gone binder, keeping the card', async () => {
+    await mountOn(BINDER)
+    await capture()
+    session.adjust('quantity', 1) // two copies pending
+
+    invalid.value = true
+    await flushPromises()
+    expect(destination.value).toEqual({ kind: 'collection' })
+    expect(m.binderCommit).not.toHaveBeenCalled()
+    expect(session.match.value?.name).toBe('Sol Ring')
+    expect(session.destinationNotice.value).toContain('no longer available')
+    // Re-seeded off the collection's baseline (1 held), the pending two copies carried over.
+    expect(session.countMode.value).toBe('absolute')
+    expect(session.owned.value).toEqual({ quantity: 1, foil_quantity: 0 })
+    expect(session.target.quantity).toBe(3)
+
+    await session.confirmCurrent()
+    expect(m.saveCollection).toHaveBeenCalledExactlyOnceWith({
+      game: 'mtg',
+      id: 'sol',
+      quantity: 3,
+      foil_quantity: 0,
+    })
+    expect(session.log.value[0]?.destination.name).toBe('Collection')
+  })
+
+  it('retries once a locked session unlocks, after a commit to the gone binder failed', async () => {
+    let reject!: (e: unknown) => void
+    m.binderCommit.mockImplementationOnce(() => new Promise<ScanReceipt>((_, r) => (reject = r)))
+    await mountOn(BINDER)
+    await capture()
+    const confirming = session.confirmCurrent()
+    await flushPromises()
+    expect(session.finalizing.value).toBe(true)
+
+    invalid.value = true
+    await flushPromises()
+    expect(destination.value).toEqual(BINDER)
+
+    reject(new ScanCommitError('refused', 'Binder not found'))
+    await confirming
+    await flushPromises()
+    expect(destination.value).toEqual({ kind: 'collection' })
+    expect(session.commitProblem.value).toBeNull()
+    expect(session.match.value).not.toBeNull()
+  })
+})
+
+describe('useScanSession — a quick-add save that lands after a destination switch', () => {
+  it('is logged against the list it was written to, not the destination chosen now', async () => {
+    await mountOn(BINDER)
+    session.logManualEntry(
+      {
+        card: sol,
+        quantity: 3,
+        foil_quantity: 0,
+        previous: { quantity: 2, foil_quantity: 0 },
+      },
+      'wishlist',
+    )
+    expect(session.log.value[0]).toMatchObject({
+      source: 'manual',
+      destination: { name: 'Wish list' },
+      receipt: { kind: 'holdings', surface: 'wishlist', cardId: 'sol' },
+    })
   })
 })

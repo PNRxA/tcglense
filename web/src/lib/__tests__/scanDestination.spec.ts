@@ -93,14 +93,22 @@ describe('sameScanTarget', () => {
 })
 
 describe('scanRoute', () => {
-  it('links the collection as plain /scan and every other place by its key', () => {
-    expect(scanRoute({ kind: 'collection' })).toEqual({ path: '/scan' })
+  it('links every place by its explicit key — the collection too', () => {
+    // A bare /scan resumes the remembered destination, so a link that names the collection
+    // must say so, or "Scan into your collection" would land in, say, a deck.
+    expect(scanRoute({ kind: 'collection' })).toEqual({
+      path: '/scan',
+      query: { to: 'collection' },
+    })
+    expect(parseScanDestination(scanRoute({ kind: 'collection' }).query.to)).toEqual({
+      kind: 'collection',
+    })
     expect(scanRoute({ kind: 'wishlist' })).toEqual({ path: '/scan', query: { to: 'wishlist' } })
     expect(scanRoute({ kind: 'binder', binderId: 4, gapsOnly: true })).toEqual({
       path: '/scan',
       query: { to: 'binder:4:gaps' },
     })
     const key: ScanDestinationKey = { kind: 'binder', binderId: 4, gapsOnly: false }
-    expect(parseScanDestination(scanRoute(key).query?.to)).toEqual(key)
+    expect(parseScanDestination(scanRoute(key).query.to)).toEqual(key)
   })
 })

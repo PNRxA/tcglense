@@ -4,7 +4,7 @@ import BinderGapActions from '../BinderGapActions.vue'
 
 // The owner's gap actions: hidden without reserved gaps (a public read has none), the buy
 // dialog wired to the binder's source with its fillable note, the wish-list add behind a
-// confirmation that says what it does, and the scan link aimed at the binder's gaps.
+// confirmation that says what it does — and no scan link (the toolbar's "Scan cards" is it).
 
 vi.mock('@/components/wishlist/BuyListDialog.vue', async () => {
   const { defineComponent, h } = await import('vue')
@@ -30,7 +30,6 @@ function props(over: Record<string, unknown> = {}) {
     buySource: source,
     buyNote: 'The 3 gaps it can are left off.',
     buyEmpty: 'Nothing to buy.',
-    scanGaps: { kind: 'binder' as const, binderId: 4, gapsOnly: true },
     pending: false,
     result: null,
     ...over,
@@ -54,7 +53,7 @@ describe('BinderGapActions', () => {
     expect(wrapper.find('[data-testid="binder-gap-actions"]').exists()).toBe(false)
   })
 
-  it('offers buy, wish list and scan-to-fill, counting the gaps the collection can’t fill', () => {
+  it('offers buy and wish list, counting the gaps the collection can’t fill', () => {
     wrapper = mount(BinderGapActions, { props: props(), global: { stubs } })
     const row = wrapper.find('[data-testid="binder-gap-actions"]')
     expect(row.text()).toContain('7 gaps your collection can’t fill')
@@ -63,9 +62,8 @@ describe('BinderGapActions', () => {
     expect(buy.props('label')).toBe('Buy gaps')
     expect(buy.text()).toContain('The 3 gaps it can are left off.')
     expect(row.text()).toContain('Add gaps to wish list')
-    const scan = wrapper.findComponent(RouterLinkStub)
-    expect(scan.props('to')).toEqual({ path: '/scan', query: { to: 'binder:4:gaps' } })
-    expect(scan.text()).toContain('Scan to fill gaps')
+    expect(row.text()).not.toContain('Scan')
+    expect(wrapper.findComponent(RouterLinkStub).exists()).toBe(false)
   })
 
   it('words a standalone binder’s gaps without the collection', () => {

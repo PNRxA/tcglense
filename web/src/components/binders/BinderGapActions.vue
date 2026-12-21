@@ -10,14 +10,12 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
-import ScanCardsLink from '@/components/collection/ScanCardsLink.vue'
 import BuyListDialog, { type BuyListSource } from '@/components/wishlist/BuyListDialog.vue'
-import type { ScanDestinationKey } from '@/lib/scanDestination'
 
 // The owner's binder page, under its header: what to do about the gaps still waiting for a
 // card — buy them (the shared buy-list dialog, this binder's gaps as its source), add them to
 // the wish list (a confirmation first; it stays open to show the answer, with a link to the
-// wish list) or scan cards straight into them. Renders nothing without reserved gaps (a public
+// wish list). Renders nothing without reserved gaps (a public
 // read has none). Presentational: the engine is `useBinderGapActions` (the page passes its
 // pieces through), so a failure reaches the page's status line.
 const props = defineProps<{
@@ -30,7 +28,6 @@ const props = defineProps<{
   buySource: BuyListSource
   buyNote: string | null
   buyEmpty: string
-  scanGaps: ScanDestinationKey
   /** The wish-list add is in flight. */
   pending: boolean
   /** What the wish-list add did (shown in the dialog in place of the question). */
@@ -77,7 +74,6 @@ const summary = computed(() => {
     >
       <Heart class="size-4" /> Add gaps to wish list
     </Button>
-    <ScanCardsLink :destination="scanGaps"> Scan to fill gaps </ScanCardsLink>
   </div>
 
   <Dialog v-model:open="open">

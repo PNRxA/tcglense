@@ -65,10 +65,9 @@ export function sameScanTarget(a: ScanDestinationKey, b: ScanDestinationKey): bo
 }
 
 /** The scan page's route for a destination — what a "Scan cards into …" link elsewhere in the
- * app points at, so no page hand-types the `?to=` key. The collection (the default) carries no
- * query, so the plain `/scan` link stays exactly that. */
-export function scanRoute(key: ScanDestinationKey): { path: '/scan'; query?: { to: string } } {
-  return key.kind === 'collection'
-    ? { path: '/scan' }
-    : { path: '/scan', query: { to: formatScanDestination(key) } }
+ * app points at, so no page hand-types the `?to=` key. Every destination, the collection
+ * included, carries its explicit `?to=`: a link that names a place must land there, while only
+ * the bare `/scan` (the nav entry) resumes the last destination remembered in the preferences. */
+export function scanRoute(key: ScanDestinationKey): { path: '/scan'; query: { to: string } } {
+  return { path: '/scan', query: { to: formatScanDestination(key) } }
 }

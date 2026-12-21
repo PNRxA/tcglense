@@ -37,16 +37,16 @@ export function useScanBinderQuery(
   return useAuthedQuery<BinderDetail>(options)
 }
 
-/** Read one binder through the cache — `staleTime` 0 for an Undo that must see the slots as
- * they are now; the write path accepts the copy its own last write seeded. */
+/** Read one binder fresh through the cache (`staleTime` 0): both the write's gap snapshot and
+ * Undo must see the slots as they are now, never a copy an earlier write seeded. */
 export function useFetchBinder() {
   const qc = useQueryClient()
   const auth = useAuthStore()
-  return (game: string, binderId: number, staleTime = 0) =>
+  return (game: string, binderId: number) =>
     qc.fetchQuery({
       queryKey: ['binder', game, binderId],
       queryFn: () => auth.authFetch((token) => getBinder(token, game, binderId)),
-      staleTime,
+      staleTime: 0,
       meta: { authed: true },
     })
 }

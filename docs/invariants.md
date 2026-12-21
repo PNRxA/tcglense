@@ -1538,15 +1538,20 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   → a `ScanReceipt`) for the one write; `useScanTargets` builds every writer at setup and picks
   one off the destination key (`lib/scanDestination.ts`: `collection` · `wishlist` ·
   `binder:<id>` · `binder:<id>:gaps` · `deck:<id>`, the `?to=` deep link — built elsewhere only
-  through `scanRoute` / `ScanCardsLink` — and the remembered `scanPreferences` value; anything
-  malformed — or a binder/deck the loaded list lacks — is the collection). The twin surfaces
+  through `scanRoute` / `ScanCardsLink`, always explicit (`?to=collection` too) — and the
+  remembered `scanPreferences` value, which only a bare `/scan` resumes: any present `?to=`
+  wins; anything malformed — or a binder/deck the loaded list lacks — is the collection, the
+  session falling back to it whenever that is so and nothing is locked, **without** committing
+  to the gone place: the tentative card stays and commits to the collection, with a notice). The twin surfaces
   are **one** writer parametrized by surface (`holdingsWriter.ts`, each surface's own
   `makeHoldingQueries` entry query + set mutation — never a copy of the other's path),
   `absolute` counts (owned + the scanned copy), Undo = the counts from before the write. A
   binder (`binderWriter.ts`) and a deck (`deckWriter.ts`) are `additive` (copies to put in
   now): a binder placement is **position-less** — the server's rule picks each slot (the card's
   reserved gap first, else the lowest free slot), never a client copy — one request per finish
-  (so `added_to_collection` is attributable; a refused second finish rolls the first back),
+  (so `added_to_collection` is attributable; a refused second finish rolls the first back, and
+  what that rollback can't reverse comes back as its own receipt on the error —
+  `ScanCommitError.landed` — which the session logs, so Undo reaches it, and counts as written),
   gaps-only mode sends `reserved_only` (a card with no gap waiting is `no_reserved_gap`, kept
   tentative); its Undo re-reads the binder, removes exactly the slots it filled that still hold
   that copy (others left and reported), takes the copies it added back out of the collection
@@ -1557,10 +1562,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   analysis family), each commit and Undo from a fresh read: commit writes now + added, Undo now
   − added (floored). Every log entry keeps its receipt and destination, so it is undone where it
   went even after a destination switch; a switch to another place first commits the tentative
-  card to the old one (a failed save leaves the destination unchanged). The add-by-name box
-  follows the destination: the twin surfaces through its own dialog (`list`), a binder/deck
-  through `pickOnly` — a picked name starts a tentative match in the review panel, the same
-  commit/undo path; it never writes to the collection while another destination is chosen.
+  card to the old one (a failed save leaves the destination unchanged). A server refusal that
+  names its reason is `refused` (shown with that reason), only a transport/5xx failure `failed`
+  (`scan/types.ts` `scanWriteError`). A linked binder's "add to both" yes resends only the
+  refused card and counts — any change to the panel drops the question. The add-by-name box
+  follows the destination: the twin surfaces through its own dialog (`list`; its saves reported
+  through the `reportSaved` callback with the list written to, logged against that list even
+  when it lands after a destination change unmounted the box), a binder/deck through
+  `pickOnly` — a picked name starts a tentative match in the review panel, the same
+  commit/undo path, the term cleared only once the session accepts it; it never writes to the
+  collection while another destination is chosen.
 - **"What can I build" is a collection analytics read over the precon catalog** (issue #762,
   `handlers/collection/buildable/`): `GET /api/collection/{game}/buildable/precons` ranks the
   game's precons by how much of each the caller's collection holds; `…/{slug}` and
@@ -2579,8 +2590,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `invalidateWishlistData` in the mutation (`useAddBinderGapsToWishlistMutation` — never a
   hand-listed key, never a binder or collection invalidation); the dialog then words the
   answer's counts (`gapsWishlistMessage`) with a link to the wish list, and a refusal closes it
-  onto the page's status line. Every "scan into …" link (the binder's "Scan cards" / "Scan to
-  fill gaps", the collection and wish-list landings) is `components/collection/ScanCardsLink.vue`
+  onto the page's status line. Every "scan into …" link (the binder toolbar's "Scan cards" — the
+  scan page's "Only fill reserved gaps" switch narrows it to the gaps; the gap row has no scan
+  link — the collection and wish-list landings) is `components/collection/ScanCardsLink.vue`
   over `lib/scanDestination.ts` `scanRoute` — never a hand-typed `?to=`.
 - **The MCP binder tools ride the routes' own cores — never a second read or write path**
   (`mcp/tools/binders/`, § MCP server for the counts, budgets and consent wording). Reads (General
@@ -2592,8 +2604,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`display_order`), adds a 1-based `at` locator (`"page P, pocket K"` from `rows × cols`,
   `"cover, pocket N"` for a negative position — `tools::binders::at`), splits `cards` / `gaps`
   (`show`), pages each (`page` / `limit` ≤ 250, exact `total`), and counts the slots and
-  reservations whose card left the catalog (`unknown_cards`, `unknown_gaps` =
-  `count_reservations` − the listed gaps) instead of listing them. `find_binders_with_card` =
+  reservations whose card left the catalog (`unknown_cards` from the detail's own `card: null`
+  slots, `unknown_gaps` = `binder_detail_with_orphans`' count over the very reservation rows
+  the detail read — never a second, later read) instead of listing them. `find_binders_with_card` =
   `containing::binders_containing_for` with `BinderCardMatch::AnyPrinting` — a **parameter** on
   the one containing core (the printings resolved first through `identity_printing_ids`, then
   one `binder_id IN … AND card_id IN …` slot read; no per-binder or per-row query), the REST
@@ -4083,7 +4096,12 @@ and `api/src/handlers/devices/`; the wire contract in
   a name-form row is 40–70 encoded characters, so the builder also stops at a byte budget
   (`MASS_ENTRY_URL_BUDGET`) and the note says what it left off) and MTG Mate's decklist search,
   which has **no verifiable URL prefill**, so that option copies the `{qty} Name` list and opens
-  the page. The one exception to "rows, not store URLs" is the MCP `get_buy_list`, whose
+  the page. Beside them, `BuyListDialog`'s store-less **"Copy list"** (every source and game, any
+  list with rows, opening nothing) copies `buyListText`: one line per printing and finish in the
+  card `.txt` export's own grammar (`N Name (SET) 123`, the foil copies a second line tagged
+  ` *F*` — `card_export.rs` `text_row`, read back by `collection_import::text_list`), then any
+  sealed products as `N Name` — so a paste names the exact printing; change both together.
+  The one exception to "rows, not store URLs" is the MCP `get_buy_list`, whose
   assistant has no SPA to build the link: `mcp/tools/buy_list.rs` rebuilds the TCGplayer link
   server-side as a mirror of `bulkBuy.ts` (format, encoding, budget, product line — change both
   together; § MCP server), and likewise `get_card` — the MCP detail tool, so it projects the ids

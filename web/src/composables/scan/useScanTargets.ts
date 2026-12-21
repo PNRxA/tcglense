@@ -24,6 +24,13 @@ import type {
 
 const ZERO: CollectionQuantities = { quantity: 0, foil_quantity: 0 }
 
+/** A twin surface as the page shows it — fixed wording, needing no loaded detail. */
+export function holdingsDestinationInfo(surface: 'collection' | 'wishlist'): ScanDestinationInfo {
+  return surface === 'collection'
+    ? { key: { kind: 'collection' }, name: 'Collection', phrase: 'your collection' }
+    : { key: { kind: 'wishlist' }, name: 'Wish list', phrase: 'your wish list' }
+}
+
 export function useScanTargets(
   game: Ref<string>,
   key: Ref<ScanDestinationKey>,
@@ -109,9 +116,8 @@ export function useScanTargets(
     const k = key.value
     switch (k.kind) {
       case 'collection':
-        return { key: k, name: 'Collection', phrase: 'your collection' }
       case 'wishlist':
-        return { key: k, name: 'Wish list', phrase: 'your wish list' }
+        return holdingsDestinationInfo(k.kind)
       case 'binder':
         return { key: k, name: binder.value?.name ?? 'Binder', phrase: binderName.value }
       case 'deck':

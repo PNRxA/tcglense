@@ -6,6 +6,7 @@ import { automaticDeckSection } from '@/lib/deckCategories'
 import { useAuthStore } from '@/stores/auth'
 import {
   ScanCommitError,
+  scanWriteError,
   type ScanCounts,
   type ScanReceipt,
   type ScanUndoResult,
@@ -70,8 +71,9 @@ export function useDeckScanWriter(
       let deck: DeckDetail
       try {
         deck = await fetchDeck(gameSlug, id)
-      } catch {
-        throw new ScanCommitError('failed', "Couldn't read the deck to add the card.")
+      } catch (error) {
+        // A gone deck is a refusal with the server's reason, not a connection problem.
+        throw scanWriteError(error, "Couldn't read the deck to add the card.")
       }
       const target = resolveDeckSection(card, section.value, deck.sections)
       if (!target) {
@@ -90,8 +92,8 @@ export function useDeckScanWriter(
           quantity: now.quantity + counts.quantity,
           foil_quantity: now.foil_quantity + counts.foil_quantity,
         })
-      } catch {
-        throw new ScanCommitError('failed', "Couldn't add the last card to the deck.")
+      } catch (error) {
+        throw scanWriteError(error, "Couldn't add the last card to the deck.")
       }
       return {
         kind: 'deck',

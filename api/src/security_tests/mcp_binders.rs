@@ -9,7 +9,7 @@
 //! one "binder not found" on every tool, and the `Import` class charged (previews included)
 //! against the very bucket the REST routes drain.
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 
 use super::binder_import::{dmu, import, set};
 use super::binders::{
@@ -166,6 +166,49 @@ async fn list_and_get_binder_answer_the_rest_list_and_detail() {
         let message = tool_error(&call(&app, &key, "get_binder", arguments.clone()).await);
         assert!(message.contains(expected), "{arguments}: {message}");
     }
+}
+
+#[tokio::test]
+async fn orphaned_slots_and_gaps_are_counted_off_the_details_own_rows() {
+    let app = mcp_app().await;
+    let (session, key) = user_with_key(&app, "mcp-binder-orphans@example.com", "read_write").await;
+    let id = set_binder(&app, &session, "Orphans").await;
+    let binder_id = i32::try_from(id).expect("id");
+    // One slot and two reservations whose catalog card is gone (no card has id `i32::MAX`).
+    binder_card::ActiveModel {
+        binder_id: Set(binder_id),
+        position: Set(20),
+        card_id: Set(i32::MAX),
+        foil: Set(false),
+        created_at: Set(chrono::Utc::now()),
+        ..Default::default()
+    }
+    .insert(&app.state.db)
+    .await
+    .expect("orphan slot");
+    for position in [21, 22] {
+        binder_reservation::ActiveModel {
+            binder_id: Set(binder_id),
+            position: Set(position),
+            card_id: Set(i32::MAX),
+            created_at: Set(chrono::Utc::now()),
+            ..Default::default()
+        }
+        .insert(&app.state.db)
+        .await
+        .expect("orphan reservation");
+    }
+
+    let got = structured(&call(&app, &key, "get_binder", json!({ "binder_id": id })).await);
+    // Counted, never listed: the listed totals are the live cards and gaps alone.
+    assert_eq!(got["unknown_cards"], 1, "{got:?}");
+    assert_eq!(got["unknown_gaps"], 2, "{got:?}");
+    assert_eq!(got["cards"]["total"], 1);
+    assert_eq!(got["gaps"]["total"], 12);
+    // The summary is still the route's own (the orphan gaps out of `reserved_count`).
+    let rest = rest_detail(&app, &session, id).await;
+    assert_eq!(got["summary"], rest["summary"]);
+    assert_eq!(rest["summary"]["reserved_count"], 12);
 }
 
 #[tokio::test]

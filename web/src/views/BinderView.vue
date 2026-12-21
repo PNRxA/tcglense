@@ -199,7 +199,6 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         :buy-source="gapActions.buySource.value"
         :buy-note="gapActions.buyNote.value"
         :buy-empty="gapActions.buyEmpty.value"
-        :scan-gaps="gapActions.scanGaps.value"
         :pending="gapActions.pending.value"
         :result="gapActions.result.value"
         @add-to-wishlist="gapActions.addToWishlist"

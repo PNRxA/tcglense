@@ -9,8 +9,9 @@ import {
 } from '@/lib/scanDestination'
 import { useScanPreferencesStore } from '@/stores/scanPreferences'
 
-// The scan page's destination *choice*: where it starts (a `?to=` deep link wins, else the last
-// destination remembered in the scan preferences), the binders and decks of the game to choose
+// The scan page's destination *choice*: where it starts (any `?to=` wins — `?to=collection`
+// included, which is how a "scan into your collection" link says so — and only the bare `/scan`
+// resumes the last destination remembered in the scan preferences), the binders and decks of the game to choose
 // from, and whether the chosen binder/deck still exists. The session (`useScanSession`) owns
 // *changing* it, because a change commits the tentative card first; this module only mirrors
 // each change into the preference and the URL (so a reload or a shared link lands in the same
@@ -49,12 +50,11 @@ export function useScanDestinationChoice(game: Ref<string>) {
     (next) => {
       if (invalid.value) return
       prefs.setDestination(next)
-      const to = next.kind === 'collection' ? undefined : formatScanDestination(next)
+      // Always explicit, the collection too: the URL then names the place a reload or a shared
+      // link lands in, rather than whatever the reader's own preference remembers.
+      const to = formatScanDestination(next)
       if (route.query.to === to) return
-      const query = { ...route.query }
-      if (to === undefined) delete query.to
-      else query.to = to
-      void router.replace({ query })
+      void router.replace({ query: { ...route.query, to } })
     },
     { deep: true },
   )

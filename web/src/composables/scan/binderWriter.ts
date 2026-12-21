@@ -19,7 +19,9 @@ import {
 } from '@/composables/scan/binderScanQueries'
 import {
   ScanCommitError,
+  scanWriteError,
   type ScanCommitOptions,
+  type ScanLanded,
   type ScanCounts,
   type ScanReceipt,
   type ScanUndoResult,
@@ -37,13 +39,25 @@ import {
 // * Gaps-only mode sends `reserved_only`; a card with no gap waiting is `no_reserved_gap`.
 // * Each finish is its own request, so the answer's `added_to_collection` is attributable to a
 //   finish for Undo; when the second fails, the first is rolled back, so a commit is still all
-//   or nothing.
+//   or nothing — and when the rollback can't reverse everything, what stayed comes back on the
+//   error (`ScanCommitError.landed`, its own receipt) for the session to log, never dropped.
+// * A refusal that names its reason (a full binder) is `refused` with the server's words; only
+//   a transport/5xx failure is `failed` (see `scanWriteError`).
 // * Undo removes exactly the slots it filled (checked against a fresh read first — a slot that
 //   no longer holds that copy is left alone and reported), takes back the copies it added to
 //   the collection (the additive adjust) for a finish whose slots all came out, and re-reserves
 //   each slot that was a reserved gap before the write.
 
 type BinderReceipt = Extract<ScanReceipt, { kind: 'binder' }>
+
+function placedCounts(placed: BinderReceipt['placed']): ScanCounts {
+  const foil = placed.filter((p) => p.foil).length
+  return { quantity: placed.length - foil, foil_quantity: foil }
+}
+
+function copiesPhrase(total: number): string {
+  return total === 1 ? 'One copy' : `${total} copies`
+}
 
 export function useBinderScanWriter(
   game: Ref<string>,
@@ -57,7 +71,17 @@ export function useBinderScanWriter(
   const takeBack = useTakeBackCollectionCopiesMutation()
   const fetchBinder = useFetchBinder()
 
-  async function undo(receipt: BinderReceipt): Promise<ScanUndoResult> {
+  /** What a reversal actually did — Undo's result, and the rollback's account of what stayed. */
+  interface Reversal {
+    problems: string[]
+    /** Slots emptied. */
+    removed: Set<number>
+    /** Copies taken back out of the collection, per finish. */
+    takenBack: ScanCounts
+    removalFailed: boolean
+  }
+
+  async function reverse(receipt: BinderReceipt): Promise<Reversal> {
     const problems: string[] = []
     // Fresh: the slots as they stand now (another tab, the binder page, an arrange).
     const binder = await fetchBinder(receipt.game, receipt.binderId)
@@ -89,6 +113,7 @@ export function useBinderScanWriter(
       quantity: allOut(false) ? receipt.addedToCollection.quantity : 0,
       foil_quantity: allOut(true) ? receipt.addedToCollection.foil_quantity : 0,
     }
+    let takenBack: ScanCounts = { quantity: 0, foil_quantity: 0 }
     const kept =
       receipt.addedToCollection.quantity -
       back.quantity +
@@ -96,6 +121,7 @@ export function useBinderScanWriter(
     if (back.quantity > 0 || back.foil_quantity > 0) {
       try {
         await takeBack.mutateAsync({ game: receipt.game, id: receipt.cardId, counts: back })
+        takenBack = back
       } catch {
         problems.push("Couldn't take the added copies back out of your collection.")
       }
@@ -115,8 +141,51 @@ export function useBinderScanWriter(
         problems.push("Couldn't reserve the emptied gap again.")
       }
     }
+    return { problems, removed, takenBack, removalFailed }
+  }
+
+  async function undo(receipt: BinderReceipt): Promise<ScanUndoResult> {
+    const { problems, removed, removalFailed } = await reverse(receipt)
     // Settled unless a removal failed with nothing removed — then a retry may still work.
     return { done: removed.size > 0 || !removalFailed, problems }
+  }
+
+  /** Roll back the finish that landed before the other was refused. What the rollback couldn't
+   * reverse is returned as its own receipt (with its counts), so the session logs it and Undo
+   * can still reach it — never a plain failure that leaves copies behind with no log entry. */
+  async function rollBack(
+    receipt: BinderReceipt,
+  ): Promise<{ landed?: ScanLanded; problems: string[] }> {
+    let reversal: Reversal
+    try {
+      reversal = await reverse(receipt)
+    } catch {
+      // Couldn't even read the binder: everything that landed is still there.
+      return {
+        landed: { receipt, counts: placedCounts(receipt.placed) },
+        problems: ["Couldn't take back the copies already placed."],
+      }
+    }
+    const placed = receipt.placed.filter((p) => !reversal.removed.has(p.position))
+    const addedToCollection: ScanCounts = {
+      quantity: receipt.addedToCollection.quantity - reversal.takenBack.quantity,
+      foil_quantity: receipt.addedToCollection.foil_quantity - reversal.takenBack.foil_quantity,
+    }
+    const stayed =
+      placed.length > 0 || addedToCollection.quantity > 0 || addedToCollection.foil_quantity > 0
+    if (!stayed) return { problems: reversal.problems }
+    return {
+      landed: {
+        receipt: {
+          ...receipt,
+          placed,
+          addedToCollection,
+          gaps: receipt.gaps.filter((gap) => placed.some((p) => p.position === gap.position)),
+        },
+        counts: placedCounts(placed),
+      },
+      problems: reversal.problems,
+    }
   }
 
   function commitError(error: unknown, card: Card): ScanCommitError {
@@ -132,10 +201,8 @@ export function useBinderScanWriter(
         `No gap is reserved for ${card.name} in ${binderName.value}.`,
       )
     }
-    if (error instanceof ApiError && error.status === 422) {
-      return new ScanCommitError('failed', error.message)
-    }
-    return new ScanCommitError('failed', "Couldn't place the last card.")
+    // Any other refusal (a full binder, a gone binder) carries the server's reason.
+    return scanWriteError(error, "Couldn't place the last card.")
   }
 
   const writer: ScanWriter = {
@@ -145,9 +212,9 @@ export function useBinderScanWriter(
       const id = binderId.value
       let before: BinderDetail
       try {
-        // The gaps the placement may consume, as they stood before it (the copy its own last
-        // write seeded is current enough).
-        before = await fetchBinder(gameSlug, id, 5_000)
+        // The gaps the placement may consume, as they stand right before it — read fresh, like
+        // Undo's read, since Undo re-reserves exactly the slots this says were gaps.
+        before = await fetchBinder(gameSlug, id)
       } catch (error) {
         throw commitError(error, card)
       }
@@ -189,9 +256,23 @@ export function useBinderScanWriter(
           if (foil) receipt.addedToCollection.foil_quantity += res.added_to_collection
           else receipt.addedToCollection.quantity += res.added_to_collection
         } catch (error) {
-          // The other finish already landed: take it back so the commit stays all or nothing.
-          if (receipt.placed.length > 0) await undo(receipt).catch(() => undefined)
-          throw commitError(error, card)
+          const refused = commitError(error, card)
+          if (receipt.placed.length === 0) throw refused
+          // The other finish already landed: take it back so the commit stays all or nothing —
+          // and when that can't fully happen, say so and hand back what stayed.
+          const { landed, problems } = await rollBack(receipt)
+          if (!landed && problems.length === 0) throw refused
+          const stayedCopies = landed ? landed.counts.quantity + landed.counts.foil_quantity : 0
+          const stayed = landed
+            ? stayedCopies > 0
+              ? ` ${copiesPhrase(stayedCopies)} stayed in ${binderName.value} — undo it from the session list.`
+              : ' Undo it from the session list.'
+            : ''
+          throw new ScanCommitError(
+            refused.code,
+            [refused.message + stayed, ...problems].join(' '),
+            landed,
+          )
         }
       }
       return receipt

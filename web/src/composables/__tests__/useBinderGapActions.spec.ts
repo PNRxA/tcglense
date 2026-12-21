@@ -94,10 +94,9 @@ describe('useBinderGapActions', () => {
     expect(actions.fillable.value).toBe(0)
   })
 
-  it('aims the scan links at this binder', () => {
+  it('aims the scan link at this binder', () => {
     const actions = setup()
     expect(actions.scanInto.value).toEqual({ kind: 'binder', binderId: 4, gapsOnly: false })
-    expect(actions.scanGaps.value).toEqual({ kind: 'binder', binderId: 4, gapsOnly: true })
   })
 
   it('adds the gaps only when asked, and shows what it did', async () => {

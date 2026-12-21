@@ -62,6 +62,29 @@ describe('useScanDestinationChoice', () => {
     expect(mountChoice().key.value).toEqual({ kind: 'deck', deckId: 5 })
   })
 
+  it('honours an explicit ?to=collection over a remembered binder or deck', () => {
+    useScanPreferencesStore().setDestination({ kind: 'deck', deckId: 5 })
+    m.query.to = 'collection'
+    expect(mountChoice().key.value).toEqual({ kind: 'collection' })
+  })
+
+  it('writes the collection back as an explicit key, once, without stripping it', async () => {
+    useScanPreferencesStore().setDestination({ kind: 'deck', deckId: 5 })
+    m.query.to = 'deck:5'
+    const choice = mountChoice()
+    choice.key.value = { kind: 'collection' }
+    await nextTick()
+    expect(m.replace).toHaveBeenCalledExactlyOnceWith({ query: { to: 'collection' } })
+    expect(useScanPreferencesStore().lastDestination).toBe('collection')
+
+    // Already in the URL: no second replace (no loop).
+    m.replace.mockClear()
+    m.query.to = 'collection'
+    choice.key.value = { kind: 'collection' }
+    await nextTick()
+    expect(m.replace).not.toHaveBeenCalled()
+  })
+
   it('flags a binder or deck the loaded lists do not have', () => {
     m.query.to = 'deck:99'
     expect(mountChoice().invalid.value).toBe(true)

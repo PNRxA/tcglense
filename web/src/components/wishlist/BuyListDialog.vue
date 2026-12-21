@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import {
   Check,
+  ClipboardList,
   Copy,
   ExternalLink,
   LoaderCircle,
@@ -24,6 +25,7 @@ import {
   type BulkBuyOption,
   bulkBuyOptionsFor,
   buyListSummary,
+  buyListText,
   truncationNote,
 } from '@/lib/bulkBuy'
 import { useAuthedQuery } from '@/lib/queries'
@@ -43,7 +45,9 @@ export interface BuyListSource {
 // (TCGplayer's Mass Entry) is a plain outbound anchor with the cart prefilled, and a
 // **paste** store (MTG Mate) copies the list to the clipboard and opens its decklist page —
 // two clicks the user can see, never a popup opened behind an async fetch that a browser
-// would block. The signed-in currency orders the stores (AUD/NZD → Australia first).
+// would block. The signed-in currency orders the stores (AUD/NZD → Australia first). Beside
+// the count line, a store-less "Copy list" copies the whole list (`buyListText`: the card
+// `.txt` export's `N Name (SET) 123` lines, foil ` *F*`) for any game, stores or none.
 const props = defineProps<{
   game: string
   /** The listing's filter params (a `q`, a set scope, the copy-count filter) when the
@@ -116,23 +120,32 @@ const empty = computed(
 const summary = computed(() => (list.value ? buyListSummary(list.value) : ''))
 const truncatedNote = computed(() => (list.value ? truncationNote(list.value) : null))
 
-// Paste stores: copy, then open. Clipboard access can be denied (insecure context /
-// permissions); the list stays in the dialog for manual copying either way.
+// Copying — a paste store's list, or the whole list for the standalone "Copy list" (keyed
+// `COPY_ALL`). Clipboard access can be denied (insecure context / permissions); the list
+// stays in the dialog for manual copying either way.
+const COPY_ALL = 'list'
 const copied = ref<string | null>(null)
 const copyFailed = ref<string | null>(null)
-async function pasteAndOpen(option: Extract<BulkBuyOption, { kind: 'paste' }>) {
+async function copy(key: string, text: string) {
   copyFailed.value = null
   try {
-    await navigator.clipboard.writeText(option.list)
-    copied.value = option.name
+    await navigator.clipboard.writeText(text)
+    copied.value = key
     setTimeout(() => {
-      if (copied.value === option.name) copied.value = null
+      if (copied.value === key) copied.value = null
     }, 2500)
   } catch {
-    copyFailed.value = option.name
+    copied.value = null
+    copyFailed.value = key
   }
+}
+async function pasteAndOpen(option: Extract<BulkBuyOption, { kind: 'paste' }>) {
+  await copy(option.name, option.list)
   window.open(option.href, '_blank', 'noopener,noreferrer')
 }
+const listText = computed(() => (list.value ? buyListText(list.value) : ''))
+const copyAll = () => copy(COPY_ALL, listText.value)
+const copiedAnnouncement = computed(() => (copied.value ? 'List copied to the clipboard.' : ''))
 
 // The paste list, selectable by hand when the clipboard is denied.
 const shownList = ref<string | null>(null)
@@ -184,7 +197,33 @@ watch(open, (isOpen) => {
         {{ emptyText ?? 'Nothing to buy — no wanted cards match.' }}
       </p>
       <template v-else-if="list">
-        <p class="text-sm">{{ summary }}</p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-sm">{{ summary }}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="buy-list-copy"
+            :disabled="!listText"
+            @click="copyAll"
+          >
+            <Check v-if="copied === COPY_ALL" class="size-3.5" aria-hidden="true" />
+            <ClipboardList v-else class="size-3.5" aria-hidden="true" />
+            {{ copied === COPY_ALL ? 'Copied' : 'Copy list' }}
+          </Button>
+        </div>
+        <span class="sr-only" aria-live="polite">{{ copiedAnnouncement }}</span>
+        <p v-if="copyFailed === COPY_ALL" class="text-destructive -mt-2 text-xs">
+          Couldn't copy the list — select it below and copy it yourself.
+        </p>
+        <textarea
+          v-if="copyFailed === COPY_ALL"
+          class="bg-muted -mt-2 h-32 w-full rounded-md p-2 font-mono text-xs"
+          readonly
+          :value="listText"
+          aria-label="Card list to copy"
+          data-testid="buy-list-copy-text"
+        />
         <p v-if="truncatedNote" class="text-warning flex gap-2 text-sm" aria-live="polite">
           <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>{{ truncatedNote }}</span>

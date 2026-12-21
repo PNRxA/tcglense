@@ -137,7 +137,11 @@ describe('binder writer', () => {
     m.fetchBinder.mockResolvedValue(
       binderDetail({ reserved: [{ position: 7, card: sol, fill_copy: null }] }),
     )
-    m.place.mockResolvedValue({ positions: [7, 0], added_to_collection: 1, binder: binderDetail() })
+    m.place.mockResolvedValue({
+      positions: [7, 0],
+      added_to_collection: 1,
+      binder: binderDetail(),
+    })
     const { writer } = makeWriter()
     const receipt = await writer.commit(
       sol,
@@ -172,6 +176,8 @@ describe('binder writer', () => {
       addedToCollection: { quantity: 1, foil_quantity: 0 },
       gaps: [{ position: 7, cardId: 'sol' }],
     })
+    // The gap snapshot Undo re-reserves from is read fresh (no staleTime window).
+    expect(m.fetchBinder).toHaveBeenCalledExactlyOnceWith('mtg', 3)
   })
 
   it('never sends add_to_collection to a standalone binder, and sends reserved_only for gaps', async () => {
@@ -213,6 +219,92 @@ describe('binder writer', () => {
     expect((error as ScanCommitError).code).toBe(expected)
   })
 
+  it('shows a refusal with its reason as refused, and only a transport/5xx as failed', async () => {
+    m.fetchBinder.mockResolvedValue(binderDetail())
+    const commit = () =>
+      makeWriter()
+        .writer.commit(
+          sol,
+          { quantity: 1, foil_quantity: 0 },
+          { quantity: 0, foil_quantity: 0 },
+          { addToCollection: false },
+        )
+        .catch((e: unknown) => e as ScanCommitError)
+
+    m.place.mockRejectedValueOnce(new ApiError('The binder is full.', 422, 'binder_full'))
+    expect(await commit()).toMatchObject({ code: 'refused', message: 'The binder is full.' })
+
+    m.place.mockRejectedValueOnce(new ApiError('Binder not found', 404))
+    expect(await commit()).toMatchObject({ code: 'refused', message: 'Binder not found' })
+
+    m.place.mockRejectedValueOnce(new ApiError('Service unavailable', 503))
+    expect(await commit()).toMatchObject({ code: 'failed' })
+
+    m.place.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    expect(await commit()).toMatchObject({ code: 'failed' })
+
+    m.place.mockRejectedValueOnce(new ApiError('Too many requests', 429))
+    expect(await commit()).toMatchObject({ code: 'failed' })
+  })
+
+  it('hands back what a rollback could not reverse, as its own receipt, instead of dropping it', async () => {
+    m.fetchBinder.mockResolvedValueOnce(binderDetail()).mockResolvedValueOnce(
+      binderDetail({
+        slots: [
+          { position: 0, foil: false, card: sol, price_usd: null, missing_from_collection: false },
+        ],
+      }),
+    )
+    m.place
+      .mockResolvedValueOnce({ positions: [0], added_to_collection: 1, binder: binderDetail() })
+      .mockRejectedValueOnce(new ApiError('Service unavailable', 503))
+    m.remove.mockRejectedValueOnce(new Error('offline'))
+    const error = (await makeWriter()
+      .writer.commit(
+        sol,
+        { quantity: 1, foil_quantity: 1 },
+        { quantity: 0, foil_quantity: 0 },
+        { addToCollection: true },
+      )
+      .catch((e: unknown) => e)) as ScanCommitError
+
+    expect(error.code).toBe('failed')
+    expect(error.landed).toEqual({
+      receipt: {
+        kind: 'binder',
+        game: 'mtg',
+        binderId: 3,
+        cardId: 'sol',
+        placed: [{ position: 0, foil: false }],
+        addedToCollection: { quantity: 1, foil_quantity: 0 },
+        gaps: [],
+      },
+      counts: { quantity: 1, foil_quantity: 0 },
+    })
+    expect(error.message).toContain('One copy stayed in Trade binder')
+    expect(error.message).toContain("Couldn't empty")
+    // The copy still sits in its slot, so the copy it added to the collection is kept too.
+    expect(m.takeBack).not.toHaveBeenCalled()
+  })
+
+  it('hands back everything that landed when the rollback cannot even read the binder', async () => {
+    m.fetchBinder.mockResolvedValueOnce(binderDetail()).mockRejectedValueOnce(new Error('offline'))
+    m.place
+      .mockResolvedValueOnce({ positions: [4], added_to_collection: 0, binder: binderDetail() })
+      .mockRejectedValueOnce(new ApiError('nope', 422, 'not_in_collection'))
+    const error = (await makeWriter()
+      .writer.commit(
+        sol,
+        { quantity: 1, foil_quantity: 1 },
+        { quantity: 0, foil_quantity: 0 },
+        { addToCollection: false },
+      )
+      .catch((e: unknown) => e)) as ScanCommitError
+    expect(error.code).toBe('not_in_collection')
+    expect(error.landed?.receipt).toMatchObject({ placed: [{ position: 4, foil: false }] })
+    expect(error.landed?.counts).toEqual({ quantity: 1, foil_quantity: 0 })
+  })
+
   it('rolls the first finish back when the second is refused, so a commit is all or nothing', async () => {
     m.fetchBinder.mockResolvedValueOnce(binderDetail()).mockResolvedValueOnce(
       binderDetail({
@@ -235,6 +327,8 @@ describe('binder writer', () => {
       )
       .catch((e: unknown) => e)
     expect((error as ScanCommitError).code).toBe('not_in_collection')
+    // Fully reversed: nothing stayed, so nothing is handed back to log.
+    expect((error as ScanCommitError).landed).toBeUndefined()
     expect(m.remove).toHaveBeenCalledExactlyOnceWith({ game: 'mtg', binderId: 3, position: 0 })
   })
 
@@ -352,6 +446,33 @@ describe('deck writer', () => {
       ),
     ).rejects.toMatchObject({ code: 'needs_section' })
     expect(m.setDeckCard).not.toHaveBeenCalled()
+  })
+
+  it('shows a refused deck write with the server reason, a lost connection as failed', async () => {
+    const { writer } = useDeckScanWriter(ref('mtg'), ref(5), ref('2'), ref('Elves'))
+    const commit = () =>
+      writer
+        .commit(
+          elf,
+          { quantity: 1, foil_quantity: 0 },
+          { quantity: 0, foil_quantity: 0 },
+          { addToCollection: false },
+        )
+        .catch((e: unknown) => e as ScanCommitError)
+
+    m.fetchQuery.mockRejectedValueOnce(new ApiError('Deck not found', 404))
+    expect(await commit()).toMatchObject({ code: 'refused', message: 'Deck not found' })
+
+    m.fetchQuery.mockResolvedValueOnce(deck())
+    m.setDeckCard.mockRejectedValueOnce(new ApiError('A deck holds at most 2000 cards.', 422))
+    expect(await commit()).toMatchObject({
+      code: 'refused',
+      message: 'A deck holds at most 2000 cards.',
+    })
+
+    m.fetchQuery.mockResolvedValueOnce(deck())
+    m.setDeckCard.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    expect(await commit()).toMatchObject({ code: 'failed' })
   })
 
   it('files into a chosen section and undoes by taking the added copies back out', async () => {

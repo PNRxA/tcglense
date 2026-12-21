@@ -1,4 +1,4 @@
-import { computed, reactive, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, reactive, ref, watch, type Ref } from 'vue'
 import type { Card, CollectionQuantities, ScanMatch as ApiScanMatch } from '@/lib/api'
 import { useScanMutation } from '@/composables/useScan'
 import { parseSetHint } from '@/lib/scan/ocr'
@@ -10,7 +10,7 @@ import {
 } from '@/lib/scanDestination'
 import { useScanPrinting, type ScanMatch } from '@/composables/scan/useScanPrinting'
 import { useScanLog, type ManualAdd, type SessionEntry } from '@/composables/scan/useScanLog'
-import { useScanTargets } from '@/composables/scan/useScanTargets'
+import { holdingsDestinationInfo, useScanTargets } from '@/composables/scan/useScanTargets'
 import { ScanCommitError, type ScanCommitCode } from '@/composables/scan/types'
 
 export type { ScanMatch } from '@/composables/scan/useScanPrinting'
@@ -52,9 +52,17 @@ function sameCounts(a: CollectionQuantities, b: CollectionQuantities): boolean {
   return a.quantity === b.quantity && a.foil_quantity === b.foil_quantity
 }
 
+export interface ScanSessionOptions {
+  /** The destination names a binder/deck that no longer exists (`useScanDestinationChoice`'s
+   * `invalid`): the session falls back to the collection whenever this is true and nothing is
+   * locked, without committing to the gone place. */
+  destinationInvalid?: Ref<boolean>
+}
+
 export function useScanSession(
   game: Ref<string>,
   destination: Ref<ScanDestinationKey> = ref(COLLECTION_DESTINATION),
+  options: ScanSessionOptions = {},
 ) {
   const scanMutation = useScanMutation()
 
@@ -79,6 +87,14 @@ export function useScanSession(
   const commitProblem = ref<ScanCommitProblem | null>(null)
   /** What the last Undo couldn't reverse, in words (empty when it reversed everything). */
   const undoProblems = ref<string[]>([])
+  /** Set when the session fell back to the collection because its binder/deck was gone. */
+  const destinationNotice = ref<string | null>(null)
+  // The exact write a `not_in_collection` refusal asked about — the one card and counts the
+  // user's "Add to both" yes covers. Approval resends only while the panel still holds it.
+  let consentSubject: { cardId: string; target: CollectionQuantities } | null = null
+  // While the invalid-destination fallback moves an open match onto the collection, the seed
+  // watcher holds off until the collection's baseline query has caught up (see below).
+  let reseeding = false
   /** The session switch "Also add scanned cards to my collection" for a linked binder — the
    * user's explicit yes for this session. Off by default, reset on every destination change,
    * never persisted. */
@@ -90,6 +106,7 @@ export function useScanSession(
   const { log, add: addEntry, remove: removeEntry, logManual } = useScanLog()
 
   const actionsLocked = () => finalizing.value || resolving.value || undoing.value
+  const actionsLockedRef = computed(actionsLocked)
 
   const printing = useScanPrinting(game, match, candidates, () => {
     seeded.value = false
@@ -141,24 +158,33 @@ export function useScanSession(
   // Seed the target counts off the settled baseline: the base counts plus the scanned copy,
   // routed to foil when the scanner's visual detector found a printed foil star (else regular).
   // The user still sees both steppers and can correct it before it commits.
-  function seedTarget() {
+  // `delta` (the fallback's carried-over pending edit) replaces the default scanned copy.
+  function seedTarget(delta?: CollectionQuantities) {
     const base = countMode.value === 'absolute' ? targets.baseline.value : ZERO
     seedBase.quantity = base.quantity
     seedBase.foil_quantity = base.foil_quantity
     const foil = match.value?.hint.foil === true
-    target.quantity = seedBase.quantity + (foil ? 0 : SCANNED_COPIES)
-    target.foil_quantity = seedBase.foil_quantity + (foil ? SCANNED_COPIES : 0)
+    const add = delta ?? {
+      quantity: foil ? 0 : SCANNED_COPIES,
+      foil_quantity: foil ? SCANNED_COPIES : 0,
+    }
+    target.quantity = seedBase.quantity + add.quantity
+    target.foil_quantity = seedBase.foil_quantity + add.foil_quantity
     seeded.value = true
   }
 
+  // The pending edit to carry across a fallback re-seed (consumed by the next seed).
+  let carriedDelta: CollectionQuantities | undefined
+
+  function seedIfReady() {
+    if (reseeding || seeded.value || !selectedId.value || !ownedReady.value) return
+    const delta = carriedDelta
+    carriedDelta = undefined
+    seedTarget(delta)
+  }
+
   // Seed once per printing, off the settled baseline.
-  watch(
-    [selectedId, ownedReady],
-    () => {
-      if (selectedId.value && ownedReady.value && !seeded.value) seedTarget()
-    },
-    { immediate: true },
-  )
+  watch([selectedId, ownedReady], seedIfReady, { immediate: true })
 
   function startMatch(next: ScanMatch) {
     match.value = next
@@ -193,6 +219,29 @@ export function useScanSession(
   function clearProblem() {
     commitError.value = false
     commitProblem.value = null
+    consentSubject = null
+  }
+
+  // A "add it to your collection too?" question is about one card and counts: once the panel
+  // holds anything else (another printing or name, other counts), drop it, so the next commit
+  // asks again for what is actually on screen rather than the yes covering a different write.
+  watch(
+    [selectedId, () => match.value?.name, () => target.quantity, () => target.foil_quantity],
+    () => {
+      if (commitProblem.value?.code === 'not_in_collection' && !panelIsConsentSubject()) {
+        clearProblem()
+      }
+    },
+  )
+
+  function panelIsConsentSubject(): boolean {
+    const subject = consentSubject
+    return (
+      !!subject &&
+      seeded.value &&
+      selectedCard.value?.id === subject.cardId &&
+      sameCounts(target, subject.target)
+    )
   }
 
   function clearCurrent() {
@@ -278,11 +327,33 @@ export function useScanSession(
         })
         return true
       } catch (error) {
+        const landed = error instanceof ScanCommitError ? error.landed : undefined
+        if (landed) {
+          // Part of the write stayed although the commit failed (a rollback that couldn't take
+          // everything back): log it with its own receipt so Undo reaches it, and count it as
+          // written so a retry sends only the rest.
+          seedBase.quantity += landed.counts.quantity
+          seedBase.foil_quantity += landed.counts.foil_quantity
+          addEntry({
+            card,
+            quantity: landed.counts.quantity,
+            foil_quantity: landed.counts.foil_quantity,
+            previous: { ...ZERO },
+            source,
+            destination: info,
+            mode,
+            receipt: landed.receipt,
+          })
+        }
         commitError.value = true
         commitProblem.value =
           error instanceof ScanCommitError
             ? { code: error.code, message: error.message }
             : { code: 'failed', message: "Couldn't save the last card." }
+        consentSubject =
+          commitProblem.value.code === 'not_in_collection'
+            ? { cardId: card.id, target: { ...next } }
+            : null
         return false
       } finally {
         commitInFlight = null
@@ -310,14 +381,14 @@ export function useScanSession(
     target.foil_quantity = Math.max(0, seedBase.foil_quantity + foilDelta)
   }
 
-  /** File a write made by the page's add-by-name box (collection or wish list destination) in
-   * this session's history, with the same one-tap undo a scanned card gets. */
-  function logManualEntry(manual: ManualAdd): void {
-    const kind = destination.value.kind
-    if (kind !== 'collection' && kind !== 'wishlist') return
+  /** File a write made by the page's add-by-name box in this session's history, with the same
+   * one-tap undo a scanned card gets — against `surface`, the list the box actually wrote to,
+   * never the destination chosen now: a debounced save can land after the user has switched
+   * destination (and the box has unmounted). */
+  function logManualEntry(manual: ManualAdd, surface: 'collection' | 'wishlist'): void {
     if (sameCounts(manual.previous, manual)) return
-    rebaseTentative(manual.card, manual, kind)
-    logManual(manual, targets.info.value, kind, game.value)
+    rebaseTentative(manual.card, manual, surface)
+    logManual(manual, holdingsDestinationInfo(surface), surface, game.value)
   }
 
   /** Wait for printing resolution and baseline seeding, then save the tentative card.
@@ -361,6 +432,12 @@ export function useScanSession(
    * the tentative card once with `add_to_collection`, then clear the panel. */
   async function approveCollectionAdd(): Promise<void> {
     if (actionsLocked() || commitProblem.value?.code !== 'not_in_collection') return
+    // The yes covers exactly the refused card and counts; a panel edited since then (the
+    // watcher normally drops the question first) is asked about again, never sent on it.
+    if (!panelIsConsentSubject()) {
+      clearProblem()
+      return
+    }
     consentGranted = true
     try {
       if (await finalizeCurrent()) clearCurrent()
@@ -393,7 +470,59 @@ export function useScanSession(
     addToCollection.value = false
     targets.deckSection.value = 'auto'
     clearProblem()
+    destinationNotice.value = null
     return true
+  }
+
+  /**
+   * The destination's binder/deck is gone: move to the collection **without** committing to
+   * it (that write could only fail, and a failed switch would leave the session aimed at a
+   * place that doesn't exist). An open match stays on screen — its printing kept, its pending
+   * edit carried over — re-seeded off the collection's baseline, and commits there through the
+   * normal path; the notice says why.
+   */
+  async function fallBackFromInvalid(): Promise<void> {
+    const gone = destination.value.kind
+    if (gone !== 'binder' && gone !== 'deck') return
+    const delta = seeded.value
+      ? {
+          quantity: Math.max(0, target.quantity - seedBase.quantity),
+          foil_quantity: Math.max(0, target.foil_quantity - seedBase.foil_quantity),
+        }
+      : undefined
+    const hadMatch = match.value !== null
+    // Unseed in the same tick as the switch, so no commit can send the old additive panel to
+    // the collection's absolute write; hold the seed watcher until the baseline query has seen
+    // the new destination (its options update in the next flush).
+    reseeding = true
+    seeded.value = false
+    destination.value = COLLECTION_DESTINATION
+    addToCollection.value = false
+    targets.deckSection.value = 'auto'
+    clearProblem()
+    destinationNotice.value =
+      `That ${gone} is no longer available, so this session now scans into your collection.` +
+      (hadMatch ? ' The card on screen will be added there.' : '')
+    try {
+      await nextTick()
+    } finally {
+      reseeding = false
+    }
+    carriedDelta = delta && delta.quantity + delta.foil_quantity > 0 ? delta : undefined
+    seedIfReady()
+  }
+
+  if (options.destinationInvalid) {
+    const invalid = options.destinationInvalid
+    // Retried whenever the destination is invalid and nothing is locked — a capture, finalize
+    // or undo in flight defers it rather than dropping it.
+    watch(
+      [invalid, actionsLockedRef],
+      ([bad, locked]) => {
+        if (bad && !locked) void fallBackFromInvalid()
+      },
+      { immediate: true },
+    )
   }
 
   /** Start a tentative match from a name picked in the add-by-name box — the binder/deck
@@ -551,6 +680,7 @@ export function useScanSession(
     commitError,
     commitProblem,
     undoProblems,
+    destinationNotice,
     committing: targets.pending,
     // actions
     handleCapture,

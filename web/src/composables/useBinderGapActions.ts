@@ -79,17 +79,12 @@ export function useBinderGapActions(
       : 'Nothing to buy — no gap here waits for a card that can be bought.',
   )
 
-  /** The scan page aimed at this binder: placing whatever is scanned, or only filling its
-   * reserved gaps. */
+  /** The scan page aimed at this binder (the toolbar's "Scan cards"); its "Only fill reserved
+   * gaps" switch narrows it to the gaps. */
   const scanInto = computed<ScanDestinationKey>(() => ({
     kind: 'binder',
     binderId: binderId.value,
     gapsOnly: false,
-  }))
-  const scanGaps = computed<ScanDestinationKey>(() => ({
-    kind: 'binder',
-    binderId: binderId.value,
-    gapsOnly: true,
   }))
 
   const adding = useAddBinderGapsToWishlistMutation()
@@ -124,7 +119,6 @@ export function useBinderGapActions(
     buyNote,
     buyEmpty,
     scanInto,
-    scanGaps,
     wishlistOpen,
     addToWishlist,
     result,

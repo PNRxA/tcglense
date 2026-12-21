@@ -3,7 +3,7 @@ import type { Card } from '@/lib/api'
 import { useSetCollectionEntryMutation } from '@/composables/useCollection'
 import { useSetWishlistEntryMutation } from '@/composables/useWishlist'
 import {
-  ScanCommitError,
+  scanWriteError,
   type ScanCounts,
   type ScanReceipt,
   type ScanUndoResult,
@@ -35,8 +35,8 @@ export function useHoldingsScanWriter(surface: HoldingSurface, game: Ref<string>
     async commit(card: Card, counts: ScanCounts, previous: ScanCounts): Promise<ScanReceipt> {
       try {
         await write(card.id, counts)
-      } catch {
-        throw new ScanCommitError('failed', "Couldn't save the last card.")
+      } catch (error) {
+        throw scanWriteError(error, "Couldn't save the last card.")
       }
       return {
         kind: 'holdings',

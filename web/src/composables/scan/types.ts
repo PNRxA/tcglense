@@ -1,4 +1,4 @@
-import type { Card, CollectionQuantities } from '@/lib/api'
+import { ApiError, type Card, type CollectionQuantities } from '@/lib/api'
 import type { ScanDestinationKey } from '@/lib/scanDestination'
 
 // The scan session's destination seam: one small strategy per kind of place a scanned card can
@@ -55,16 +55,54 @@ export type ScanCommitCode =
   | 'no_reserved_gap'
   /** A deck's automatic filing has no safe section for this card: pick one. */
   | 'needs_section'
+  /** The server refused the write for a reason it named (a full binder, a gone deck, …) — the
+   * message is that reason; retrying the same write won't help, discarding or another
+   * destination will. */
+  | 'refused'
+  /** A transport failure or a server error — worth retrying once the connection is back. */
   | 'failed'
+
+/** Part of a write that landed although the commit as a whole failed (a two-finish binder
+ * placement whose rollback couldn't take everything back) — logged so Undo can reach it. */
+export interface ScanLanded {
+  receipt: ScanReceipt
+  /** The copies that landed, per finish (the log row's counts). */
+  counts: ScanCounts
+}
 
 export class ScanCommitError extends Error {
   readonly code: ScanCommitCode
+  readonly landed?: ScanLanded
 
-  constructor(code: ScanCommitCode, message: string) {
+  constructor(code: ScanCommitCode, message: string, landed?: ScanLanded) {
     super(message)
     this.name = 'ScanCommitError'
     this.code = code
+    this.landed = landed
   }
+}
+
+/** HTTP statuses that are worth a plain retry (timeout, rate limit) even though they are 4xx. */
+const TRANSIENT_CLIENT_STATUSES = new Set([401, 408, 429])
+
+/** The client's own wording for an error response with no reason in its body. */
+const GENERIC_MESSAGE = /^Request failed with status \d+$/
+
+/** A writer's generic failure: a non-transient 4xx that carries the server's reason is
+ * `refused` with that reason; anything else (offline, a 5xx, a timeout) is `failed` with the
+ * writer's own `fallback` wording. */
+export function scanWriteError(error: unknown, fallback: string): ScanCommitError {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    !TRANSIENT_CLIENT_STATUSES.has(error.status) &&
+    error.message.trim().length > 0 &&
+    !GENERIC_MESSAGE.test(error.message)
+  ) {
+    return new ScanCommitError('refused', error.message)
+  }
+  return new ScanCommitError('failed', fallback)
 }
 
 /** Per-commit options the session passes through. */

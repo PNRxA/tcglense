@@ -19,7 +19,6 @@ import { useScanSession } from '@/composables/useScanSession'
 import { useScanDestinationChoice } from '@/composables/scan/useScanDestinationChoice'
 import { useScanStatusCopy } from '@/composables/scan/useScanStatusCopy'
 import { printingMetadataLabel } from '@/lib/printings'
-import { COLLECTION_DESTINATION } from '@/lib/scanDestination'
 import { usePageMeta } from '@/lib/seo'
 import { useScanPreferencesStore } from '@/stores/scanPreferences'
 
@@ -48,7 +47,10 @@ const {
 
 const choice = useScanDestinationChoice(game)
 const { binders, decks } = choice
-const session = useScanSession(game, choice.key)
+// A deep link or remembered binder/deck that no longer exists (or is deleted mid-session) falls
+// back to the collection — the session retries it until it lands, without committing to the
+// gone place.
+const session = useScanSession(game, choice.key, { destinationInvalid: choice.invalid })
 const {
   match,
   prints,
@@ -75,6 +77,7 @@ const {
   unrecognized,
   commitProblem,
   undoProblems,
+  destinationNotice,
   destination,
   destinationInfo,
   destinationBinder,
@@ -84,14 +87,6 @@ const {
   countMode,
 } = session
 const { handleCapture, finalizeCurrent, confirmCurrent, discardCurrent } = session
-// A deep link or remembered binder/deck that no longer exists falls back to the collection.
-watch(
-  choice.invalid,
-  (bad) => {
-    if (bad) void session.switchDestination(COLLECTION_DESTINATION)
-  },
-  { immediate: true },
-)
 
 const reading = ref(false)
 const stopping = ref(false)
@@ -228,8 +223,11 @@ function discardAndReturn() {
   if (!match.value && shouldAutoScroll()) scrollSectionIntoView(cameraSection.value)
 }
 
-async function pickByName(name: string) {
-  if ((await session.startNamedMatch(name)) && shouldAutoScroll()) reviewMatch({ focus: false })
+// The pick-only box clears its term only on a yes — a busy session refuses the pick.
+async function pickByName(name: string): Promise<boolean> {
+  const accepted = await session.startNamedMatch(name)
+  if (accepted && shouldAutoScroll()) reviewMatch({ focus: false })
+  return accepted
 }
 </script>
 
@@ -342,6 +340,7 @@ async function pickByName(name: string) {
         <ScanCommitNotice
           :problem="commitProblem"
           :undo-problems="undoProblems"
+          :destination-notice="destinationNotice"
           :disabled="locked"
           @approve="session.approveCollectionAdd"
           @decline="session.declineCollectionAdd"
@@ -460,7 +459,10 @@ async function pickByName(name: string) {
              is needed is the moment a card just failed to scan. It follows the destination: the
              collection/wish list through its own dialog (filed in the session history with the
              same undo), a binder/deck by starting a tentative match in the review panel above —
-             never a silent write to the collection while another destination is chosen. -->
+             never a silent write to the collection while another destination is chosen. The
+             box is keyed on the list, so a destination change unmounts it: its saves report
+             through a callback (with the list written to), which a pending save still reaches
+             after the unmount, and are logged against that list. -->
         <div class="rounded-xl border p-3">
           <h2 class="mb-2 text-sm font-medium">Can't scan this card? Add it by name</h2>
           <QuickAddBox
@@ -468,7 +470,7 @@ async function pickByName(name: string) {
             :key="holdingsList"
             :game="game"
             :list="holdingsList"
-            @saved="session.logManualEntry"
+            :report-saved="session.logManualEntry"
           />
           <QuickAddBox
             v-else
@@ -476,7 +478,7 @@ async function pickByName(name: string) {
             :game="game"
             pick-only
             :target-label="destinationInfo.phrase"
-            @pick="pickByName"
+            :accept-pick="pickByName"
           />
         </div>
       </section>

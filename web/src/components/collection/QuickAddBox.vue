@@ -39,7 +39,9 @@ import type { Product } from '@/lib/api'
 // `pickOnly` (card mode): picking a name doesn't open the print dialog or write anything — it
 // emits `pick` with the name, for a host that routes it into its own flow (the scan page's
 // binder/deck destinations start a tentative match from it). `targetLabel` then names where
-// the host will put it, for the input's accessible label.
+// the host will put it, for the input's accessible label. A host that can refuse the pick (the
+// scan session is busy) passes `acceptPick` instead: the typed term is cleared only once it
+// answers yes, so a refused pick is never silently thrown away.
 const props = withDefaults(
   defineProps<{
     game: string
@@ -47,18 +49,36 @@ const props = withDefaults(
     kind?: 'card' | 'product'
     pickOnly?: boolean
     targetLabel?: string
+    acceptPick?: (name: string) => boolean | Promise<boolean>
+    /** Each landed write, with the list it went to — a callback, so it still reaches the host
+     * when the save lands after this box has unmounted (see below). */
+    reportSaved?: (write: QuickAddSaved, list: CardListTarget) => void
   }>(),
-  { list: 'collection', kind: 'card', pickOnly: false, targetLabel: undefined },
+  {
+    list: 'collection',
+    kind: 'card',
+    pickOnly: false,
+    targetLabel: undefined,
+    acceptPick: undefined,
+    reportSaved: undefined,
+  },
 )
 // Card-mode only: each landed write from the step-two print dialog, relayed to the host page.
 // Optional — the landings ignore it; the scan page uses it to file a manual add in the
 // session history beside the scanned cards (see `QuickAddSaved`).
 //
-// This box outlives the dialog it opens, so it is the one hop that can safely be an event:
-// the two below it are callback props, because a tile's save routinely lands after that tile
-// has unmounted and Vue drops an emit from an unmounted instance (`QuickAddSavedReporter`).
+// This box outlives the dialog it opens, so on a landing it is the one hop that can safely be
+// an event: the two below it are callback props, because a tile's save routinely lands after
+// that tile has unmounted and Vue drops an emit from an unmounted instance
+// (`QuickAddSavedReporter`). A host that can unmount *this* box while a save is pending (the
+// scan page swaps it on a destination change) takes the `reportSaved` callback prop instead,
+// which also says which list the write went to.
 const emit = defineEmits<{ saved: [QuickAddSaved]; pick: [string] }>()
-const reportSaved: QuickAddSavedReporter = (write) => emit('saved', write)
+const savedList = props.list
+const reportSaved: QuickAddSavedReporter = (write) => {
+  props.reportSaved?.(write, savedList)
+  emit('saved', write)
+}
 
 const game = toRef(props, 'game')
 const listName = computed(() => (props.list === 'wishlist' ? 'wish list' : 'collection'))
@@ -185,7 +205,32 @@ function close() {
   activeIndex.value = -1
 }
 
+// Clear the box so the next quick-add starts clean, and hide the dropdown.
+function resetTerm() {
+  clearTimeout(debounceTimer)
+  term.value = ''
+  debouncedTerm.value = ''
+  close()
+}
+
+async function pickName(name: string) {
+  const typed = term.value
+  close()
+  let accepted = false
+  try {
+    accepted = await props.acceptPick!(name)
+  } catch {
+    accepted = false
+  }
+  // Keep the term on a refusal (the user retries), and never wipe what they typed since.
+  if (accepted && term.value === typed) resetTerm()
+}
+
 function pick(option: QuickAddOption) {
+  if (pickOnly && props.acceptPick) {
+    void pickName(option.label)
+    return
+  }
   if (pickOnly) {
     emit('pick', option.label)
   } else if (isProduct) {
@@ -195,11 +240,7 @@ function pick(option: QuickAddOption) {
     selectedName.value = option.label
     dialogOpen.value = true
   }
-  // Reset the box so the next quick-add starts clean, and hide the dropdown.
-  clearTimeout(debounceTimer)
-  term.value = ''
-  debouncedTerm.value = ''
-  close()
+  resetTerm()
 }
 
 // The dialog is opened programmatically (no trigger), so reka would otherwise drop

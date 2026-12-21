@@ -1,5 +1,5 @@
 //! `list_binders` / `get_binder`: the caller's binders through the binder pages' cores —
-//! [`user_binders`] (the list's body) and [`load_binder`] + [`binder_detail`] with the owner's
+//! [`user_binders`] (the list's body) and [`load_binder`] + [`binder_detail_with_orphans`] with the owner's
 //! viewer (the detail's body: its summary, `missing_from_collection` flags and the fill's dry
 //! run, `fill_copy`, are the route's own). A General-class read, as on REST.
 //!
@@ -8,7 +8,8 @@
 //! pages), each with a human locator ([`super::at`]), chosen by `show` and paged by `page` /
 //! `limit` with exact totals. A slot or reservation whose card left the catalog is counted
 //! (`unknown_cards` / `unknown_gaps`), never listed — the detail leaves an orphaned reservation
-//! out, so its count is the reservations' own count minus the listed gaps.
+//! out, so its count is [`binder_detail_with_orphans`]' own, taken from the very rows the
+//! detail read (never a second, later count).
 
 use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
@@ -16,7 +17,7 @@ use sea_orm::prelude::DateTimeUtc;
 use serde::{Deserialize, Serialize};
 
 use crate::handlers::binders::{
-    BinderFillCopy, BinderSummary, BinderViewer, binder_detail, count_reservations, display_order,
+    BinderFillCopy, BinderSummary, BinderViewer, binder_detail_with_orphans, display_order,
     load_binder, user_binders,
 };
 
@@ -253,8 +254,8 @@ pub async fn get(
     let db = &ctx.state.db;
     // A binder that isn't the caller's (or this game's) is the one "binder not found".
     let binder = load_binder(db, ctx.principal.user.id, &game, binder_id).await?;
-    let detail = binder_detail(db, &binder, None, BinderViewer::Owner).await?;
-    let reservations = count_reservations(db, binder.id).await?;
+    let (detail, orphans) =
+        binder_detail_with_orphans(db, &binder, None, BinderViewer::Owner).await?;
     let (rows, cols) = (detail.rows, detail.cols);
 
     let mut filled: Vec<BinderCardRow> = Vec::with_capacity(detail.slots.len());
@@ -284,7 +285,7 @@ pub async fn get(
         })
         .collect();
     gaps.sort_by_key(|row| display_order(row.position));
-    let unknown_gaps = reservations.saturating_sub(gaps.len() as u64);
+    let unknown_gaps = orphans.reserved;
 
     let wants_cards = matches!(show, BinderShow::All | BinderShow::Cards);
     let wants_gaps = matches!(show, BinderShow::All | BinderShow::Gaps);
