@@ -1,4 +1,5 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, watchEffect, type Ref } from 'vue'
+import { useQueryClient } from '@tanstack/vue-query'
 import type { LifeCounter, LifeEvent, LifeSeat } from '@/lib/api'
 import type { LifeRotation } from '@/lib/api/life'
 import {
@@ -19,6 +20,8 @@ import {
   useUndoLifeEventMutation,
 } from '@/composables/useLifeCounter'
 import { useLifeTaps } from '@/composables/useLifeTaps'
+import { useLifeDevicesEnabled } from '@/composables/usePublicConfig'
+import { liveRefreshInterval } from '@/lib/lifeLiveRefresh'
 import { useWakeLock } from '@/composables/useWakeLock'
 
 /**
@@ -77,7 +80,11 @@ export interface LifeSeatView {
 }
 
 export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
-  const query = useLifeSessionQuery(game, sessionId)
+  const queryClient = useQueryClient()
+  const devicesEnabled = useLifeDevicesEnabled()
+  // Declared before the taps it reads (assigned below), so the query can take it up front.
+  const liveInterval = ref<number | false>(false)
+  const query = useLifeSessionQuery(game, sessionId, undefined, liveInterval)
   const detail = computed(() => query.data.value)
   const session = computed(() => detail.value?.session)
   const seats = computed<LifeSeat[]>(() => session.value?.players ?? [])
@@ -98,8 +105,12 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
 
   const taps = useLifeTaps<TapTarget>({
     key: tapKey,
-    commit: (target, delta) =>
-      adjust.mutateAsync({
+    commit: async (target, delta) => {
+      // A background refresh already in flight must not land after this commit's response.
+      await queryClient.cancelQueries({
+        queryKey: ['life-session', game.value, sessionId.value],
+      })
+      return adjust.mutateAsync({
         game: game.value,
         sessionId: sessionId.value,
         playerId: target.playerId,
@@ -110,7 +121,19 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
             ? { source_player_id: target.sourcePlayerId }
             : {}),
         },
-      }),
+      })
+    },
+  })
+
+  // A paired life-counter device can change this game, so the open game re-reads itself —
+  // only while nothing of ours is pending or committing (`lib/lifeLiveRefresh.ts`).
+  watchEffect(() => {
+    liveInterval.value = liveRefreshInterval({
+      devicesEnabled: devicesEnabled.value,
+      active: isActive.value,
+      pending: taps.hasPending.value,
+      committing: taps.isCommitting.value,
+    })
   })
 
   // Only hold the screen awake for a game being played — and only once it has actually loaded,

@@ -81,13 +81,16 @@ export function useLifeSessionsQuery(
  * refetches.
  *
  * `staleTime: 0` and no refetch-on-focus: this is the live game, and every write already
- * writes the authoritative response into the cache, so background refetching would only
- * risk clobbering a just-committed total with an in-flight older read.
+ * writes the authoritative response into the cache. The one background read is `refetchInterval`
+ * (off unless given — `lib/lifeLiveRefresh.ts` turns it on only while a paired device could be
+ * changing the game and no tap is pending or committing; the tap commit also cancels any read in
+ * flight first), so an older read never clobbers a just-committed total. Never in a hidden tab.
  */
 export function useLifeSessionQuery(
   game: Ref<string>,
   sessionId: Ref<number>,
   enabled?: Ref<boolean>,
+  refetchInterval?: Ref<number | false>,
 ) {
   const options = {
     queryKey: ['life-session', game, sessionId],
@@ -95,6 +98,8 @@ export function useLifeSessionQuery(
     enabled,
     staleTime: 0,
     refetchOnWindowFocus: false,
+    refetchInterval: refetchInterval ?? (false as const),
+    refetchIntervalInBackground: false,
   }
   return useAuthedQuery<LifeSessionDetail>(options)
 }

@@ -702,6 +702,21 @@ const router = createRouter({
       component: () => import('@/views/PrinterPairView.vue'),
       meta: { requiresAuth: true },
     },
+    // Life-counter devices (LIFE_DEVICES_ENABLED): list/rename/unpair, and approving a device's
+    // pairing code — the printers' twin. A device's QR opens /life-devices/pair?code=…; both
+    // pages show a "not enabled" state when the server runs without the flag.
+    {
+      path: '/life-devices',
+      name: 'life-devices',
+      component: () => import('@/views/LifeDevicesView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/life-devices/pair',
+      name: 'life-device-pair',
+      component: () => import('@/views/LifeDevicePairView.vue'),
+      meta: { requiresAuth: true },
+    },
     {
       path: '/login',
       name: 'login',

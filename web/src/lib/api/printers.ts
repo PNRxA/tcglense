@@ -1,6 +1,6 @@
 import { request } from './client'
+import { makeDevicePairingApi } from './devicePairing'
 import type {
-  PairingPreview,
   PrintCardRequest,
   PrintCardResponse,
   PrintPreview,
@@ -41,42 +41,19 @@ export const MAX_PRINTERS = 5
 /** Most copies one job may ask for. */
 export const MAX_PRINT_COPIES = 10
 
-/**
- * Normalise a typed or scanned pairing code: case-insensitive, dashes and spaces dropped,
- * shown as `XXXX-XXXX`. The server matches the same way, so this is presentation only.
- */
-export function normalizePairingCode(raw: string): string {
-  const compact = raw.toUpperCase().replace(/[\s-]+/g, '')
-  return compact.length > 4 ? `${compact.slice(0, 4)}-${compact.slice(4)}` : compact
-}
-
-/** Whether a (normalised) code has the contract's shape: 8 chars from the unambiguous alphabet. */
-export function isPairingCodeShaped(code: string): boolean {
-  return /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/.test(code)
-}
-
 /** The signed-in user's paired printers. */
 export function listPrinters(token: string): Promise<PrinterList> {
   return request<PrinterList>('/api/printers', { token })
 }
 
-/** What a pairing code would pair (generic 404 when unknown / expired / used). */
-export function previewPairing(token: string, code: string): Promise<PairingPreview> {
-  return request<PairingPreview>('/api/printers/pairing/preview', {
-    method: 'POST',
-    token,
-    body: { code },
-  })
-}
+// The printer's pairing calls: the shared device flow, rooted at `/api/printers`.
+const pairing = makeDevicePairingApi<Printer>('/api/printers')
 
-/** Approve a pairing code under a name; resolves to the new printer. */
-export function approvePairing(token: string, code: string, name: string): Promise<Printer> {
-  return request<Printer>('/api/printers/pairing/approve', {
-    method: 'POST',
-    token,
-    body: { code, name },
-  })
-}
+/** What a printer's pairing code would pair (generic 404 when unknown / expired / used). */
+export const previewPairing = pairing.previewPairing
+
+/** Approve a printer's pairing code under a name; resolves to the new printer. */
+export const approvePairing = pairing.approvePairing
 
 /** Rename a printer. */
 export function renamePrinter(token: string, id: number, name: string): Promise<Printer> {
