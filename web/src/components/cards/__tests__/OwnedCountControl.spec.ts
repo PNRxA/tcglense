@@ -5,11 +5,11 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-// This is the control's first dedicated spec. It drives the popover's new "Wish list" row
+// This is the control's first dedicated spec. It drives the popover's "Wish list" rows
 // through the REAL useOwnedCountEditor (so the absolute-count/debounce plumbing is exercised
 // end to end), mocking only at the composable seam: the entry queries (controllable ready
 // state) and the set-entry mutations (spied `mutateAsync`). Both the collection editor (the
-// existing rows) and the wish-list editor (the new row) run their real logic; the two spies
+// rows) and the wish-list editor (the wish-list rows) run their real logic; the two spies
 // prove a wish-list add writes ONLY the wish list.
 type Counts = { quantity: number; foil_quantity: number }
 type MutateFn = (vars: { game: string; id: string } & Counts) => Promise<Counts>
@@ -150,7 +150,7 @@ describe('OwnedCountControl wish-list quick-add row (issue #364)', () => {
     await openPopover(wrapper, 'Add Card c1 to your collection')
     expect(h.wishEntryOpts[0]!.enabled!.value).toBe(true)
 
-    const addWish = 'Add one copy of Card c1 to your wish list'
+    const addWish = 'Add one regular copy of Card c1 to your wish list'
     // The row is present but its steppers are disabled while the authoritative want is
     // unresolved — an early click must never save an adjustment off a stale zero.
     expect(byLabel(addWish)).not.toBeNull()
@@ -213,7 +213,7 @@ describe('OwnedCountControl wish-list quick-add row (issue #364)', () => {
     await flush()
 
     h.wishMutate.mockRejectedValueOnce(new Error('boom'))
-    await byLabel('Add one copy of Card c1 to your wish list')!.click()
+    await byLabel('Add one regular copy of Card c1 to your wish list')!.click()
     await flush(350)
 
     // The row carries its own error state, and it's the only destructive message — the
@@ -282,9 +282,65 @@ describe('OwnedCountControl wish-list quick-add row (issue #364)', () => {
     await openPopover(wrapper, 'Add Card c1 to your collection')
 
     // The row already reads the seeded want, not 0...
-    expect(byLabel('Wish list: 3')).not.toBeNull()
+    expect(byLabel('Wish list regular: 3')).not.toBeNull()
     // ...while its steppers stay disabled until the authoritative want lands.
-    expect(byLabel('Add one copy of Card c1 to your wish list')!.disabled).toBe(true)
+    expect(byLabel('Add one regular copy of Card c1 to your wish list')!.disabled).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('shows a foil-only want in the wish-list foil row, not 0', async () => {
+    // The bug: the wish-list section used to edit only the regular want, so a card wish-listed
+    // as foil alone read "0" in the popover and its want couldn't be changed there.
+    const wrapper = mountControl({ wishlistSeed: { quantity: 0, foil_quantity: 2 } })
+    await openPopover(wrapper, 'Add Card c1 to your collection')
+
+    // The seeded display shows the foil want before the authoritative fetch lands...
+    expect(byLabel('Wish list foil: 2')).not.toBeNull()
+    expect(byLabel('Wish list regular: 0')).not.toBeNull()
+
+    h.wishEntry.data.value = { quantity: 0, foil_quantity: 2 }
+    h.wishEntry.isSuccess.value = true
+    await flush()
+    // ...and the authoritative one keeps it, with the foil steppers live.
+    expect(byLabel('Wish list foil: 2')).not.toBeNull()
+    const removeFoil = byLabel('Remove one foil copy of Card c1 from your wish list')!
+    expect(removeFoil.disabled).toBe(false)
+    expect(removeFoil.getAttribute('aria-disabled')).toBe('false')
+
+    wrapper.unmount()
+  })
+
+  it('writes the foil want from the foil wish-list steppers, preserving the regular want', async () => {
+    const wrapper = mountControl()
+    await openPopover(wrapper, 'Add Card c1 to your collection')
+
+    h.wishEntry.data.value = { quantity: 3, foil_quantity: 2 }
+    h.wishEntry.isSuccess.value = true
+    await flush()
+
+    await byLabel('Add one foil copy of Card c1 to your wish list')!.click()
+    await flush(350)
+    expect(h.wishMutate).toHaveBeenCalledTimes(1)
+    expect(h.wishMutate).toHaveBeenLastCalledWith({
+      game: 'mtg',
+      id: 'c1',
+      quantity: 3,
+      foil_quantity: 3,
+    })
+
+    await byLabel('Remove one foil copy of Card c1 from your wish list')!.click()
+    await byLabel('Remove one foil copy of Card c1 from your wish list')!.click()
+    await flush(350)
+    expect(h.wishMutate).toHaveBeenCalledTimes(2)
+    expect(h.wishMutate).toHaveBeenLastCalledWith({
+      game: 'mtg',
+      id: 'c1',
+      quantity: 3,
+      foil_quantity: 1,
+    })
+    expect(byLabel('Wish list foil: 1')).not.toBeNull()
+    expect(h.collectionMutate).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })
