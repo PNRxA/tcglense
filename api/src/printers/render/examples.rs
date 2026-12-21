@@ -115,3 +115,51 @@ fn render_print_examples() {
     let test = super::test_print::render_test_print("Desk printer", "2026-12-18 10:00 UTC");
     raster_png(&test, 2, &out.join("test-print.png"));
 }
+
+/// The slip twin of [`render_print_examples`]: every tabletop helper and two custom tokens
+/// (`printers::slips`) to PNGs in `PRINT_SLIPS_OUT`, for eyeballing the wording and layout.
+///
+/// ```sh
+/// PRINT_SLIPS_OUT=<dir> cargo test --bin tcglense-api render_slip_examples -- --ignored
+/// ```
+#[test]
+#[ignore = "developer harness: needs PRINT_SLIPS_OUT"]
+fn render_slip_examples() {
+    use crate::printers::slips::{CustomSlipInput, HelperSlip, SlipSpec, custom_slip};
+
+    let Ok(out) = std::env::var("PRINT_SLIPS_OUT") else {
+        return;
+    };
+    let out = Path::new(&out);
+    std::fs::create_dir_all(out).expect("out dir");
+    let mut slips: Vec<(String, SlipSpec)> = HelperSlip::ALL
+        .into_iter()
+        .map(|helper| (helper.id().to_string(), SlipSpec::Helper(helper)))
+        .collect();
+    let sol_ring = custom_slip(CustomSlipInput {
+        name: "Copy of Sol Ring",
+        type_line: Some("Token Artifact"),
+        text: Some("{T}: Add {C}{C}."),
+        ..Default::default()
+    })
+    .expect("valid");
+    let beast = custom_slip(CustomSlipInput {
+        name: "Beast",
+        type_line: Some("Token Creature — Beast"),
+        text: Some("Trample (This creature can deal excess combat damage.)\nVigilance"),
+        power: Some("3"),
+        toughness: Some("3"),
+    })
+    .expect("valid");
+    slips.push(("custom-sol-ring".to_string(), SlipSpec::Custom(sol_ring)));
+    slips.push(("custom-beast".to_string(), SlipSpec::Custom(beast)));
+    for (stem, spec) in slips {
+        match render_card(&spec.plan(), &[]) {
+            Ok(print) => {
+                raster_png(&print, 2, &out.join(format!("slip-{stem}.png")));
+                println!("{stem}: {} rows, {:?}", print.height, print.preset);
+            }
+            Err(too_long) => println!("{stem}: too long ({} rows)", too_long.0),
+        }
+    }
+}
