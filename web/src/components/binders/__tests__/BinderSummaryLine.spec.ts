@@ -72,6 +72,26 @@ describe('BinderSummaryLine', () => {
     )
   })
 
+  it('keeps each fact whole, so a narrow line breaks only between facts', () => {
+    // Each fact is an inline-block run that moves to the next line as a unit; the separator
+    // ends the run before it behind a no-break space, so a dot never starts a line.
+    const runs = mount(BinderSummaryLine, {
+      props: { binder: detail({ unpriced_count: 1, reserved_unpriced_count: 2 }) },
+    })
+      .get('p')
+      .findAll(':scope > span')
+    expect(runs.every((run) => run.classes('inline-block'))).toBe(true)
+    const raw = runs.map((run) => run.element.textContent ?? '')
+    expect(raw.slice(0, -1).every((text) => text.endsWith('\u00a0·'))).toBe(true)
+    expect(raw[raw.length - 1]).not.toContain('·')
+    expect(raw.map((text) => text.replace(/\s+/g, ' ').replace(/ ·$/, ''))).toEqual([
+      '2 cards',
+      '1 page',
+      '$8.00 (1 unpriced)',
+      '3 gaps worth $12.34 (2 unpriced)',
+    ])
+  })
+
   it('shows no gap on the public read', () => {
     const text = line(
       detail({
