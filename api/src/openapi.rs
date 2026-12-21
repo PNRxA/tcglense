@@ -829,6 +829,54 @@ mod coverage_drift {
             "/api/life-devices/device/games/{game_id}/players/{player_id}/life",
             "life-counter firmware protocol: change a seat's life; device-only, opt-in",
         ),
+        // --- Card displays (`CARD_DISPLAYS_ENABLED`, opt-in). Everything of the user's —
+        //     sending a card included — is `SessionUser` (v1: no delegated credential reaches a
+        //     display); the device routes are the card-display firmware's own protocol (`tcge_`
+        //     tokens only), specified in docs/api-contracts.md. ---
+        (
+            "/api/card-displays",
+            "the SPA's card-display list; SPA session flow, opt-in",
+        ),
+        (
+            "/api/card-displays/pairing/preview",
+            "the SPA's card-display pairing code preview; SPA session flow, opt-in",
+        ),
+        (
+            "/api/card-displays/pairing/approve",
+            "the SPA's card-display pairing approval; SPA session flow, opt-in",
+        ),
+        (
+            "/api/card-displays/{id}",
+            "rename / unpair a card display; SPA session flow, opt-in",
+        ),
+        (
+            "/api/card-displays/{id}/card",
+            "send a card to a display / clear it; SPA session flow, opt-in",
+        ),
+        (
+            "/api/card-displays/{id}/preview",
+            "the raster a display would show; SPA session flow, opt-in",
+        ),
+        (
+            "/api/card-displays/device/pair",
+            "card-display firmware protocol: open a pairing; device-only, opt-in",
+        ),
+        (
+            "/api/card-displays/device/token",
+            "card-display firmware protocol: collect the device token; device-only, opt-in",
+        ),
+        (
+            "/api/card-displays/device/state",
+            "card-display firmware protocol: read / long-poll what to show; device-only, opt-in",
+        ),
+        (
+            "/api/card-displays/device/frames/{version}/raster",
+            "card-display firmware protocol: the current frame's raw bytes; device-only, opt-in",
+        ),
+        (
+            "/api/card-displays/device/frames/{version}/ack",
+            "card-display firmware protocol: acknowledge a frame; device-only, opt-in",
+        ),
         // --- The WEB_ROOT catch-all turning an unmatched `/api/*` into a JSON 404. ---
         (
             "/api/{*rest}",

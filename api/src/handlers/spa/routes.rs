@@ -140,6 +140,8 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/printers/pair", Page::ShellOnly),
     ("/life-devices", Page::ShellOnly),
     ("/life-devices/pair", Page::ShellOnly),
+    ("/card-displays", Page::ShellOnly),
+    ("/card-displays/pair", Page::ShellOnly),
     ("/login", Page::ShellOnly),
     ("/cli-login", Page::ShellOnly),
     ("/oauth/authorize", Page::ShellOnly),

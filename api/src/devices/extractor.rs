@@ -1,6 +1,7 @@
 //! Resolving a device route's one credential, for one [`DeviceKind`]. Each kind wraps
 //! [`authenticate`] in its own `FromRequestParts` extractor
-//! (`printers::extractor::PrinterDevice`, `life_devices::extractor::LifeCounterDevice`).
+//! (`printers::extractor::PrinterDevice`, `life_devices::extractor::LifeCounterDevice`,
+//! `card_displays::extractor::CardDisplayDevice`).
 
 use axum::http::request::Parts;
 
@@ -28,6 +29,8 @@ pub async fn authenticate(
 pub fn unauthorized(kind: DeviceKind) -> AppError {
     AppError::Unauthorized(match kind {
         DeviceKind::Printer => "invalid or revoked printer token".to_string(),
-        DeviceKind::LifeCounter => "invalid or revoked device token".to_string(),
+        DeviceKind::LifeCounter | DeviceKind::CardDisplay => {
+            "invalid or revoked device token".to_string()
+        }
     })
 }

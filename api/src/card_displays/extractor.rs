@@ -1,0 +1,30 @@
+//! [`CardDisplayDevice`]: the card-display frame routes' one credential.
+
+use axum::{extract::FromRequestParts, http::request::Parts};
+
+use crate::{
+    devices::{DeviceKind, extractor},
+    entities::paired_device,
+    error::AppError,
+    state::AppState,
+};
+
+/// A request from a paired card display: `Authorization: Bearer tcge_…` resolved to its
+/// device row (kind `card_display`). Every other credential — a session JWT, a `tcgl_` API
+/// key, a `tcgo_` OAuth token, another kind's device token — and a missing, unknown or
+/// unpaired token is the same `401` (the firmware wipes its token and pairs again on it).
+/// The token is the device's whole authority: its own current card, nothing else.
+pub struct CardDisplayDevice(pub paired_device::Model);
+
+impl FromRequestParts<AppState> for CardDisplayDevice {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        extractor::authenticate(parts, state, DeviceKind::CardDisplay)
+            .await
+            .map(CardDisplayDevice)
+    }
+}

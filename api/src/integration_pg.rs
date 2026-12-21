@@ -304,6 +304,19 @@ async fn paired_devices_rename_preserves_printer_rows_on_pg() {
     db.teardown().await;
 }
 
+/// The card displays' store — lazy upsert, typed NULL binds, the unpair — on Postgres too (the
+/// SQLite leg is the module's own unit test).
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn card_display_states_on_pg() {
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    crate::card_displays::states::checks::check(db.conn()).await;
+    db.teardown().await;
+}
+
 // ---------------------------------------------------------------------------
 // Auth / DB semantics
 // ---------------------------------------------------------------------------

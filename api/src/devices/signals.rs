@@ -1,9 +1,10 @@
 //! The in-process wake-ups behind the devices' long polls (a printer's `jobs/next?wait=`, a
-//! life counter's `games/{id}?wait=`).
+//! life counter's `games/{id}?wait=`, a card display's `state?wait=`) — [`super::long_poll`].
 //!
 //! One [`Notify`] per key that has a poll waiting, held weakly in the map so it goes away
 //! with its last waiter. `AppState` holds two maps: `device_signals`, keyed by **device id**
-//! (an enqueue wakes a printer's poll; an unpair or a password reset wakes any kind's), and
+//! (an enqueue wakes a printer's poll, a card sent or cleared a display's; an unpair or a
+//! password reset any kind's), and
 //! `life_signals`, keyed by **life session id** (every life core that changes what a device
 //! shows wakes it after its commit). A wake on this instance ends the waiters at once; every
 //! poll also re-checks the database on a short period, so a change made through another

@@ -3,6 +3,7 @@ pub mod api_keys;
 pub mod auth;
 pub mod binders;
 pub mod cache;
+pub mod card_displays;
 pub mod catalog;
 pub mod cli_auth;
 pub mod collection;

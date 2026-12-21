@@ -16,8 +16,8 @@ use super::DeviceKind;
 use crate::{
     auth::secret::sha256_hex,
     entities::{
-        device_pairing, life_device_change, paired_device,
-        prelude::{DevicePairing, LifeDeviceChange, PairedDevice, PrintJob},
+        card_display_state, device_pairing, life_device_change, paired_device,
+        prelude::{CardDisplayState, DevicePairing, LifeDeviceChange, PairedDevice, PrintJob},
         print_job,
     },
     error::AppError,
@@ -144,7 +144,7 @@ pub async fn rename(
 
 /// Unpair one of the account's devices of `kind`: its token stops working at once, and
 /// what hangs off it goes with it — a printer's jobs, a life counter's remembered
-/// `change_id`s — as does any pairing row pointing at it. `false` for a
+/// `change_id`s, a card display's state — as does any pairing row pointing at it. `false` for a
 /// foreign/unknown/other-kind id.
 pub async fn unpair(
     db: &DatabaseConnection,
@@ -170,6 +170,12 @@ pub async fn unpair(
         DeviceKind::LifeCounter => {
             LifeDeviceChange::delete_many()
                 .filter(life_device_change::Column::DeviceId.eq(device_id))
+                .exec(&txn)
+                .await?;
+        }
+        DeviceKind::CardDisplay => {
+            CardDisplayState::delete_many()
+                .filter(card_display_state::Column::DeviceId.eq(device_id))
                 .exec(&txn)
                 .await?;
         }
@@ -212,6 +218,10 @@ pub async fn revoke_all_for_user<C: ConnectionTrait>(
     if !ids.is_empty() {
         LifeDeviceChange::delete_many()
             .filter(life_device_change::Column::DeviceId.is_in(ids.clone()))
+            .exec(db)
+            .await?;
+        CardDisplayState::delete_many()
+            .filter(card_display_state::Column::DeviceId.is_in(ids.clone()))
             .exec(db)
             .await?;
     }

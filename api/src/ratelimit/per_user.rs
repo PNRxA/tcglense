@@ -169,6 +169,16 @@ impl UserRoute {
             }
         }
 
+        // Card displays: a preview renders a card for the display's panel — the printer preview's
+        // shape (memoised), so its bucket. Sending a card only stores what to show, so it stays
+        // General. The display id is a path segment (`pairing/preview` is not one).
+        if let Some(rest) = path.strip_prefix("/api/card-displays/")
+            && let Some((id, "preview")) = rest.split_once('/')
+            && id != "pairing"
+        {
+            return Self::Analytics;
+        }
+
         if let Some(rest) = path.strip_prefix("/api/decks/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
@@ -680,6 +690,25 @@ mod tests {
             "/api/printers/slips",
             "/api/printers/slips/preview",
             "/api/printers/slips/slips",
+        ] {
+            assert_eq!(
+                UserRoute::from_path(general),
+                UserRoute::General,
+                "{general}"
+            );
+        }
+        // A card display's preview renders; sending a card only stores what to show.
+        assert_eq!(
+            UserRoute::from_path("/api/card-displays/3/preview"),
+            UserRoute::Analytics
+        );
+        for general in [
+            "/api/card-displays",
+            "/api/card-displays/3",
+            "/api/card-displays/3/card",
+            "/api/card-displays/3/preview/x",
+            "/api/card-displays/pairing/preview",
+            "/api/card-displays/pairing/approve",
         ] {
             assert_eq!(
                 UserRoute::from_path(general),

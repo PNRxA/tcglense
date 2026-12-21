@@ -33,6 +33,8 @@ mod buildable_precons;
 mod caching;
 mod captcha;
 mod card_detail;
+mod card_display_frames;
+mod card_displays;
 mod card_export;
 mod card_preview;
 mod cli_auth;

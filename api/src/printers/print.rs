@@ -100,12 +100,13 @@ pub async fn require_printer(
         .ok_or_else(printer_not_found)
 }
 
-/// Run CPU-bound render work on the blocking pool, bounded by [`RENDER_LIMIT`].
+/// Run CPU-bound render work on the blocking pool, bounded by [`RENDER_LIMIT`] — the one
+/// process-wide render budget, shared with the card displays (`crate::card_displays::raster`).
 ///
 /// The permit moves into the blocking closure, so it is held exactly as long as the render
 /// runs: a request dropped mid-render (a client hang-up) can't release it early while the
 /// blocking task keeps going, which would let more than the cap run at once.
-async fn on_render_pool<T: Send + 'static>(
+pub(crate) async fn on_render_pool<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, AppError> {
     let permit = RENDER_LIMIT
@@ -117,7 +118,7 @@ async fn on_render_pool<T: Send + 'static>(
         work()
     })
     .await
-    .map_err(|err| AppError::Internal(format!("print render task failed: {err}")))
+    .map_err(|err| AppError::Internal(format!("render task failed: {err}")))
 }
 
 fn too_long(TooLong(rows): TooLong) -> AppError {

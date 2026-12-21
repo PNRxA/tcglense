@@ -1,6 +1,7 @@
 //! A card's art crop for the print: decoded (bounded) from the bytes the image cache serves,
 //! centre-cropped to cover its box, converted to luminance and dithered. CPU work — the
-//! caller runs it on the blocking pool.
+//! caller runs it on the blocking pool. The card displays (`crate::card_displays::render`)
+//! decode and resample a whole card image through the same type.
 
 use std::io::Cursor;
 
@@ -41,6 +42,17 @@ impl ArtImage {
         self.0.width() as f32 / self.0.height() as f32
     }
 
+    /// `(width, height)` in pixels.
+    pub fn dimensions(&self) -> (usize, usize) {
+        (self.0.width() as usize, self.0.height() as usize)
+    }
+
+    /// The **whole** image resampled to `w × h`, as 0..255 luminance like
+    /// [`Self::luminance`] — keeping the aspect is the caller's job.
+    pub fn stretched(&self, w: usize, h: usize) -> Vec<f32> {
+        resample(&self.0, w, h)
+    }
+
     /// Centre-cropped to cover `w × h`, resampled, as 0..255 luminance — Rec. 709 weights,
     /// alpha composited over white paper.
     pub fn luminance(&self, w: usize, h: usize) -> Vec<f32> {
@@ -56,22 +68,26 @@ impl ArtImage {
             (sh.round() as u32).max(1),
         )
         .to_image();
-        let resized = image::imageops::resize(&crop, w as u32, h as u32, FilterType::CatmullRom);
-        resized
-            .pixels()
-            .map(|p| {
-                let [r, g, b, a] = p.0;
-                let lum = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
-                let alpha = f32::from(a) / 255.0;
-                lum * alpha + 255.0 * (1.0 - alpha)
-            })
-            .collect()
+        resample(&crop, w, h)
     }
 
     /// The art dithered into a `w × h` bitmap.
     pub fn dithered(&self, w: usize, h: usize) -> Bitmap {
         dither_luminance(&self.luminance(w, h), w, h)
     }
+}
+
+/// `image` resampled to `w × h`, as 0..255 luminance over white paper.
+fn resample(image: &RgbaImage, w: usize, h: usize) -> Vec<f32> {
+    image::imageops::resize(image, w as u32, h as u32, FilterType::CatmullRom)
+        .pixels()
+        .map(|p| {
+            let [r, g, b, a] = p.0;
+            let lum = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+            let alpha = f32::from(a) / 255.0;
+            lum * alpha + 255.0 * (1.0 - alpha)
+        })
+        .collect()
 }
 
 #[cfg(test)]

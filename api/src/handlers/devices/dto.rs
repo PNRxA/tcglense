@@ -1,6 +1,6 @@
 //! The pairing wire shapes, identical for every device kind. The device ones are the
-//! firmware contracts (`docs/api-contracts.md`, thermal-printer and life-counter device
-//! protocols); the signed-in user's ones derive `ts_rs::TS` (the SPA's generated types).
+//! firmware contracts (`docs/api-contracts.md`, thermal-printer, life-counter and
+//! card-display device protocols); the signed-in user's ones derive `ts_rs::TS` (the SPA's generated types).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ pub struct DeviceTokenRequest {
 
 // ---------- The signed-in user's routes ----------
 
-/// `POST /api/printers/pairing/preview` (and `/api/life-devices/pairing/preview`).
+/// `POST /api/printers/pairing/preview` (and its `/api/life-devices/…` and `/api/card-displays/…` twins).
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PairingPreviewRequest {
@@ -49,7 +49,7 @@ pub struct PairingPreview {
     pub expires_at: DateTime<Utc>,
 }
 
-/// `POST /api/printers/pairing/approve` (and `/api/life-devices/pairing/approve`).
+/// `POST /api/printers/pairing/approve` (and its `/api/life-devices/…` and `/api/card-displays/…` twins).
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ApprovePairingRequest {

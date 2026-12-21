@@ -82,4 +82,11 @@ printers_enabled: boolean,
  * the life counter's live refresh; the `/api/life-devices…` routes themselves (404 when
  * off) are the source of truth.
  */
-life_devices_enabled: boolean, };
+life_devices_enabled: boolean, 
+/**
+ * Whether this deployment supports pairing e-paper card displays
+ * (`CARD_DISPLAYS_ENABLED`). Display only — to show or hide the card-displays page and
+ * the "send to display" actions; the `/api/card-displays…` routes themselves (404 when
+ * off) are the source of truth.
+ */
+card_displays_enabled: boolean, };

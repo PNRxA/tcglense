@@ -1,12 +1,13 @@
 use sea_orm::entity::prelude::*;
 
 /// SeaORM entity for the `paired_devices` table: a physical device paired to one account
-/// (`crate::devices`) — a thermal printer (`kind = 'printer'`, `crate::printers`) or a
-/// life counter (`kind = 'life_counter'`, `crate::life_devices`). The table was `printers`
+/// (`crate::devices`) — a thermal printer (`kind = 'printer'`, `crate::printers`), a life
+/// counter (`kind = 'life_counter'`, `crate::life_devices`) or an e-paper card display
+/// (`kind = 'card_display'`, `crate::card_displays`). The table was `printers`
 /// until the second kind arrived; existing ids were kept (migration `m…103`).
 ///
 /// A row is created when the user approves a pairing code; `token_hash` stays NULL until
-/// the device exchanges its pairing secret for its token (`tcgp_…` / `tcgd_…`, by kind —
+/// the device exchanges its pairing secret for its token (`tcgp_…` / `tcgd_…` / `tcge_…`, by kind —
 /// the SHA-256 hex of which is stored here, the plaintext never is). Unpairing deletes the
 /// row, which kills the token at once. `last_seen_at` is stamped by the device's polls.
 ///
@@ -27,7 +28,7 @@ pub struct Model {
     pub token_hash: Option<String>,
     pub created_at: DateTimeUtc,
     pub last_seen_at: Option<DateTimeUtc>,
-    /// `crate::devices::DeviceKind::slug` — `printer` or `life_counter`.
+    /// `crate::devices::DeviceKind::slug` — `printer`, `life_counter` or `card_display`.
     pub kind: String,
 }
 

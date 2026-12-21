@@ -8,6 +8,7 @@ pub use super::booster_config::Entity as BoosterConfig;
 pub use super::booster_sheet::Entity as BoosterSheet;
 pub use super::card::Entity as Card;
 pub use super::card_art_tag::Entity as CardArtTag;
+pub use super::card_display_state::Entity as CardDisplayState;
 pub use super::card_fingerprint::Entity as CardFingerprint;
 pub use super::card_oracle_tag::Entity as CardOracleTag;
 pub use super::card_price_history::Entity as CardPriceHistory;
