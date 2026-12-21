@@ -161,6 +161,12 @@ receipts below and an arbitrary hex could not.
   the viewport's bottom uses `bottom-(--app-bottom-offset)`, and a full-viewport height calc
   subtracts it. A dock that must own the thumb zone (the live scanner's) wears
   `data-replaces-tab-bar`: the tab bar hides and the offset is 0 while it is mounted.
+- **Safe areas in the shell**: the header, sidebar and tab bar run to the screen's edges and pad
+  themselves (the sidebar column, its overlay and the scanner dock's left offset grow by
+  `--safe-left`); the row beside the sidebar clears the right inset, and the page column the left
+  one only below `md`, where no sidebar does. The bottom inset is in `--app-bottom-offset` on a
+  phone and on the footer from `md`. A strip in the page background backs the status bar, so a
+  sticky element stops at `top-safe-*`, never `top-*`.
 - **Current page** in every nav surface is `aria-current` from `useNav().currentFor` — `page`
   on the exact page, `true` on the destination a deeper page belongs to — styled with the
   `aria-[current]:` variant.
@@ -189,6 +195,8 @@ when changing values:
 - `web/index.html`: the three `<meta name="theme-color">` values mirror
   `--primary`/`--background`; the inline FOUC script mirrors `stores/theme.ts`
   (`tcglense_theme` key + `.dark` class).
+- `web/public/site.webmanifest`: `theme_color` takes one value, so it is index.html's
+  media-less fallback — the default pink's light `--primary` as sRGB (`#b9186d`).
 - `web/src/components/ui/chart/index.ts` `THEMES` keys off the `.dark` class selector.
 - The mana swatch seam (`lib/holdingBreakdown.ts`): its spec pins the `var(--mana-*)`
   names and which keys carry an edge; `MANA_CODES` mirrors the deck composition's
@@ -215,4 +223,9 @@ when changing values:
 - **Section card**: `bg-card rounded-xl border p-4 shadow-sm`.
 - **Stat row**: uppercase `text-xs text-muted-foreground` label over
   `font-semibold tabular-nums` value.
-- **Sticky frosted bar**: `bg-background/85 sticky -mx-4 border-b px-4 backdrop-blur`.
+- **Sticky frosted bar**: `bg-background/85 top-safe-0 sticky -mx-4 border-b px-4 backdrop-blur`.
+- **Safe areas** (notch, home indicator): the page is `viewport-fit=cover`, so anything
+  pinned to a viewport edge uses the `*-safe-*` utilities in `main.css` instead of the plain
+  ones — `top-safe-2`, `pb-safe-3`, `p-safe` on a full-screen surface. They equal their
+  plain twins where there are no insets. Never write `env(safe-area-inset-*)` in a component;
+  use the `--safe-*` tokens.

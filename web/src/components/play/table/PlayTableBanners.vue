@@ -19,7 +19,7 @@ import PlayErrorBanner from '@/components/play/table/PlayErrorBanner.vue'
 <template>
   <Teleport to="body">
     <div
-      class="pointer-events-none fixed inset-x-0 top-2 z-[60] flex flex-col items-center gap-1 px-2 sm:px-4"
+      class="pointer-events-none top-safe-2 fixed inset-x-0 z-[60] flex flex-col items-center gap-1 px-2 sm:px-4"
       data-play-banners
     >
       <PlayErrorBanner />

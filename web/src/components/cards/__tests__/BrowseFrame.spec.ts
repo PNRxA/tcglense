@@ -96,10 +96,10 @@ describe('BrowseFrame', () => {
 
   it('keeps the actions in the sticky bar, and under it on a phone', async () => {
     stubWidth(1440)
-    expect((await mountFrame()).find('.sticky.top-0 .sort').exists()).toBe(true)
+    expect((await mountFrame()).find('.sticky.top-safe-0 .sort').exists()).toBe(true)
     stubWidth(390)
     const phone = await mountFrame()
-    expect(phone.find('.sticky.top-0 .sort').exists()).toBe(false)
+    expect(phone.find('.sticky.top-safe-0 .sort').exists()).toBe(false)
     expect(phone.findAll('.sort')).toHaveLength(1)
   })
 

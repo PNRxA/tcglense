@@ -330,7 +330,7 @@ Repo-root `scripts/`:
 | Script | What it does |
 |--------|--------------|
 | `web/scripts/gen-og-image.mjs` | Regenerate `web/public/og-image.png` — the branded 1200×630 social/link-unfurl banner used as the site-wide default OG/Twitter image (card pages override it with card art). Rendered from an inline HTML/SVG template via Playwright's bundled Chromium and screenshotted at exactly 1200×630, so the committed PNG is reproducible without a design tool. Re-run after a brand/wordmark/tagline change |
-| `web/scripts/gen-favicons.mjs` | Regenerate the raster favicon assets (`favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`) from the one hand-authored source `web/public/favicon.svg`, so a brand tweak only needs editing the SVG + re-running this. Each PNG is rendered from the SVG via Playwright's bundled Chromium at its exact size, transparent corners preserved; `favicon.ico` is assembled from the 16px + 32px PNGs |
+| `web/scripts/gen-favicons.mjs` | Regenerate the raster favicon assets (`favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, and the manifest's `icon-maskable-192.png` / `icon-maskable-512.png`) from the one hand-authored source `web/public/favicon.svg`, so a brand tweak only needs editing the SVG + re-running this. Each PNG is rendered from the SVG via Playwright's bundled Chromium at its exact size, transparent corners preserved (the maskable pair is instead full-bleed with the mark scaled into the 40%-radius safe zone); `favicon.ico` is assembled from the 16px + 32px PNGs |
 
 Both `web/scripts/*` require the Playwright browsers installed
 (`npx playwright install chromium`).

@@ -45,7 +45,10 @@ defineOptions({ inheritAttrs: false })
 // A minimum inset keeps the top-anchored panel clear of the viewport edge on a short
 // screen, where a percentage alone would leave it flush against the top.
 const placement = computed(() =>
-  props.anchor === 'top' ? 'top-[max(0.75rem,5svh)]' : 'top-1/2 -translate-y-1/2',
+  props.anchor === 'top'
+    ? 'top-[max(0.75rem,5svh,var(--safe-top))]'
+    : // The margin re-centres on the visible area when the insets are lopsided (0 without any).
+      'top-1/2 mt-[calc((var(--safe-top)-var(--safe-bottom))/2)] -translate-y-1/2',
 )
 </script>
 
@@ -59,7 +62,7 @@ const placement = computed(() =>
       data-slot="dialog-content"
       :class="
         cn(
-          'data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed left-1/2 z-50 -translate-x-1/2 focus:outline-none motion-reduce:animate-none',
+          'data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed left-1/2 z-50 max-w-[calc(100vw-2*max(var(--safe-left),var(--safe-right)))] -translate-x-1/2 focus:outline-none motion-reduce:animate-none',
           placement,
           props.class,
         )

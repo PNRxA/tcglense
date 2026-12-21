@@ -18,7 +18,7 @@ const table = usePlayTableContext()
     :open="table.lifeOpen.value"
     @update:open="(value: boolean) => (table.lifeOpen.value = value)"
   >
-    <SheetContent side="bottom" class="max-h-[85dvh] overflow-y-auto p-3">
+    <SheetContent side="bottom" class="max-h-[85dvh] px-safe-3 pb-safe-3 overflow-y-auto pt-3">
       <SheetTitle class="text-sm">Your totals</SheetTitle>
       <!-- The same panel the desktop shows down the right-hand side, widened to the sheet. -->
       <PlayLifePanel full class="mt-2" />

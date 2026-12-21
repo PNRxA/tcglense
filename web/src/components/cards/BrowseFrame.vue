@@ -96,7 +96,7 @@ const resultsTop = ref<HTMLElement | null>(null)
         v-if="columnShown"
         :id="columnId"
         aria-label="Filters"
-        class="sticky top-16 -mx-1 max-h-[calc(100dvh-4rem)] overflow-y-auto px-1 pb-4"
+        class="top-safe-16 pb-safe-4 sticky -mx-1 max-h-[calc(100dvh-4rem-var(--safe-top))] overflow-y-auto px-1"
       >
         <FilterFields v-model="search" :game="game" heading="h2" />
       </aside>
