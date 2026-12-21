@@ -28,6 +28,10 @@ pub struct Config {
     /// real site origin in production. Trailing slashes are trimmed so URL joins
     /// never double up.
     pub public_site_url: String,
+    /// The oldest version of the packaged mobile app this API still supports
+    /// (`MIN_APP_VERSION`, e.g. `1.2.0`), served through `GET /api/config` so an older build
+    /// can ask its user to update. Unset = no minimum. Advisory: the API refuses nothing on it.
+    pub min_app_version: Option<String>,
     /// Base directory for downloaded assets; card images live under `images/`.
     pub data_dir: PathBuf,
     /// `User-Agent` sent to Scryfall (their API guidelines require a descriptive one).
@@ -317,6 +321,7 @@ impl std::fmt::Debug for Config {
             .field("port", &self.port)
             .field("maintenance_mode", &self.maintenance_mode)
             .field("public_site_url", &self.public_site_url)
+            .field("min_app_version", &self.min_app_version)
             .field("data_dir", &self.data_dir)
             .field("scryfall_user_agent", &self.scryfall_user_agent)
             .field("tcgcsv_user_agent", &self.tcgcsv_user_agent)
@@ -811,6 +816,23 @@ fn normalize_public_site_url(raw: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// `MIN_APP_VERSION` must be one to three dot-separated numbers (`2`, `1.4`, `1.2.3`) — the
+/// shape app-store versions take and the one `web/src/lib/appVersion.ts` compares. A value the
+/// app couldn't read would silently disable the update prompt, so it refuses to boot instead.
+fn validate_min_app_version(raw: &str) -> Result<String, String> {
+    let parts: Vec<&str> = raw.split('.').collect();
+    let numeric = |part: &&str| {
+        // The length bound keeps every part exact in the app's JavaScript numbers.
+        (1..=9).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())
+    };
+    if parts.len() > 3 || !parts.iter().all(numeric) {
+        return Err(format!(
+            "MIN_APP_VERSION must be a dotted numeric version such as 1.2.3, got {raw:?}"
+        ));
+    }
+    Ok(raw.to_string())
+}
+
 /// Internet-facing deployments must not inherit development auth behavior. Keep
 /// the convenient local bypasses, but fail startup before serving a public app
 /// whose signup links cannot prove mailbox ownership or whose cookies ride HTTP.
@@ -941,6 +963,10 @@ impl Config {
             env_trimmed("PUBLIC_SITE_URL").unwrap_or_else(|| "http://localhost:5173".to_string());
         let public_site_url = normalize_public_site_url(&public_site_url_raw)
             .unwrap_or_else(|message| panic!("{message}"));
+
+        let min_app_version = env_trimmed("MIN_APP_VERSION").map(|raw| {
+            validate_min_app_version(&raw).unwrap_or_else(|message| panic!("{message}"))
+        });
 
         let data_dir = env_trimmed("DATA_DIR")
             .map(PathBuf::from)
@@ -1136,6 +1162,7 @@ impl Config {
             port,
             maintenance_mode,
             public_site_url,
+            min_app_version,
             data_dir,
             scryfall_user_agent,
             tcgcsv_user_agent,
@@ -1575,6 +1602,30 @@ mod tests {
         assert!(normalize_public_site_url("https://user:pass@example.com").is_err());
         assert!(normalize_public_site_url("https://example.com/app").is_err());
         assert!(normalize_public_site_url("https://example.com/?next=evil").is_err());
+    }
+
+    #[test]
+    fn min_app_version_accepts_only_a_dotted_numeric_version() {
+        for good in ["1", "1.4", "1.2.3", "10.0.12"] {
+            assert_eq!(validate_min_app_version(good).as_deref(), Ok(good));
+        }
+        for bad in [
+            "",
+            "v1.2.3",
+            "1.2.3-beta",
+            "1.2.3+4",
+            "1..3",
+            ".1",
+            "1.",
+            "1.2.3.4",
+            "latest",
+            "1.-2",
+            "1. 2",
+            "1.9999999999",
+            "١.٢",
+        ] {
+            assert!(validate_min_app_version(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

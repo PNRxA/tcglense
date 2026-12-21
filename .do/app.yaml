@@ -171,6 +171,10 @@ services:
       - key: MCP_ENABLED
         scope: RUN_TIME
         value: "false"
+      # Oldest packaged mobile app version supported; add it to ask older apps to update.
+      # - key: MIN_APP_VERSION
+      #   scope: RUN_TIME
+      #   value: "1.0.0"
 
 # Single service ⇒ everything routes to it; this block is explicit but optional.
 ingress:

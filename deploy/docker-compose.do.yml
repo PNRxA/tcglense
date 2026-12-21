@@ -77,6 +77,8 @@ services:
       # .env and recreate the container (see docs/self-hosting.md § OAuth and remote MCP).
       OAUTH_ENABLED: ${OAUTH_ENABLED:-false}
       MCP_ENABLED: ${MCP_ENABLED:-false}
+      # Oldest packaged mobile app version supported (e.g. 1.2.3). Blank = no minimum.
+      MIN_APP_VERSION: ${MIN_APP_VERSION:-}
       COOKIE_SECURE: "true"          # TLS terminates at Cloudflare/Caddy
       TRUST_PROXY_HEADERS: "true"    # safe: the firewall restricts ingress to Cloudflare
       CDN_MODE: "true"               # Cloudflare caches images; origin keeps no image dir

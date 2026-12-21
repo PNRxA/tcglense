@@ -26,6 +26,10 @@ pub struct PublicConfig {
     /// share links, invite links and canonical URLs from — or `null` when it names a loopback
     /// host (the unset default), in which case the SPA uses the origin it was loaded from.
     pub public_site_url: Option<String>,
+    /// The oldest packaged-app version this deployment supports (`MIN_APP_VERSION`, e.g.
+    /// `1.2.0`), or `null` for no minimum (the default). An older app build tells its user to
+    /// update; the web SPA, always the deployed version, ignores it.
+    pub min_app_version: Option<String>,
     /// Whether new-account registration is currently accepted. Closed by default;
     /// when `false`, the SPA shows
     /// `signups_disabled_message` and disables the signup form. The API is the
@@ -78,7 +82,7 @@ pub struct PublicConfig {
 }
 
 /// `GET /api/config` -> `200 { "maintenance_mode": …, "turnstile_site_key": … ,
-/// "public_site_url": …, "signups_enabled": …, "signups_disabled_message": …, "alerts_email_enabled": …,
+/// "public_site_url": …, "min_app_version": …, "signups_enabled": …, "signups_disabled_message": …, "alerts_email_enabled": …,
 /// "oauth_enabled": …, "mcp_enabled": …, "mcp_url": …, "printers_enabled": …,
 /// "life_devices_enabled": …, "card_displays_enabled": … }`.
 ///
@@ -95,6 +99,7 @@ pub async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
         maintenance_mode: state.config.maintenance_mode || migrating,
         turnstile_site_key: state.config.turnstile_site_key.clone(),
         public_site_url: state.config.shareable_site_url().map(str::to_string),
+        min_app_version: state.config.min_app_version.clone(),
         signups_enabled,
         // Only surface the notice when signups are actually off, so the SPA renders
         // it iff the message is non-null.
