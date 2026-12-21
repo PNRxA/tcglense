@@ -29,6 +29,31 @@ const swatch = computed(() => {
 })
 const missing = computed(() => props.binder.summary.missing_count ?? 0)
 const count = computed(() => props.binder.summary.card_count)
+const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`
+// The facts line, one run per fact: a run never breaks inside ("179 gaps worth $1,053.88
+// (2 unpriced)" stays whole), so a narrow line wraps only after a " · " separator — the
+// separator is glued to the fact before it, never left to start a line.
+const facts = computed(() => {
+  const list: { text: string; unpriced?: number }[] = [
+    { text: plural(count.value, 'card') },
+    { text: plural(pages.value, 'page') },
+  ]
+  if (value.value) {
+    list.push({ text: value.value, unpriced: props.binder.summary.unpriced_count })
+  }
+  if (gaps.value > 0) {
+    const gapText = plural(gaps.value, 'gap')
+    list.push(
+      gapValue.value
+        ? {
+            text: `${gapText} worth ${gapValue.value}`,
+            unpriced: gapsUnpriced.value,
+          }
+        : { text: gapText },
+    )
+  }
+  return list
+})
 </script>
 
 <template>
@@ -63,22 +88,13 @@ const count = computed(() => props.binder.summary.card_count)
       </span>
     </div>
     <p class="text-muted-foreground text-sm tabular-nums">
-      {{ count.toLocaleString() }} card{{ count === 1 ? '' : 's' }} · {{ pages }} page{{
-        pages === 1 ? '' : 's'
-      }}
-      <template v-if="value">
-        · {{ value
-        }}<span v-if="binder.summary.unpriced_count > 0" class="opacity-80">
-          ({{ binder.summary.unpriced_count }} unpriced)</span
-        >
-      </template>
-      <template v-if="gaps > 0">
-        · {{ gaps.toLocaleString() }} gap{{ gaps === 1 ? '' : 's'
-        }}<template v-if="gapValue">
-          worth {{ gapValue
-          }}<span v-if="gapsUnpriced > 0" class="opacity-80">
-            ({{ gapsUnpriced }} unpriced)</span
-          ></template
+      <template v-for="(fact, i) in facts" :key="i"
+        ><template v-if="i > 0">&nbsp;· </template
+        ><span class="whitespace-nowrap"
+          >{{ fact.text
+          }}<span v-if="fact.unpriced" class="opacity-80">
+            ({{ fact.unpriced }} unpriced)</span
+          ></span
         ></template
       >
     </p>

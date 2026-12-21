@@ -72,6 +72,21 @@ describe('BinderSummaryLine', () => {
     )
   })
 
+  it('keeps each fact whole, so a narrow line breaks only at a separator', () => {
+    const runs = mount(BinderSummaryLine, {
+      props: { binder: detail({ unpriced_count: 1, reserved_unpriced_count: 2 }) },
+    })
+      .get('p')
+      .findAll(':scope > span')
+      .map((run) => run.text().replace(/\s+/g, ' '))
+    expect(runs).toEqual([
+      '2 cards',
+      '1 page',
+      '$8.00 (1 unpriced)',
+      '3 gaps worth $12.34 (2 unpriced)',
+    ])
+  })
+
   it('shows no gap on the public read', () => {
     const text = line(
       detail({
