@@ -82,8 +82,10 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
     </div>
 
     <template v-else-if="binder">
-      <!-- Below xl the buttons wrap beneath the facts; from xl they share the title's row and
-           the facts get a full-width row of their own, so the line never squeezes. -->
+      <!-- The facts get a full-width row of their own, so the line never squeezes. Below lg they
+           sit between the title and the buttons; from lg they go last, so the buttons share the
+           title's row whenever they fit (else they take their own row above the facts, with 16px
+           under it — the `lg:mb-2` — as before). -->
       <header class="mb-6 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div class="min-w-0 flex-1 basis-96 space-y-2">
           <h1 class="text-2xl font-semibold tracking-tight break-words">{{ binder.name }}</h1>
@@ -94,8 +96,8 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
             {{ binder.description }}
           </p>
         </div>
-        <BinderSummaryLine :binder="binder" class="basis-full xl:order-last" />
-        <div class="mt-2 flex flex-wrap gap-2 xl:mt-0">
+        <BinderSummaryLine :binder="binder" class="basis-full lg:order-last" />
+        <div class="mt-2 flex flex-wrap gap-2 lg:mt-0 lg:mb-2">
           <Button size="sm" @click="openPicker()"><Plus class="size-4" /> Add cards</Button>
           <Button variant="outline" size="sm" @click="openPicker(undefined, 'gap')">
             <SquareDashed class="size-4" /> Leave gaps

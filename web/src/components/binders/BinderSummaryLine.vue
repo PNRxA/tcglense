@@ -30,9 +30,11 @@ const swatch = computed(() => {
 const missing = computed(() => props.binder.summary.missing_count ?? 0)
 const count = computed(() => props.binder.summary.card_count)
 const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`
-// The facts line, one run per fact: a run never breaks inside ("179 gaps worth $1,053.88
-// (2 unpriced)" stays whole), so a narrow line wraps only after a " · " separator — the
-// separator is glued to the fact before it, never left to start a line.
+// The facts line, one inline-block run per fact: a run moves to the next line whole ("179 gaps
+// worth $1,053.88 (2 unpriced)" stays together), so a narrow line wraps only between facts, and
+// only a run wider than the whole line wraps inside. The " ·" separator ends the run before it
+// (after a no-break space), so a dot never starts a line; the plain space between runs is the
+// break opportunity (an interpolation, as the template compiler drops a whitespace-only text).
 const facts = computed(() => {
   const list: { text: string; unpriced?: number }[] = [
     { text: plural(count.value, 'card') },
@@ -89,12 +91,11 @@ const facts = computed(() => {
     </div>
     <p class="text-muted-foreground text-sm tabular-nums">
       <template v-for="(fact, i) in facts" :key="i"
-        ><template v-if="i > 0">&nbsp;· </template
-        ><span class="whitespace-nowrap"
+        ><template v-if="i > 0">{{ ' ' }}</template
+        ><span class="inline-block"
           >{{ fact.text
-          }}<span v-if="fact.unpriced" class="opacity-80">
-            ({{ fact.unpriced }} unpriced)</span
-          ></span
+          }}<span v-if="fact.unpriced" class="opacity-80"> ({{ fact.unpriced }} unpriced)</span
+          ><template v-if="i < facts.length - 1">&nbsp;·</template></span
         ></template
       >
     </p>
