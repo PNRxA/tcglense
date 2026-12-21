@@ -2710,13 +2710,15 @@ secrets, tokens and ids never cross kinds — are in [Life-counter devices](#lif
 the second kind. The printer's wire contract did not change with the move.
 
 - **Off means absent.** `Config::printers_enabled` gates every `/api/printers…` route
-  (none registered → 404, the OAuth/mirror precedent), the short-period prune and the two MCP
+  (none registered → 404, the OAuth/mirror precedent) and the two MCP
   printer tools (`mcp::server::tool_list_for` drops them: neither listed nor callable — an
   unknown tool). The delegated-credential routes (list, print, preview, test print, raw
   raster, the job list, cancel) are in OpenAPI under "Printers" (documented as opt-in, 404
   when off); the session-only routes (pairing preview/approve, rename/unpair) and the device
   routes keep their `INTENTIONALLY_UNDOCUMENTED` rows. `/api/config`'s `printers_enabled` is
-  display-only.
+  display-only. The short-period device prune (`devices::prune::run`, the print-queue pass
+  included) is **not** printer-only: it runs while `PRINTERS_ENABLED` **or**
+  `LIFE_DEVICES_ENABLED` is on (see [Life-counter devices](#life-counter-devices)).
 - **The `tcgp_` token is the device routes' only credential, and they accept nothing else.**
   `printers::extractor::PrinterDevice` (a wrapper over `devices::extractor::authenticate`
   with kind `printer`) resolves `Authorization: Bearer tcgp_…` (through the one
@@ -2844,7 +2846,8 @@ the second kind. The printer's wire contract did not change with the move.
 ## Life-counter devices
 
 Pairing a physical **life counter** (a table device with a knob; the reference device is the
-M5Stack Dial) to an account, and the protocol it uses to list, start, read and change the
+Guition JC3636K718C knob display — a round 360 × 360 touch screen, a knob that turns but
+doesn't press) to an account, and the protocol it uses to list, start, read and change the
 account's life-counter games (`LIFE_DEVICES_ENABLED`, off by default; the shared device seam
 `api/src/devices/`, domain `api/src/life_devices/`, handlers `api/src/handlers/life_devices/`
 and `api/src/handlers/devices/`; the wire contract in
@@ -2860,8 +2863,13 @@ and `api/src/handlers/devices/`; the wire contract in
 - **One paired-device seam, every query names its kind.** `paired_devices` /
   `device_pairings` (the printer's tables renamed in place by `m…103`, ids kept, a `kind`
   column) are read and written only in `devices/` (`store.rs`, `pairing.rs`, `prune.rs`), and
-  every predicate there carries `kind` — a printer list never shows a life counter, a code,
-  device secret, token or id of one kind is the generic 404/401 on the other's routes. A source
+  every lookup there that resolves or lists a device, pairing or code — by user, token, secret,
+  code or id — carries `kind` — a printer list never shows a life counter, a code, device
+  secret, token or id of one kind is the generic 404/401 on the other's routes. The deliberate
+  exceptions carry no `kind`: the every-kind sweeps (`store::revoke_all_for_user` — a password
+  reset unpairs **every** kind — and `prune::run`'s dead-pairing and token-less-device passes)
+  and the deletes keyed by a device id `store::unpair` has already kind-checked; never "fix"
+  them with a kind filter. A source
   scan (`devices::tests::the_device_tables_are_queried_only_from_this_module`) fails on a
   `PairedDevice::`/`DevicePairing::` query anywhere else (security tests and the migration
   excepted). Each kind has its own token prefix (`DeviceKind::token_prefix`, `tcgp_` / `tcgd_`,

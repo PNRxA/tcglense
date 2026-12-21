@@ -1,8 +1,8 @@
 //! Life-counter devices (`LIFE_DEVICES_ENABLED`, off by default): a small table device (the
-//! reference device is the M5Stack Dial — an ESP32-S3, a round screen, a knob) paired to one
-//! account, driving that account's **life-counter games** (`handlers::tools::life`). The
-//! second paired-device kind: pairing, the `tcgd_` credential, the long-poll wake-ups and
-//! the prune are the shared seam (`crate::devices`, [`DeviceKind::LifeCounter`]). Contract:
+//! reference device is the Guition JC3636K718C — an ESP32-S3, a round touch screen, a
+//! turn-only knob) paired to one account, driving that account's **life-counter games**
+//! (`handlers::tools::life`). The second paired-device kind: pairing, the `tcgd_`
+//! credential, the long-poll wake-ups and the prune are the shared seam (`crate::devices`, [`DeviceKind::LifeCounter`]). Contract:
 //! `docs/api-contracts.md#life-counter-devices-api-contract`.
 //!
 //! One concern per file:

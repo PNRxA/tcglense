@@ -275,10 +275,7 @@ pub(crate) async fn adjust_life_with(
                 event_id: known.event_id,
             });
         }
-        return Err(AppError::CodedValidation {
-            code: "change_id_reused",
-            message: "this change_id was already used for another game or seat".to_string(),
-        });
+        return Err(life_devices::changes::change_id_reused());
     }
     let before = current_value(&txn, &seat, counter, source_player_id).await?;
 

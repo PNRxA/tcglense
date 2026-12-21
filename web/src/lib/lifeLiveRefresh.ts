@@ -12,8 +12,9 @@ export interface LiveRefreshState {
   active: boolean
   /** Taps are waiting to be sent… */
   pending: boolean
-  /** …or a commit is in flight: a read now could land after the commit's authoritative
-   *  response and briefly resurrect the old total, so the refresh waits until both settle. */
+  /** …or any live-game write is in flight (a tap commit, a correction, an undo, a finish —
+   *  `useLifeSession`'s one write guard): a read now could land after the write's authoritative
+   *  response and briefly resurrect the old state, so the refresh waits until all settle. */
   committing: boolean
 }
 

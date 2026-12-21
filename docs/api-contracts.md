@@ -1326,7 +1326,7 @@ applies; email also needs `ALERTS_EMAIL_ENABLED` and a provider), `checked_every
 | `create_price_alert` | not read-only, not destructive, not idempotent | exactly one of `card_id` (from `search_cards` / `list_printings`) or `product_id` (from `search_products`), each ≤ 200 (blank = absent); `direction: "below" \| "above"`; `threshold_usd` (a decimal string — a leading `$` dropped — or a JSON number); `finish?: "nonfoil" \| "foil" \| "etched"` (default `nonfoil`; etched cards only) | `{ alert: AlertSummary, delivery: Delivery }` — `handlers::alerts::create_alert_for` (the `POST /api/alerts` core: the field validators, a threshold above 0 and at most 1,000,000 USD, the target by external id — unknown = "card not found" / "product not found" — and the per-user cap of 500). A repeat makes a second alert |
 | `update_price_alert` | not read-only, **destructive**, not idempotent | `alert_id`, at least one of `threshold_usd?`, `direction?`, `finish?`, `enabled?: bool` (none = `isError` before any read) | `{ alert: AlertSummary, previous: { finish, direction, threshold_usd, enabled }, rearmed }` — `load_alert` first (someone else's, another game's or unknown = the one "alert not found"), then `handlers::alerts::update_alert_for` (the `PUT /api/alerts/{id}` core): a new finish, direction or threshold re-arms the alert (`rearmed`), `enabled` alone does not. The target cannot be changed (delete and create) |
 | `delete_price_alert` | not read-only, **destructive**, not idempotent | `alert_id` | `{ deleted: AlertSummary }` (dressed before the delete) — `load_alert`, then `handlers::alerts::delete_alert_for`. Cannot be undone |
-| `list_printers` | read-only (only with `PRINTERS_ENABLED`) | — | `{ printers: [{ printer_id, name, model, online, last_seen_at, queued_jobs }], note? }` — `printers::devices::list_for_user` + `jobs::queued_count`; never a token; `note` (with the app's `/printers` link) when none is paired |
+| `list_printers` | read-only (only with `PRINTERS_ENABLED`) | — | `{ printers: [{ printer_id, name, model, online, last_seen_at, queued_jobs }], note? }` — `devices::store::list_for_user(…, DeviceKind::Printer, …)` (kind-filtered, so a life counter never appears) + `jobs::queued_count`; never a token; `note` (with the app's `/printers` link) when none is paired |
 | `print_card` | not read-only, not destructive, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id` (from `list_printers`), `card_id` (≤ 64), `copies?: 1–10`, `game?` — no `preview` | `{ job_id, status, printer_id, copies, card { card_id, name, set_code, collector_number, url }, layout, length_mm, missing_art }` — shape checks, then the Import charge (`tools::rate::PRINT`, shared with `POST /api/printers/{id}/print`), then `printers::print::print_card_for` (the REST print's core: render server-side, queue). Ends with `PRINT_CONFIRMATION` (card, printer, copies; a print cannot be undone) |
 
 ## Card catalog API contract
@@ -3427,9 +3427,10 @@ which the device may stream straight to the print head; print it `copies` times.
 ## Life-counter devices API contract
 
 Pairing a **physical life counter** — a small table device driving the life counter (the
-reference device is the M5Stack Dial: an ESP32-S3, a round 240 × 240 screen, a rotary knob
-and a button; firmware in its own repository, `PNRxA/tcglense-life-counter-firmware`) — to an
-account, and the protocol it uses to list, start, read and change the account's tracked games.
+reference device is the Guition JC3636K718C knob display: an ESP32-S3, a round 360 × 360 touch
+screen and a knob that only turns — two direction switches, no press; firmware in its own
+repository, `PNRxA/tcglense-life-counter-firmware`) — to an account, and the protocol it uses
+to list, start, read and change the account's tracked games.
 It is the second **paired-device kind**: pairing, the device credential, the long-poll
 wake-ups and the prune are the printer's machinery, shared (`api/src/devices/`), so the
 pairing steps below are the printer's word for word but for the paths, the token prefix and
@@ -3605,7 +3606,9 @@ waiting for it to change (the long poll). Stamps `last_seen_at`.
   instance ends the wait at once, and the game is re-read at least every 5 s (so a change made
   through another instance of a multi-instance deploy arrives within ~5 s).
 - A game finishing is a change: the answer carries `status: "finished"` and the results.
-  A finished game never changes again for the device — stop polling it.
+  A finished game's results and life totals never change again; its name and format can still
+  be edited in the app, which moves `version`. A device that only cares about the result may
+  stop polling it (or poll rarely).
 - `404` — not the owner's game, or deleted (also while waiting). `401` — the token died
   (also while waiting: an unpair or a password reset ends the wait with `401`).
 

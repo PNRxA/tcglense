@@ -446,7 +446,14 @@ async fn the_long_poll_is_woken_by_every_life_core_and_answers_at_once_when_stal
     let current = game["version"].as_str().unwrap().to_string();
     let (_, same) = read(&app, &token, game_id, &format!("?since={current}&wait=0")).await;
     assert_eq!(same, json!({ "changed": false, "game": null }));
+    // Timed: a stale `since` is compared before any wait or re-check nap.
+    let started = Instant::now();
     let (_, stale) = read(&app, &token, game_id, "?since=0000000000000000&wait=25").await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(stale["changed"], true);
     assert_eq!(stale["game"]["version"], json!(current));
 
@@ -468,6 +475,39 @@ async fn the_long_poll_is_woken_by_every_life_core_and_answers_at_once_when_stal
             format!("/{game_id}/players/{b}"),
             json!({ "name": "Bob", "rotation": 180 }),
         ),
+        (
+            "PUT",
+            format!("/{game_id}"),
+            json!({ "name": "Friday pod" }),
+        ),
+    ];
+    for (method, path, body) in edits {
+        let poll = spawn_poll(&app, &token, game_id, &current, 10);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let started = Instant::now();
+        rest(&app, &session, method, &path, body).await;
+        let (status, body) = finish_within(poll, started).await;
+        assert_eq!(status, StatusCode::OK, "{method} {path}");
+        assert_eq!(body["changed"], true, "{method} {path}");
+        current = body["game"]["version"].as_str().unwrap().to_string();
+    }
+
+    // A reorder (Carol first), then removing Carol, wake it too.
+    let detail = rest(&app, &session, "GET", &format!("/{game_id}"), json!(null)).await;
+    let carol = detail["session"]["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Carol")
+        .map(id)
+        .expect("Carol");
+    let edits: Vec<(&str, String, Value)> = vec![
+        (
+            "PUT",
+            format!("/{game_id}/players/reorder"),
+            json!({ "player_ids": [carol, a, b] }),
+        ),
+        ("DELETE", format!("/{game_id}/players/{carol}"), json!(null)),
     ];
     for (method, path, body) in edits {
         let poll = spawn_poll(&app, &token, game_id, &current, 10);
@@ -587,4 +627,166 @@ async fn a_wait_past_the_cap_is_clamped_and_still_answers() {
         waited >= Duration::from_secs(24) && waited < Duration::from_secs(30),
         "{waited:?}"
     );
+}
+
+#[tokio::test]
+async fn a_change_without_a_wake_reaches_a_waiting_poll_at_the_five_second_recheck() {
+    let app = device_app().await;
+    let (_, token, game) = setup(&app, "ldg-recheck@example.com", "198.51.102.8").await;
+    let current = game["version"].as_str().unwrap().to_string();
+    let seat = i32::try_from(id(&game["players"][0])).unwrap();
+
+    let started = Instant::now();
+    let poll = spawn_poll(&app, &token, id(&game), &current, 20);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Straight through the DB, as another instance would: no `notify_changed`, no wake.
+    let row = crate::entities::prelude::LifeSessionPlayer::find_by_id(seat)
+        .one(&app.state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut row: crate::entities::life_session_player::ActiveModel = row.into();
+    row.life = Set(33);
+    row.update(&app.state.db).await.unwrap();
+
+    let (status, _, body) = tokio::time::timeout(Duration::from_secs(15), poll)
+        .await
+        .expect("answered before the wait ran out")
+        .expect("poll task");
+    let waited = started.elapsed();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["changed"], true);
+    assert_eq!(body["game"]["players"][0]["life"], 33);
+    // Not woken: seen at the first re-check, well before the 20 s wait.
+    assert!(
+        waited >= Duration::from_millis(4500) && waited < Duration::from_secs(8),
+        "{waited:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_change_id_is_keyed_per_device_and_refused_on_another_game() {
+    let app = device_app().await;
+    let (session, token, game) = setup(&app, "ldg-keys@example.com", "198.51.102.9").await;
+    let game_id = id(&game);
+    let seat = id(&game["players"][0]);
+    const CHANGE: &str = "9f2c41d07a3be815-42";
+
+    let (status, first) = change(&app, &token, game_id, seat, -1, CHANGE).await;
+    assert_eq!(status, StatusCode::OK, "{first:?}");
+    assert_eq!(first["duplicate"], false);
+
+    // Another device of the same account may use the same id: a fresh change, applied.
+    let (_, other_token) = paired_device(&app, &session, "198.51.102.10").await;
+    let (status, second) = change(&app, &other_token, game_id, seat, -1, CHANGE).await;
+    assert_eq!(status, StatusCode::OK, "{second:?}");
+    assert_eq!(second["duplicate"], false);
+    assert_eq!(second["game"]["players"][0]["life"], 38);
+    assert_eq!(LifeEvent::find().count(&app.state.db).await.unwrap(), 2);
+
+    // The first device reusing it on another game: 422 with its code, nothing applied.
+    let (_, other_game) = start(&app, &token, json!({ "player_count": 2 })).await;
+    let (status, reused) = change(
+        &app,
+        &token,
+        id(&other_game["game"]),
+        id(&other_game["game"]["players"][0]),
+        -1,
+        CHANGE,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reused["code"], "change_id_reused");
+    assert_eq!(LifeEvent::find().count(&app.state.db).await.unwrap(), 2);
+
+    // The race the game lock can't serialise (two games, one device, one id): the loser's
+    // insert hits the unique index and is that same contracted refusal, never a 500.
+    let remembered = LifeDeviceChange::find()
+        .all(&app.state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let err = crate::life_devices::changes::insert_on(
+        &app.state.db,
+        crate::life_devices::changes::NewChange {
+            device_id: remembered.device_id,
+            change_id: CHANGE,
+            session_id: remembered.session_id,
+            player_id: remembered.player_id,
+            event_id: remembered.event_id,
+        },
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            crate::error::AppError::CodedValidation {
+                code: "change_id_reused",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_change_id_is_forgotten_after_its_retention_and_pruned() {
+    use crate::entities::life_device_change;
+    use crate::life_devices::CHANGE_RETENTION;
+    use sea_orm::{ColumnTrait, QueryFilter};
+
+    let app = device_app().await;
+    let (_, token, game) = setup(&app, "ldg-retain@example.com", "198.51.102.11").await;
+    let game_id = id(&game);
+    let seat = id(&game["players"][0]);
+    let expired = chrono::Utc::now() - CHANGE_RETENTION - chrono::Duration::minutes(1);
+    let backdate = |change_id: &'static str| {
+        let db = app.state.db.clone();
+        async move {
+            let row = LifeDeviceChange::find()
+                .filter(life_device_change::Column::ChangeId.eq(change_id))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut row: life_device_change::ActiveModel = row.into();
+            row.created_at = Set(expired);
+            row.update(&db).await.unwrap();
+        }
+    };
+
+    // Past its retention, a resent id is a fresh change: applied again, one row remembered.
+    let (_, first) = change(&app, &token, game_id, seat, -1, "retained-0001").await;
+    assert_eq!(first["duplicate"], false);
+    backdate("retained-0001").await;
+    let (status, again) = change(&app, &token, game_id, seat, -1, "retained-0001").await;
+    assert_eq!(status, StatusCode::OK, "{again:?}");
+    assert_eq!(again["duplicate"], false);
+    assert_ne!(again["event_id"], first["event_id"]);
+    assert_eq!(again["game"]["players"][0]["life"], 38);
+    assert_eq!(LifeEvent::find().count(&app.state.db).await.unwrap(), 2);
+    let rows = LifeDeviceChange::find()
+        .filter(life_device_change::Column::ChangeId.eq("retained-0001"))
+        .count(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+
+    // The prune deletes an expired row and keeps a fresh one.
+    change(&app, &token, game_id, seat, -1, "expiring-0001").await;
+    backdate("expiring-0001").await;
+    let pruned = crate::devices::prune::run(&app.state.db).await.unwrap();
+    assert_eq!(pruned.life_changes_deleted, 1);
+    let left: Vec<String> = LifeDeviceChange::find()
+        .all(&app.state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.change_id)
+        .collect();
+    assert_eq!(left, vec!["retained-0001".to_string()]);
 }

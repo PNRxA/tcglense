@@ -68,6 +68,14 @@ pub struct NewChange<'a> {
 }
 
 /// Remember an applied change, on the transaction that applied it.
+///
+/// The lookup in [`find_on`] is serialised only by the *game's* write lock, while the unique
+/// index is `(device_id, change_id)` across every game. So two concurrent requests from one
+/// device that reuse a `change_id` on two different games (Postgres, or several instances) can
+/// both miss in [`find_on`]; the loser's insert then hits the unique index. That is exactly the
+/// contracted `422 change_id_reused` (a same-game retry is serialised by the game lock and
+/// answers `duplicate`), so the violation is mapped to it here — the caller's transaction is
+/// dropped on the error, rolling the life change back, so nothing is applied twice.
 pub async fn insert_on<C: ConnectionTrait>(
     db: &C,
     change: NewChange<'_>,
@@ -83,8 +91,23 @@ pub async fn insert_on<C: ConnectionTrait>(
         ..Default::default()
     }
     .insert(db)
-    .await?;
+    .await
+    .map_err(|err| {
+        if crate::db::is_unique_violation(&err) {
+            change_id_reused()
+        } else {
+            AppError::from(err)
+        }
+    })?;
     Ok(())
+}
+
+/// The contracted refusal of a `change_id` this device already used for another game or seat.
+pub fn change_id_reused() -> AppError {
+    AppError::CodedValidation {
+        code: "change_id_reused",
+        message: "this change_id was already used for another game or seat".to_string(),
+    }
 }
 
 /// Delete every remembered change past its retention (the device prune).

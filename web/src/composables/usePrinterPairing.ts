@@ -1,6 +1,7 @@
 import type { Printer } from '@/lib/api'
 import { useApprovePairingMutation, usePairingPreviewQuery } from '@/composables/printerQueries'
 import { MAX_DEVICE_NAME, useDevicePairing } from '@/composables/useDevicePairing'
+import { PAIRING_CODE_NOT_FOUND } from '@/lib/printers'
 
 /** Default name offered for a new printer. */
 export const DEFAULT_PRINTER_NAME = 'Token printer'
@@ -11,6 +12,7 @@ export const MAX_PRINTER_NAME = MAX_DEVICE_NAME
 export function usePrinterPairing() {
   return useDevicePairing<Printer>({
     defaultName: DEFAULT_PRINTER_NAME,
+    notFoundMessage: PAIRING_CODE_NOT_FOUND,
     usePreview: usePairingPreviewQuery,
     useApprove: useApprovePairingMutation,
   })

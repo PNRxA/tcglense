@@ -1,4 +1,5 @@
 import { ApiError, type PrintJobStatus, type Printer } from '@/lib/api'
+import { devicePairingErrorMessage } from '@/lib/devicePairing'
 
 // Presentation rules for the thermal-printer pages — pure, so they're unit-tested apart from
 // the views: job-status chips (design tokens only), last-seen wording, and the readable
@@ -104,15 +105,9 @@ export const PAIRING_CODE_NOT_FOUND =
   'fresh one from the printer — restart it (or wait: it prints a new code when the old one ' +
   'expires) — and enter the new code.'
 
-/** Why a pairing preview/approval failed. */
+/** Why a printer pairing preview/approval failed (the shared wording, the printer's 404). */
 export function pairingErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.status === 404) return PAIRING_CODE_NOT_FOUND
-    if (error.status === 422) return error.message
-    if (error.status === 429) return 'Too many attempts — wait a minute and try again.'
-    return error.message || 'Something went wrong. Please try again.'
-  }
-  return 'Something went wrong. Please try again.'
+  return devicePairingErrorMessage(error, PAIRING_CODE_NOT_FOUND)
 }
 
 /** Why cancelling a job failed (409: the printer already claimed it). */

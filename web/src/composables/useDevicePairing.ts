@@ -4,7 +4,7 @@ import type { UseMutationReturnType, UseQueryReturnType } from '@tanstack/vue-qu
 import type { Ref } from 'vue'
 import { isPairingCodeShaped, normalizePairingCode, type ApiError } from '@/lib/api'
 import type { PairingPreview } from '@/lib/api/generated'
-import { pairingErrorMessage } from '@/lib/printers'
+import { devicePairingErrorMessage } from '@/lib/devicePairing'
 
 /** The API's device-name limit (every kind). */
 export const MAX_DEVICE_NAME = 40
@@ -13,6 +13,8 @@ export const MAX_DEVICE_NAME = 40
 export interface DevicePairingKind<Device> {
   /** The name offered for a new device. */
   defaultName: string
+  /** The 404 (unknown / expired / used code) wording: where this kind's fresh code comes from. */
+  notFoundMessage: string
   /** Its preview query, keyed by the code being checked. */
   usePreview: (
     code: Ref<string>,
@@ -44,7 +46,9 @@ export function useDevicePairing<Device>(kind: DevicePairingKind<Device>) {
   const approve = kind.useApprove()
 
   const previewError = computed(() =>
-    preview.error.value ? pairingErrorMessage(preview.error.value) : null,
+    preview.error.value
+      ? devicePairingErrorMessage(preview.error.value, kind.notFoundMessage)
+      : null,
   )
 
   watch(code, (value) => {
@@ -82,7 +86,7 @@ export function useDevicePairing<Device>(kind: DevicePairingKind<Device>) {
     try {
       paired.value = await approve.mutateAsync({ code: code.value, name: trimmedName.value })
     } catch (err) {
-      approveError.value = pairingErrorMessage(err)
+      approveError.value = devicePairingErrorMessage(err, kind.notFoundMessage)
     }
   }
 

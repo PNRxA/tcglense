@@ -1,7 +1,9 @@
 //! The paired devices: resolving a device's token, the owner's list / rename / unpair, and
-//! the password-reset sweep. **Every query names its kind** — a printer list never shows a
+//! the password-reset sweep. **Every lookup names its kind** — a printer list never shows a
 //! life counter, a life counter's token never resolves on a printer route, an id of one
-//! kind is a 404 on the other's management routes. Nothing outside `crate::devices` queries
+//! kind is a 404 on the other's management routes. The deliberate exceptions: the
+//! password-reset sweep (`revoke_all_for_user`, every kind by design) and `unpair`'s deletes
+//! keyed by a device id it has already kind-checked. Nothing outside `crate::devices` queries
 //! these tables (pinned by the source scan in `devices/mod.rs`).
 
 use chrono::Utc;

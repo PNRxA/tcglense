@@ -103,26 +103,42 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
   const finish = useFinishLifeSessionMutation()
   const undo = useUndoLifeEventMutation()
 
-  const taps = useLifeTaps<TapTarget>({
-    key: tapKey,
-    commit: async (target, delta) => {
-      // A background refresh already in flight must not land after this commit's response.
+  /**
+   * Live-game writes in flight. Every write on the open game — a tap commit, a correction, an
+   * undo, a finish — goes through {@link guarded}: the background refresh stays off while any
+   * runs, and a read already in flight is cancelled first, so a read answered before the write
+   * can never land after its response and resurrect the old state (`lib/lifeLiveRefresh.ts`).
+   */
+  const writing = ref(0)
+  async function guarded<T>(write: () => Promise<T>): Promise<T> {
+    writing.value++
+    try {
       await queryClient.cancelQueries({
         queryKey: ['life-session', game.value, sessionId.value],
       })
-      return adjust.mutateAsync({
-        game: game.value,
-        sessionId: sessionId.value,
-        playerId: target.playerId,
-        change: {
-          delta,
-          ...(target.counter ? { counter: target.counter } : {}),
-          ...(target.sourcePlayerId !== undefined
-            ? { source_player_id: target.sourcePlayerId }
-            : {}),
-        },
-      })
-    },
+      return await write()
+    } finally {
+      writing.value--
+    }
+  }
+
+  const taps = useLifeTaps<TapTarget>({
+    key: tapKey,
+    commit: (target, delta) =>
+      guarded(() =>
+        adjust.mutateAsync({
+          game: game.value,
+          sessionId: sessionId.value,
+          playerId: target.playerId,
+          change: {
+            delta,
+            ...(target.counter ? { counter: target.counter } : {}),
+            ...(target.sourcePlayerId !== undefined
+              ? { source_player_id: target.sourcePlayerId }
+              : {}),
+          },
+        }),
+      ),
   })
 
   // A paired life-counter device can change this game, so the open game re-reads itself —
@@ -132,7 +148,7 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
       devicesEnabled: devicesEnabled.value,
       active: isActive.value,
       pending: taps.hasPending.value,
-      committing: taps.isCommitting.value,
+      committing: taps.isCommitting.value || writing.value > 0,
     })
   })
 
@@ -221,12 +237,14 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
     // A delta already sent for this seat is applied relative to the server's total, so letting it
     // land after the absolute correction would move the number the user just set.
     await taps.commit(target)
-    await adjust.mutateAsync({
-      game: game.value,
-      sessionId: sessionId.value,
-      playerId,
-      change: { life },
-    })
+    await guarded(() =>
+      adjust.mutateAsync({
+        game: game.value,
+        sessionId: sessionId.value,
+        playerId,
+        change: { life },
+      }),
+    )
   }
 
   /**
@@ -236,11 +254,13 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
    */
   async function finishGame(winnerPlayerId: number | null) {
     await taps.flush()
-    await finish.mutateAsync({ game: game.value, sessionId: sessionId.value, winnerPlayerId })
+    await guarded(() =>
+      finish.mutateAsync({ game: game.value, sessionId: sessionId.value, winnerPlayerId }),
+    )
   }
 
   async function undoEvent(eventId: number) {
-    await undo.mutateAsync({ game: game.value, sessionId: sessionId.value, eventId })
+    await guarded(() => undo.mutateAsync({ game: game.value, sessionId: sessionId.value, eventId }))
   }
 
   /** The newest recorded change, which is the one an "Undo" button should offer. */

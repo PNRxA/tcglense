@@ -1156,8 +1156,8 @@ rules in `invariants.md` § Thermal printers):
 ## Life-counter devices
 
 `LIFE_DEVICES_ENABLED` pairs a physical life counter (a small table device with a knob — the
-reference is the M5Stack Dial) to an account so it can list, start, read and change the
-account's life-counter games. It is the second **paired-device kind** after the thermal printer
+reference is the Guition JC3636K718C knob display: a round touch screen, a knob that only
+turns) to an account so it can list, start, read and change the account's life-counter games. It is the second **paired-device kind** after the thermal printer
 (rules in `invariants.md` § Life-counter devices, wire contract in `api-contracts.md`). The
 calls made, and what each costs:
 
@@ -1170,8 +1170,18 @@ calls made, and what each costs:
   machinery or forced it generic over two entity types. The cost: every query must name its
   kind, or a printer list shows a life counter and a life token resolves on a printer route —
   answered three ways at once: a per-kind token prefix checked before any lookup, `kind` in every
-  predicate of the one module that queries the tables (`devices/`), and a source-scan test that
-  fails on a query anywhere else; plus cross-kind security tests.
+  lookup that resolves or lists a device, pairing or code in the one module that queries the
+  tables (`devices/`), and a source-scan test that fails on a query anywhere else; plus
+  cross-kind security tests. The deliberate exceptions are the every-kind sweeps (the password
+  reset's `store::revoke_all_for_user`, `prune::run`) and deletes keyed by a device id `unpair`
+  has already kind-checked — a reset must unpair every kind.
+- **A `change_id` reused on two games at once is caught by the unique index, not a lock.** The
+  `change_id` lookup runs under the *game's* write lock, but the index is `(device_id,
+  change_id)` across every game, so two concurrent requests from one device reusing an id on
+  two games (Postgres, or several instances) can both miss the lookup. Rather than take a
+  per-device lock on every tap, the loser's unique violation is mapped to the contracted `422
+  change_id_reused` (`life_devices::changes::insert_on`) after its transaction rolls back —
+  nothing is applied twice; only the error shape needed fixing.
 - **The version is a content digest, not `updated_at` or the newest event id.** A device must
   tell "changed" from "unchanged" across instances. `updated_at` ties and skews between
   instances and moves on edits the device doesn't show (commander damage); the newest event id

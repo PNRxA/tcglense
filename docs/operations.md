@@ -661,8 +661,8 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `docs/api-contracts.md` § *Thermal printers API contract*; rules: `docs/invariants.md`
   § Thermal printers),
   `LIFE_DEVICES_ENABLED` (`false`; turn on **life-counter devices** — a small table device with
-  a knob, such as the M5Stack Dial running the `PNRxA/tcglense-life-counter-firmware`
-  firmware, paired to an account with a code it shows, which then lists, starts, reads
+  a knob, such as the Guition JC3636K718C knob display (round touch screen, turn-only knob)
+  running the `PNRxA/tcglense-life-counter-firmware` firmware, paired to an account with a code it shows, which then lists, starts, reads
   (long poll) and changes the life totals of that account's life-counter games. Adds the
   `/api/life-devices…` routes (pairing and device management session-only, all out of the
   OpenAPI spec) and the device protocol under `/api/life-devices/device/…` (the device's
