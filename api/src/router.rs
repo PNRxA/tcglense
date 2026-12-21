@@ -31,10 +31,11 @@ use crate::{
             username_available, verify_email,
         },
         binders::{
-            arrange_binder, binders_containing_card, clear_binder_reservation,
-            clear_binder_reservations, create_binder, delete_binder, fill_binder_reservations,
-            get_binder, import_binder, list_binders, move_binder_card, place_binder_cards,
-            preview_binder_import, remove_binder_card, reserve_binder_slots, update_binder,
+            add_binder_gaps_to_wishlist, arrange_binder, binder_gaps_buy_list,
+            binders_containing_card, clear_binder_reservation, clear_binder_reservations,
+            create_binder, delete_binder, fill_binder_reservations, get_binder, import_binder,
+            list_binders, move_binder_card, place_binder_cards, preview_binder_import,
+            remove_binder_card, reserve_binder_slots, update_binder,
         },
         cache::{
             conditional_request_layer, no_store_layer, public_cache_layer,
@@ -717,6 +718,17 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/binders/{game}/{binder_id}/reservations/fill",
             post(fill_binder_reservations),
+        )
+        // The gaps the collection can't fill: their shopping list (the shared `BuyList` rows,
+        // Analytics class by path) and adding them to the wish list (Import class by path). Both
+        // static segments win over `{position}`, like `fill`.
+        .route(
+            "/api/binders/{game}/{binder_id}/reservations/buy-list",
+            get(binder_gaps_buy_list),
+        )
+        .route(
+            "/api/binders/{game}/{binder_id}/reservations/wishlist",
+            post(add_binder_gaps_to_wishlist),
         )
         .route(
             "/api/binders/{game}/{binder_id}/reservations/{position}",

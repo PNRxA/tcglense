@@ -40,6 +40,13 @@ const props = defineProps<{
   disabled: boolean
   /** Ranked visual matches from the last capture — their art backs the name corrector. */
   candidates: ScanCandidate[]
+  /** `absolute` (default): the steppers are the holding's total, `owned` what it was.
+   * `additive`: they are copies to put in now (a binder or deck destination). */
+  countMode?: 'absolute' | 'additive'
+  /** How the baseline reads beside a stepper: "had" (collection) or "wanted" (wish list). */
+  baselineWord?: string
+  /** The confirm button's label ("Add card", "Place in binder", …). */
+  confirmLabel?: string
 }>()
 
 const emit = defineEmits<{
@@ -113,6 +120,8 @@ const deltaIcon = computed(() => {
 const FOIL_ACCENT = 'bg-foil/10 text-foil ring-foil/30'
 const REGULAR_ACCENT = 'bg-primary/10 text-primary ring-primary/20'
 
+const absolute = computed(() => props.countMode !== 'additive')
+
 const rows = computed(() => [
   {
     key: 'quantity' as const,
@@ -160,7 +169,10 @@ const rows = computed(() => [
 
       <div class="min-w-0 space-y-3">
         <div>
-          <p class="text-muted-foreground text-xs">
+          <p v-if="match.source === 'manual'" class="text-muted-foreground text-xs">
+            Picked by name
+          </p>
+          <p v-else class="text-muted-foreground text-xs">
             Read as “<span class="font-medium">{{ match.ocrName }}</span
             >”
           </p>
@@ -222,7 +234,8 @@ const rows = computed(() => [
           {{ deltaSummary }}
         </p>
 
-        <!-- Copies to keep in the collection (absolute; defaults to what you owned + 1). -->
+        <!-- Absolute: copies to keep in the holding (defaults to what you had + 1). Additive:
+           copies to put in the binder/deck now (defaults to the one scanned). -->
         <div class="space-y-1.5">
           <div
             v-for="row in rows"
@@ -233,8 +246,8 @@ const rows = computed(() => [
             <span class="flex items-center gap-1.5 text-sm">
               <component :is="row.icon" v-if="row.icon" class="size-3.5" aria-hidden="true" />
               {{ row.label }}
-              <span v-if="ready && row.was > 0" class="text-muted-foreground text-xs"
-                >(had {{ row.was }})</span
+              <span v-if="absolute && ready && row.was > 0" class="text-muted-foreground text-xs"
+                >({{ baselineWord ?? 'had' }} {{ row.was }})</span
               >
               <!-- The summary above already states the change in words, so this is the
                  visual echo on the row it belongs to, not a second announcement. -->
@@ -297,7 +310,7 @@ const rows = computed(() => [
               @click="emit('confirm')"
             >
               <Check class="size-4" aria-hidden="true" />
-              Add card
+              {{ confirmLabel ?? 'Add card' }}
             </Button>
             <Button
               variant="ghost"

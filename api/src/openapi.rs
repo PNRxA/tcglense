@@ -305,6 +305,8 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         crate::handlers::binders::clear_binder_reservations,
         crate::handlers::binders::reserve_binder_slots,
         crate::handlers::binders::fill_binder_reservations,
+        crate::handlers::binders::binder_gaps_buy_list,
+        crate::handlers::binders::add_binder_gaps_to_wishlist,
         // --- Tools: the life counter (tracked games, seats, life history, deck records) ---
         crate::handlers::tools::life::list_sessions,
         crate::handlers::tools::life::create_session,

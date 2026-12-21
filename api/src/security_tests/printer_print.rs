@@ -424,7 +424,7 @@ async fn with_the_flag_off_the_print_routes_and_tools_do_not_exist() {
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(!names.contains(&"print_card") && !names.contains(&"list_printers"));
-    assert_eq!(names.len(), 100);
+    assert_eq!(names.len(), 105);
     let (status, _, body) = send(
         &app,
         legacy(

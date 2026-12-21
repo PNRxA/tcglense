@@ -37,4 +37,26 @@ describe('scan preferences store', () => {
     await nextTick()
     expect(localStorage.getItem('tcglense_scan_auto_scroll_review')).toBe('1')
   })
+
+  it('defaults the destination to the collection', () => {
+    expect(useScanPreferencesStore().destination()).toEqual({ kind: 'collection' })
+  })
+
+  it('remembers the last destination as its key', async () => {
+    const prefs = useScanPreferencesStore()
+    prefs.setDestination({ kind: 'binder', binderId: 4, gapsOnly: true })
+    await nextTick()
+    expect(localStorage.getItem('tcglense_scan_destination')).toBe('binder:4:gaps')
+    setActivePinia(createPinia())
+    expect(useScanPreferencesStore().destination()).toEqual({
+      kind: 'binder',
+      binderId: 4,
+      gapsOnly: true,
+    })
+  })
+
+  it('reads a garbled stored destination as the collection', () => {
+    localStorage.setItem('tcglense_scan_destination', 'binder:nope')
+    expect(useScanPreferencesStore().destination()).toEqual({ kind: 'collection' })
+  })
 })

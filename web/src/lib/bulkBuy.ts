@@ -123,6 +123,27 @@ export function decklistText(cards: BuyListCard[]): string {
   return [...byName].map(([name, qty]) => `${qty} ${name}`).join('\n')
 }
 
+// The whole list as plain text, store-less (the dialog's standalone "Copy list"): one line per
+// card printing and finish in the app's own text-list grammar — `{qty} Name (SET) number`,
+// the foil copies a second line tagged ` *F*` — exactly the card `.txt` export's line
+// (`api/src/handlers/shared/card_export.rs` `text_row`, read back by
+// `collection_import/text_list.rs`), so a paste names the exact printing and re-imports.
+// Sealed products follow as `{qty} Name` (both finishes merged; the grammar has no product
+// key). Rows are kept in the list's order; zero-copy rows are skipped.
+export function buyListText(list: Pick<BuyList, 'cards' | 'products'>): string {
+  const lines: string[] = []
+  for (const card of list.cards) {
+    const printing = `${card.name} (${card.set_code.toUpperCase()}) ${card.collector_number}`
+    if (card.quantity > 0) lines.push(`${card.quantity} ${printing}`)
+    if (card.foil_quantity > 0) lines.push(`${card.foil_quantity} ${printing} *F*`)
+  }
+  for (const product of list.products) {
+    const qty = copies(product)
+    if (qty > 0) lines.push(`${qty} ${product.name}`)
+  }
+  return lines.join('\n')
+}
+
 // How many card rows TCGplayer receives by exact product id versus by name, and how many
 // the URL budget left off — said beside the button so neither is a surprise on the page.
 export function massEntryNote(list: BuyList, link: MassEntryLink): string {

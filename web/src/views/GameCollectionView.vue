@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LayoutGrid, ScanLine } from '@lucide/vue'
+import { LayoutGrid } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
@@ -15,6 +15,7 @@ import CollectionSettingsMenu from '@/components/collection/CollectionSettingsMe
 import CollectionSignInPrompt from '@/components/collection/CollectionSignInPrompt.vue'
 import CollectionImportControls from '@/components/collection/CollectionImportControls.vue'
 import QuickAddBox from '@/components/collection/QuickAddBox.vue'
+import ScanCardsLink from '@/components/collection/ScanCardsLink.vue'
 import SetsScopeToggle from '@/components/collection/SetsScopeToggle.vue'
 import HoldingBreakdownPanel from '@/components/holdings/HoldingBreakdownPanel.vue'
 import ProductHoldingSection from '@/components/products/ProductHoldingSection.vue'
@@ -244,14 +245,7 @@ function fetchValueHistory(range: PriceRange) {
               Quick add a card
             </p>
             <QuickAddBox :game="game" />
-            <RouterLink
-              to="/scan"
-              :class="buttonVariants({ variant: 'outline', size: 'sm' })"
-              class="mt-2 inline-flex"
-            >
-              <ScanLine />
-              Scan cards with your camera
-            </RouterLink>
+            <ScanCardsLink :destination="{ kind: 'collection' }" class="mt-2 inline-flex" />
           </div>
           <div>
             <p class="text-muted-foreground mb-1.5 text-xs font-medium tracking-wide uppercase">

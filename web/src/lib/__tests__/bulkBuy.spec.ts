@@ -6,6 +6,7 @@ import {
   MTG_MATE_DECKLIST_URL,
   bulkBuyOptionsFor,
   buyListSummary,
+  buyListText,
   decklistText,
   massEntryNote,
   massEntryRow,
@@ -214,5 +215,48 @@ describe('bulkBuyOptionsFor', () => {
       'TCGplayer',
       'MTG Mate',
     ])
+  })
+})
+
+// The standalone "Copy list": the card `.txt` export's own line (`text_row` in
+// `api/src/handlers/shared/card_export.rs`), so a paste names the exact printing and
+// re-imports through the text-list grammar.
+describe('buyListText', () => {
+  it('writes one line per printing and finish, the foil copies tagged *F*', () => {
+    const text = buyListText(
+      list([
+        card({ quantity: 2, foil_quantity: 1 }),
+        card({
+          name: 'Arcane Signet',
+          set_code: 'eld',
+          collector_number: '331',
+          quantity: 0,
+          foil_quantity: 3,
+        }),
+        card({ name: 'Lightning Bolt', set_code: '2x2', collector_number: '117', quantity: 4 }),
+      ]),
+    )
+    expect(text).toBe(
+      '2 Sol Ring (CMM) 410\n' +
+        '1 Sol Ring (CMM) 410 *F*\n' +
+        '3 Arcane Signet (ELD) 331 *F*\n' +
+        '4 Lightning Bolt (2X2) 117',
+    )
+  })
+
+  it('upper-cases the set code and keeps the collector number as printed', () => {
+    expect(buyListText(list([card({ set_code: 'plst', collector_number: 'XLN-217' })]))).toBe(
+      '1 Sol Ring (PLST) XLN-217',
+    )
+  })
+
+  it('follows the cards with sealed products as quantity + name, both finishes merged', () => {
+    const text = buyListText(list([card()], [product({ quantity: 1, foil_quantity: 1 })]))
+    expect(text).toBe('1 Sol Ring (CMM) 410\n2 Bloomburrow Play Booster Box')
+  })
+
+  it('skips zero-copy rows and is empty for an empty list', () => {
+    expect(buyListText(list([]))).toBe('')
+    expect(buyListText(list([card({ quantity: 0 })], [product({ quantity: 0 })]))).toBe('')
   })
 })

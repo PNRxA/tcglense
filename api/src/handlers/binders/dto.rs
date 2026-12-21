@@ -199,6 +199,25 @@ pub struct FillBinderReservationsResponse {
     pub binder: BinderDetail,
 }
 
+/// The result of adding a binder's gaps to the wish list
+/// (`POST …/reservations/wishlist`): for each printing with gaps to buy (every reserved slot
+/// whose card still exists, minus — in a linked binder — the ones the collection can fill now),
+/// the wish list is raised to want **at least** that many copies of it (regular and foil
+/// together), the shortfall added as regular copies. Repeating it adds nothing.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct BinderGapsToWishlistResponse {
+    /// Copies added to the wish list (all regular).
+    pub added: i64,
+    /// Distinct printings whose wanted count rose.
+    pub cards_added: i64,
+    /// Gap copies the wish list already wanted, so nothing was added for them.
+    pub already_wanted: i64,
+    /// Gaps left out because the collection can fill them now (`POST …/reservations/fill`);
+    /// always `0` in a standalone binder.
+    pub skipped_fillable: i64,
+}
+
 /// The result of reserving slots by hand: the slots reserved (in request order) and the binder
 /// as it now stands. A reservation is not a copy, so nothing is ever added to the collection.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -334,6 +353,13 @@ pub struct PlaceBinderCardsRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub add_to_collection: Option<bool>,
+    /// `true`: fill reserved gaps only — each copy lands on the first still-unclaimed slot
+    /// reserved for its printing (a foil-★ for its base's), never on a free slot. Items may not
+    /// carry a `position` (`422`), and an item no reserved slot waits for refuses the whole
+    /// request (`422`, code `no_reserved_gap`). Default `false`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub reserved_only: Option<bool>,
 }
 
 /// One slot to reserve: the card (external id) of the binder's game the gap waits for, and

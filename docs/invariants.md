@@ -101,11 +101,12 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the one hundred (or, with printers on, one hundred and two) MCP tools can read and write (read — the collection and wish list, cards and
+  the one hundred and five (or, with printers on, one hundred and seven) MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history and how much of each precon the
   collection already holds, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
-  versions), deck analysis, comparisons, needed cards and buy lists, the user's username, handle and display currency (never the
+  versions), deck analysis, comparisons, needed cards and buy lists, the user's binders (their
+  cards, gaps — reserved empty pockets — and which binder holds a card), the user's username, handle and display currency (never the
   email), what the user shares publicly, other players' **public**
   profiles, lists and decks by handle (and their analysis), the card catalog (full card
   detail, sets, its keyword glossary, Comprehensive Rules and release calendar, the format / product-type /
@@ -122,7 +123,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   public deck or a precon to the collection, creating, copying, editing and deleting decks,
   their cards, sections and printings, taking, **restoring (overwriting a deck's cards and
   sections)** and deleting deck snapshots, creating, renaming and deleting deck folders and moving
-  decks between them, **making the collection, wish list or a deck public or private**,
+  decks between them, filling a binder's gaps from the collection and adding a binder's gaps
+  to the wish list, **making the collection, wish list or a deck public or private**,
   starting, updating, finishing and deleting life-counter games and adding, editing, removing
   and reordering their players, creating, editing (finishing / reopening), running and deleting
   leagues — their players, server-drawn pairings, tables (attaching a tracked game links its
@@ -295,14 +297,14 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  one hundred and two tools (one hundred when printers are off — `tool_list_for` drops
-  `list_printers` and `print_card`), forty-six read and fifty-six write: `add_cards`, `remove_cards`,
+  one hundred and seven tools (one hundred and five when printers are off — `tool_list_for` drops
+  `list_printers` and `print_card`), forty-nine read and fifty-eight write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
   `update_deck_section`, `delete_deck_section`, `reorder_deck_sections`, `snapshot_deck`,
   `restore_deck_snapshot`, `delete_deck_snapshot`, `create_deck_folder`, `rename_deck_folder`, `delete_deck_folder`, `move_deck_to_folder`, `add_deck_to_collection`,
-  `set_sharing`, `start_life_game`, `change_life`, `undo_life_change`, `finish_life_game`,
+  `fill_binder_gaps`, `add_binder_gaps_to_wish_list`, `set_sharing`, `start_life_game`, `change_life`, `undo_life_change`, `finish_life_game`,
   `update_life_game`, `delete_life_game`, `add_life_player`, `update_life_player`,
   `remove_life_player`, `reorder_life_players`, `create_league`, `update_league`,
   `delete_league`, `add_league_player`, `update_league_player`, `remove_league_player`,
@@ -311,7 +313,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `play_action`, `leave_play_room`, `create_price_alert`, `update_price_alert`,
   `delete_price_alert` and `print_card`; a new write tool must be added to `is_write_tool` (a test pins every
   tool's `readOnlyHint` to that predicate, the write list and its count — a deliberate
-  tripwire at 56 — and which thirty writes are destructive, i.e. delete, overwrite or clear
+  tripwire at 58 — and which thirty writes are destructive, i.e. delete, overwrite or clear
   something stored: `remove_cards`, `change_card_printings` (it removes copies of one printing
   and can delete its row), `remove_products`, `import_collection` (replace mode
   deletes every card the import lacks), `update_deck`, `delete_deck`, `remove_deck_cards`,
@@ -354,7 +356,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `security_tests::mcp_preview_refusals` (every preview-less write tool, the database — and the
   play table — unchanged; `previw` and `null` on a previewable one; `false`/absent still the
   real write; the read-only refusal first). Every read that spends a stricter budget
-  (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list`, `get_shared_cards`,
+  (`get_deck_analysis`, `get_holdings_analysis`, `get_buy_list` — its `binder` source too —
+  `get_shared_cards`,
   `get_buildable_precons`, `get_needed_cards` with a `precon`, `export_holdings`) is still a
   **read** tool.
 - **The user confirms every change — with two owner-approved carve-outs.** The server
@@ -363,7 +366,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   explicit confirmation; preview first where a tool takes `preview: true` — and **every** write
   tool's description but six requires explicit confirmation before each write call, each one
   **ending with** its kind's sentence, which is the one home of what to show.
-  The fourteen previewable tools' sentences (below) tell the assistant to call with
+  The sixteen previewable tools' sentences (below) tell the assistant to call with
   `preview: true` **first**, show the user what the preview returned, then make the real call
   only after explicit confirmation: `add_cards` / `remove_cards` / `change_card_printings` show
   the exact cards (name, set, collector number, quantity, foil, image link) and the preview's
@@ -382,7 +385,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `deleted.card_count`), `add_products` / `remove_products` `PRODUCT_CONFIRMATION` (preview
   first; name, set, quantity, foil or not, "which list", and the preview's counts),
   `add_deck_to_collection` `COLLECTION_ADD_CONFIRMATION` (preview first; which deck or precon,
-  how many cards and copies, and that a second call adds them again); `import_collection`
+  how many cards and copies, and that a second call adds them again); `fill_binder_gaps`
+  `tools::binders::FILL_CONFIRMATION` (preview first; which binder and which cards go into which
+  pockets — the preview's `placed`), `add_binder_gaps_to_wish_list`
+  `tools::binders::WISHLIST_CONFIRMATION` (preview first; which binder and the preview's counts);
+  `import_collection`
   `tools::transfer::COLLECTION_IMPORT_CONFIRMATION` (for pasted content preview first and show
   its counts; a link cannot be previewed, so show the link — either way the source, the pasted
   list's line count, the mode and what it does, and for replace that every card not in the
@@ -440,7 +447,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   exactly the six carved out, the instructions must hold the generic rule, the preview rule and
   both carve-outs' scope sentences in that order before anything else, within
   `INSTRUCTIONS_MAX_CHARS` (3,000 — clients truncate instructions; `tradeoffs.md`), exactly
-  fifty write tools' descriptions must ask for explicit confirmation, and every write tool's
+  fifty-two write tools' descriptions must ask for explicit confirmation, and every write tool's
   description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` and `PLAY_CARVE_OUT` contains "explicit
@@ -478,7 +485,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`the_tool_list_stays_under_its_byte_budget`); `print_tool_sizes` (`#[ignore]`d: `cargo test
   --bin tcglense-api print_tool_sizes -- --ignored --nocapture`) shows where the bytes are. A new
   tool or a longer description that trips the budget trims first and raises it deliberately
-  (250,300 bytes before the diet, 157,908 after, 160,279 with `play_action`'s closed moves — rounded up to 157 KiB — and 172,267 with the twelve league tools, so the budget was raised deliberately to 169 KiB).
+  (250,300 bytes before the diet, 157,908 after, 160,279 with `play_action`'s closed moves — rounded up to 157 KiB — and 172,267 with the twelve league tools, so the budget was raised deliberately to 169 KiB, then to 170 KiB for the two printer tools and to 175 KiB for the five binder tools — 179,028 bytes with them).
 - **A tool definition is prompt text: model-facing words only, each fact once.** The `///` doc
   comments on an MCP input type — its fields, the type and its enum variants — become the
   schema's descriptions, served to the model on every connection: implementer notes (a REST
@@ -493,10 +500,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the real call would, marked `preview: true`.", its phrases pinned by
   `every_previewable_tool_says_so_and_previews_first`. The *why*: `tradeoffs.md`.
 - **A preview is the real call, rolled back — never a second copy of a core** (issue #774).
-  Fourteen write tools take an optional `preview` — `add_cards`, `remove_cards`,
+  Sixteen write tools take an optional `preview` — `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `add_deck_to_collection`,
   `import_collection`, `import_deck`, `add_deck_cards`, `remove_deck_cards`, `move_deck_cards`,
-  `change_deck_card_printings`, `delete_deck_section`, `restore_deck_snapshot` — and with
+  `change_deck_card_printings`, `delete_deck_section`, `restore_deck_snapshot`,
+  `fill_binder_gaps`, `add_binder_gaps_to_wish_list` — and with
   `preview: true` answer the real call's shape plus `preview: true` (the key is absent on a
   real call, `preview::is_false`) with nothing written. One seam, `mcp/tools/preview.rs`: once
   the arguments are checked and the deck loaded, the tool opens **one** transaction
@@ -504,8 +512,10 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`adjust_card_holding_in`, `move_card_holding_in`, `adjust_product_holding_in`,
   `adjust_deck_cards`, `move_deck_card_between_on`, `change_deck_card_printing_on`,
   `create_section_on` — a section an add/move would create is created inside it —
-  `delete_section_on`, `restore_deck_snapshot_on`, `finish_deck_import`, and `deck_detail_on` /
-  `deck_ref_on` for the answer), builds its answer from what they returned and `discard`s the
+  `delete_section_on`, `restore_deck_snapshot_on`, `finish_deck_import`,
+  `binders::fill_reservations_on` — its `begin_binder_write` a savepoint under the preview's
+  transaction — `gaps::wishlist::add_gaps_to_wishlist_in`, and `deck_detail_on` /
+  `deck_ref_on` / `binder_detail` for the answer), builds its answer from what they returned and `discard`s the
   transaction. A core that opens its own transaction opens a **savepoint** under it, so each
   item keeps a real call's atomicity — a refused item rolls back alone, a later item sees an
   earlier one's write (two removals of one card compose, A→B then B→C chains) — and the
@@ -526,7 +536,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`restore_deck_snapshot` omits `undo_snapshot`, `import_deck` answers `deck_id` / `url`
   `null`); a preview is still a write call — refused for a read-only credential by the
   dispatch before its arguments are read, and charging the real call's rate class (Import for
-  the three import-class tools). `preview` on any other write tool, a misspelled flag, or a
+  the three import-class tools and the two binder gap writes). `preview` on any other write tool, a misspelled flag, or a
   non-boolean `preview` is refused by the dispatch with nothing written — never run as the
   real call (`refuse_undeclared_arguments`, above); the instructions say so right after the
   preview rule. A new previewable tool keeps all of that, takes
@@ -535,7 +545,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   / `mcp_preview_decks` (the preview answers what the real call then answers from the same
   state; every table and `updated_at` untouched; no analytics version bumped; no snapshot left
   or pruned; read-only refused; the same rate class). The previewable tools are read off the
-  input schemas (a `preview` property) and pinned at fourteen; each of their descriptions must
+  input schemas (a `preview` property) and pinned at sixteen; each of their descriptions must
   say `preview: true` and end with a closing sentence that asks for the preview first, and no
   other write tool's closing sentence mentions a preview (`server.rs`
   `every_previewable_tool_says_so_and_previews_first`). The instructions state the preview rule
@@ -774,7 +784,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `NeededParams`; with a `precon`, `get_needed_cards` = `collection::buildable_precon_detail_for`
   and `get_buy_list` = `buildable_precon_buy_list_for`, the needed fold with the precon as the
   demand), `get_buildable_precons` = `collection::buildable_precons_body` (the REST ranking's
-  cached bytes, decoded — never a recompute), `find_decks_with_card` = `decks_containing_for`, `get_shared_cards` =
+  cached bytes, decoded — never a recompute), `find_decks_with_card` = `decks_containing_for`,
+  the binder tools = `binders::user_binders`, `load_binder` + `binder_detail` (owner),
+  `binders_containing_for` (`AnyPrinting`), `fill_reservations_on`, `add_gaps_to_wishlist{,_in}`
+  and, as `get_buy_list`'s `binder` source, `binder_gaps_buy_list_for` (§ Binders),
+  `get_shared_cards` =
   `shared_cards_for` (its scope through the core's own `SharedScope::from_parts`, so both-filters
   / empty / over-cap lists are refused by one rule), `copy_deck` = `copy_deck_into_decks` (behind both REST copy routes,
   writing through `insert_deck_with_cards`); `get_deck_analysis`' `legality` kind =
@@ -967,7 +981,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   — only `breakdown`, `value_history`, `value_change`, `movers`, the kinds whose routes are
   Analytics; `summary`, `sets`, `set_drops`, `set_subtypes` and `product_sets` are General as
   on REST), `get_buy_list` (`BUY_LIST` — both REST
-  buy lists are Analytics; its `precon` source too), `get_shared_cards` (`SHARED_CARDS` —
+  buy lists are Analytics; its `precon` and `binder` sources too), `get_shared_cards` (`SHARED_CARDS` —
   `…/shared-cards` is Analytics, while the `get_needed_cards` list it sits beside is General, as
   on REST), `get_buildable_precons` and `get_needed_cards` **with a `precon`** (`BUILDABLE` —
   the `…/buildable/…` routes are Analytics; the same tool without `precon` stays General) and `export_holdings` (`HOLDINGS_EXPORT` — every page, as every REST
@@ -976,8 +990,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   charges `/import`, `/import/csv` and `/import/text` alike), `import_deck` (`DECK_IMPORT`) and
   `create_deck` **with `from_opening`** (`OPENING_DECK` — the REST `…/from-opening` save is
   Import; `create_deck` otherwise, `from_precon` included, matches General routes and charges
-  nothing) and `print_card` (`PRINT` — the REST card print is Import; `list_printers` charges
-  nothing).
+  nothing), `print_card` (`PRINT` — the REST card print is Import; `list_printers` charges
+  nothing) and the binder gap writes `fill_binder_gaps` (`BINDER_FILL`) and
+  `add_binder_gaps_to_wish_list` (`BINDER_WISHLIST`), previews included — the REST
+  `…/reservations/{fill,wishlist}` are Import; the binder reads match General routes and
+  charge nothing.
   `get_import_job`, `export_deck`, `copy_deck` and the deck reads match General routes and
   charge nothing. The charge comes after the
   argument-shape checks, before `load_deck` or any other DB work — so a refused call is
@@ -1516,6 +1533,47 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   landing (`PublicCollectionView`) renders them through the shared `ProductHoldingSection`
   (public mode = a `handle` prop) and the read-only `PublicProductBrowseView` (a `readonly`
   `ProductGrid`, owner's counts as a static badge).
+- **The scanner writes through one destination seam** (`web/src/composables/scan/`): the
+  session (`useScanSession`) owns the rapid-add rhythm — a match is tentative until the next
+  scan, Stop, navigation or page-hide commits it, one shared in-flight commit, a failed save
+  keeps the match on screen — and asks the active **writer** (`ScanWriter`: `mode` + `commit`
+  → a `ScanReceipt`) for the one write; `useScanTargets` builds every writer at setup and picks
+  one off the destination key (`lib/scanDestination.ts`: `collection` · `wishlist` ·
+  `binder:<id>` · `binder:<id>:gaps` · `deck:<id>`, the `?to=` deep link — built elsewhere only
+  through `scanRoute` / `ScanCardsLink`, always explicit (`?to=collection` too) — and the
+  remembered `scanPreferences` value, which only a bare `/scan` resumes: any present `?to=`
+  wins; anything malformed — or a binder/deck the loaded list lacks — is the collection, the
+  session falling back to it whenever that is so and nothing is locked, **without** committing
+  to the gone place: the tentative card stays and commits to the collection, with a notice). The twin surfaces
+  are **one** writer parametrized by surface (`holdingsWriter.ts`, each surface's own
+  `makeHoldingQueries` entry query + set mutation — never a copy of the other's path),
+  `absolute` counts (owned + the scanned copy), Undo = the counts from before the write. A
+  binder (`binderWriter.ts`) and a deck (`deckWriter.ts`) are `additive` (copies to put in
+  now): a binder placement is **position-less** — the server's rule picks each slot (the card's
+  reserved gap first, else the lowest free slot), never a client copy — one request per finish
+  (so `added_to_collection` is attributable; a refused second finish rolls the first back, and
+  what that rollback can't reverse comes back as its own receipt on the error —
+  `ScanCommitError.landed` — which the session logs, so Undo reaches it, and counts as written),
+  gaps-only mode sends `reserved_only` (a card with no gap waiting is `no_reserved_gap`, kept
+  tentative); its Undo re-reads the binder, removes exactly the slots it filled that still hold
+  that copy (others left and reported), takes the copies it added back out of the collection
+  (the additive adjust) for a finish whose slots all came out, and re-reserves each slot that
+  was a gap before the write (explicit position, the gap's own card). A deck add files through
+  the deck add box's own section rule (`'auto'` = `automaticDeckSection`, no safe bucket =
+  `needs_section`, never a guess) via `useSetDeckCardMutation` (its `invalidateDeck` covers the
+  analysis family), each commit and Undo from a fresh read: commit writes now + added, Undo now
+  − added (floored). Every log entry keeps its receipt and destination, so it is undone where it
+  went even after a destination switch; a switch to another place first commits the tentative
+  card to the old one (a failed save leaves the destination unchanged). A server refusal that
+  names its reason is `refused` (shown with that reason), only a transport/5xx failure `failed`
+  (`scan/types.ts` `scanWriteError`). A linked binder's "add to both" yes resends only the
+  refused card and counts — any change to the panel drops the question. The add-by-name box
+  follows the destination: the twin surfaces through its own dialog (`list`; its saves reported
+  through the `reportSaved` callback with the list written to, logged against that list even
+  when it lands after a destination change unmounted the box), a binder/deck through
+  `pickOnly` — a picked name starts a tentative match in the review panel, the same
+  commit/undo path, the term cleared only once the session accepts it; it never writes to the
+  collection while another destination is chosen.
 - **"What can I build" is a collection analytics read over the precon catalog** (issue #762,
   `handlers/collection/buildable/`): `GET /api/collection/{game}/buildable/precons` ranks the
   game's precons by how much of each the caller's collection holds; `…/{slug}` and
@@ -2420,6 +2478,45 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   confirms first; the detail is `staleTime: 0`, so a collection edit elsewhere refreshes it,
   and an in-app collection card write (`holdingQueries.ts`) marks every detail stale — the card
   modal edits the collection with the binder page open.
+- **The gaps to buy are one definition** (`binders/gaps/mod.rs` `gaps_to_buy`): every
+  reservation whose card resolves (an orphan is skipped, as the fill skips it) **minus, in a
+  linked binder, exactly the gaps the fill could fill now** — the gaps with a `fill_copy`, read
+  through the fill's own `fillable_slots` over `gaps_of` (unlocked), never a second cover: you
+  don't buy what you own; a standalone binder never reads the collection, so all its resolvable
+  gaps. They fold per reserved printing (the reservation's stored grid row, so a ★'s gap is its
+  base's) into a copy count, in display order of each printing's first gap (`display_order`:
+  cover first). Two readers, both `load_binder` first (foreign/unknown/other-game = the one 404)
+  and neither writing the binder (its `updated_at` never moves): **the gaps' shopping list**
+  (`GET …/{binder_id}/reservations/buy-list`, `binders/gaps/buy_list.rs`, `AuthUser`, per-user
+  **Analytics** class) — the shared `BuyList` through `card_row_from_model` + `cap_rows` (one row
+  per printing, `quantity` = its gaps, `foil_quantity` 0 — a gap has no finish — `products`
+  empty, the 500-row cap and `truncated` as every buy list; § External ids) — and **adding them
+  to the wish list** (`POST …/{binder_id}/reservations/wishlist`, `binders/gaps/wishlist.rs`,
+  `WritableUser`, per-user **Import** class): "raise to at least" — per printing the wish list
+  is made to want at least its gap count (regular + foil wanted together), only the shortfall
+  added, as **regular** copies, so a repeat adds nothing (`already_wanted` /
+  `skipped_fillable` on the wire). It writes through the wish list's own additive engine
+  (`holdings_adjust::apply_delta_in` on `wishlist_items`, never a hand-rolled row write) in one
+  transaction, cards ascending by internal id, committed only when a copy was added (else
+  rolled back), then pays the adjust's side effect (`bump_surface_holdings(Wishlist, …)`) —
+  the core `add_gaps_to_wishlist_in` takes the caller's connection and owes neither commit nor
+  bump, so a preview can run it on a rolled-back transaction. Because it reads before it
+  writes, its first statement takes the per-account lock (`auth::refresh::lock_user_session_state`,
+  the reset's no-op user-row write), so two of these for one user serialise — a first-time
+  printing with no wish-list row included — then it write-locks the rows it reads
+  (`holdings_adjust::lock_holding_rows`, ascending; `lock_collection_rows` is that helper on
+  the collection). Left open on purpose: an ordinary wish-list write (PUT/adjust/import — they
+  don't take the account lock) *creating* a row for one of those printings concurrently can
+  leave the wish list wanting more than the gaps, never fewer (the adjust is additive).
+- **`reserved_only` confines a placement to the gaps** (`PlaceBinderCardsRequest.reserved_only`,
+  the SPA's "scan into this binder's gaps" mode — a flag on `cards::place_in`'s `PlaceMode`,
+  never a fork): every item must be position-less (an explicit `position` with it is a plain
+  422, checked before anything is read and again in `place_in`) and takes the position-less
+  rule's first step only — the first still-unclaimed slot reserved for its grid identity in
+  display order; an item with none left is a **422 with `code: "no_reserved_gap"`** (a wire
+  contract, counting every such item), all or nothing, never the lowest free slot. Everything
+  else is the plain placement (the linked cover, `not_in_collection` / `add_to_collection`, the
+  reservation released); the import and the fill pass it off.
 - **Arranging the page order** (`binders/arrange/`, `POST …/{binder_id}/arrange`) treats a
   binder's **page slots** as an ordered list of pockets — each a card, a reserved gap or empty —
   and moves cards **and gaps together**, in one `begin_binder_write` transaction (shape checks
@@ -2469,13 +2566,65 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   that position and wins, and the next free slot skips gaps. The picker's **"Leave a gap"**
   mode (`composables/useBinderGapReserve.ts`) always sends its target as an explicit position
   and has no finish and no consent step — a gap never touches the collection.
+  The scan page's binder destination is the same rule (`composables/scan/binderWriter.ts`): a
+  placement goes out without `add_to_collection`; a `not_in_collection` refusal keeps the card
+  tentative and asks "add it to this binder **and** to your collection?" — only that yes
+  (`useScanSession.approveCollectionAdd`) resends that one card with the flag. The page's
+  "Also add scanned cards to my collection" switch (shown only for a linked binder, off by
+  default, reset on every destination change and never persisted — not in `scanPreferences`, not
+  in the `?to=` key) is the user's explicit yes for the session's later placements; the flag is
+  never sent to a standalone binder.
   Pages are derived client-side only (`lib/binderPages.ts`, reserved slots counted via
   `usedPositions`, so trailing gap pages are reachable); a placement or removal marks every
   other binder's detail stale (the missing flags span all linked binders) and a placement that
   added copies runs the collection's own invalidation (`composables/binderQueries.ts`). The
   cover colour is the one inline-style colour (`docs/design-system.md`).
-- **No MCP tool reads or writes binders yet** — adding one means the MCP rules (§ MCP server:
-  counts, budgets, consent wording) and the allocation seam, never a second write path.
+- **The SPA's gap actions are the gaps-to-buy endpoints, nothing else**
+  (`web/src/composables/useBinderGapActions.ts` + `components/binders/BinderGapActions.vue`,
+  owner's page only — a public read has no `reserved_count`, so nothing renders): "Buy gaps" is
+  the one shared `BuyListDialog` with a binder `source` (`['binder-gaps-buy-list', game, id]` →
+  `getBinderGapsBuyList`), fetched only when the dialog opens (the read is Analytics class) and
+  never a second dialog or a hand-built store URL (stores are `lib/bulkBuy.ts`); its note and
+  empty line say what a linked binder's list leaves off (the `summary.fillable_count` gaps "Fill
+  N gaps" places). "Add gaps to wish list" is confirm-first (the question says one copy per gap,
+  already-wanted copies count, fillable gaps left off, the binder and collection untouched), then
+  one `POST …/reservations/wishlist` whose success runs the wish list's own
+  `invalidateWishlistData` in the mutation (`useAddBinderGapsToWishlistMutation` — never a
+  hand-listed key, never a binder or collection invalidation); the dialog then words the
+  answer's counts (`gapsWishlistMessage`) with a link to the wish list, and a refusal closes it
+  onto the page's status line. Every "scan into …" link (the binder toolbar's "Scan cards" — the
+  scan page's "Only fill reserved gaps" switch narrows it to the gaps; the gap row has no scan
+  link — the collection and wish-list landings) is `components/collection/ScanCardsLink.vue`
+  over `lib/scanDestination.ts` `scanRoute` — never a hand-typed `?to=`.
+- **The MCP binder tools ride the routes' own cores — never a second read or write path**
+  (`mcp/tools/binders/`, § MCP server for the counts, budgets and consent wording). Reads (General
+  class): `list_binders` = `read::user_binders` (the list's body, `binder_headers`; ≤ 100 a game,
+  all listed, the description cut to 200 characters like `list_decks`), `get_binder` =
+  `load_binder` + `binder_detail` with `BinderViewer::Owner` — its `summary`, the per-copy
+  `missing_from_collection` and each gap's `fill_copy` / `fillable_count` are the detail's own
+  (the fill's dry run), never recomputed; the tool only reorders the slots into reading order
+  (`display_order`), adds a 1-based `at` locator (`"page P, pocket K"` from `rows × cols`,
+  `"cover, pocket N"` for a negative position — `tools::binders::at`), splits `cards` / `gaps`
+  (`show`), pages each (`page` / `limit` ≤ 250, exact `total`), and counts the slots and
+  reservations whose card left the catalog (`unknown_cards` from the detail's own `card: null`
+  slots, `unknown_gaps` = `binder_detail_with_orphans`' count over the very reservation rows
+  the detail read — never a second, later read) instead of listing them. `find_binders_with_card` =
+  `containing::binders_containing_for` with `BinderCardMatch::AnyPrinting` — a **parameter** on
+  the one containing core (the printings resolved first through `identity_printing_ids`, then
+  one `binder_id IN … AND card_id IN …` slot read; no per-binder or per-row query), the REST
+  route still `Printing` — listing per binder the exact printings found, their copies and ≤ 25
+  locators each (`at_omitted` counts the rest); copies only, never a gap. `get_buy_list`'s
+  `binder` source = `gaps::buy_list::binder_gaps_buy_list_for` (Analytics, `rate::BUY_LIST`).
+  Writes (both in `is_write_tool`, both previewable, both the per-user Import class charged
+  in-tool after the shape checks — `rate::BINDER_FILL` / `BINDER_WISHLIST`, previews included):
+  `fill_binder_gaps` = `fill::fill_reservations_on` (the fill route's body up to its answer,
+  generic over the connection: on the pool its own transaction, on a preview's transaction a
+  savepoint under it through `begin_binder_write`, which takes any `TransactionTrait`; the answer's
+  detail is read through the same connection), `add_binder_gaps_to_wish_list` =
+  `gaps::wishlist::add_gaps_to_wishlist` (a preview: `add_gaps_to_wishlist_in` on the rolled-back
+  transaction — no `bump_surface_holdings`). The gaps to buy stay `gaps::gaps_to_buy`'s one
+  definition for both. A foreign or unknown binder is the cores' one "binder not found" on every
+  tool. Pinned by `security_tests::mcp_binders`.
 
 ## Preconstructed decks
 
@@ -3980,7 +4129,12 @@ and `api/src/handlers/devices/`; the wire contract in
   a name-form row is 40–70 encoded characters, so the builder also stops at a byte budget
   (`MASS_ENTRY_URL_BUDGET`) and the note says what it left off) and MTG Mate's decklist search,
   which has **no verifiable URL prefill**, so that option copies the `{qty} Name` list and opens
-  the page. The one exception to "rows, not store URLs" is the MCP `get_buy_list`, whose
+  the page. Beside them, `BuyListDialog`'s store-less **"Copy list"** (every source and game, any
+  list with rows, opening nothing) copies `buyListText`: one line per printing and finish in the
+  card `.txt` export's own grammar (`N Name (SET) 123`, the foil copies a second line tagged
+  ` *F*` — `card_export.rs` `text_row`, read back by `collection_import::text_list`), then any
+  sealed products as `N Name` — so a paste names the exact printing; change both together.
+  The one exception to "rows, not store URLs" is the MCP `get_buy_list`, whose
   assistant has no SPA to build the link: `mcp/tools/buy_list.rs` rebuilds the TCGplayer link
   server-side as a mirror of `bulkBuy.ts` (format, encoding, budget, product line — change both
   together; § MCP server), and likewise `get_card` — the MCP detail tool, so it projects the ids
@@ -3993,8 +4147,11 @@ and `api/src/handlers/devices/`; the wire contract in
   the same read — `GET /api/decks/{game}/needed/buy-list`, the **same `needed_rows` fold** as
   `…/needed` (never a second shortfall computation), shaped through `shared/buy_list.rs`'s
   `card_row_from_model` + `cap_rows` and rendered by the same `BuyListDialog` with a `source`
-  plugged in. A third store belongs in that registry; a third *reader* of the ids belongs on
-  `CardDetail`; a third shopping list belongs on that seam.
+  plugged in. A precon's missing cards (`…/buildable/precons/{slug}/buy-list`) and a binder's
+  **gaps to buy** (`GET /api/binders/{game}/{binder_id}/reservations/buy-list` — `gaps_to_buy`,
+  § Binders: one row per reserved printing, its gap count as regular copies) are further folds
+  on the same seam, `card_row_from_model` + `cap_rows`. A third store belongs in that registry; a
+  third *reader* of the ids belongs on `CardDetail`; another shopping list belongs on that seam.
 - **Every export is a file-download response through `handlers/shared/download.rs`**
   (`csv_download`/`text_download`) — don't re-roll the Content-Type + Content-Disposition
   pair. The **card-search `.txt` export** (`/api/games/{game}/cards/export` and its

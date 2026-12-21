@@ -39,7 +39,12 @@
 //! own table: a reservation is never a copy). Once the owner has more of those cards, [`fill`]
 //! places the collection's free copies into the reserved slots — an import's or a hand-reserved
 //! one alike — in one request (linked only; it never adds to the collection) — the owner's
-//! detail carries its dry-run count (`summary.fillable_count`).
+//! detail carries its dry-run count (`summary.fillable_count`). The gaps the collection *can't*
+//! fill are the **gaps to buy** ([`gaps`] — one definition): their shopping list
+//! (`…/reservations/buy-list`, the shared `BuyList` rows) and adding them to the wish list
+//! (`…/reservations/wishlist`, "raise to at least", through the wish list's adjust engine).
+//! A placement can also be confined to the reserved gaps (`reserved_only`, code
+//! `no_reserved_gap`) — the "scan into this binder's gaps" mode.
 //!
 //! The page order is re-arranged in one request by [`arrange`]: move a block of pockets (closing
 //! up behind it), shift everything after a slot, remove pockets (optionally closing them up)
@@ -49,15 +54,16 @@
 //! Per-binder public sharing (`is_public`, like a deck's) is the read-only mirror in
 //! `handlers::sharing::binders`. Every route here is in the router's `private` group
 //! (`AuthUser` reads / `WritableUser` writes, `no-store`, the per-user General class — the
-//! import and the fill `Import`, the import's dry run `Analytics`). No MCP tool reads or
-//! writes binders yet.
+//! import, the fill and the gaps' wish-list add `Import`, the import's dry run and the gaps'
+//! shopping list `Analytics`). The MCP binder tools (`mcp/tools/binders/`) call the same
+//! cores in-process: the list, the owner's detail, the containing lookup (any printing there),
+//! the gaps' shopping list, the fill and the wish-list add (both previewable).
 
 use chrono::Utc;
 use sea_orm::prelude::DateTimeUtc;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    QueryFilter, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, TransactionTrait,
 };
 
 use crate::entities::binder;
@@ -70,6 +76,7 @@ mod cards;
 mod containing;
 mod dto;
 mod fill;
+pub(crate) mod gaps;
 mod import;
 mod read;
 mod reservations;
@@ -81,12 +88,14 @@ pub(crate) use arrange::{ArrangeBinderRequest, arrange_request_in};
 pub use cards::{move_binder_card, place_binder_cards, remove_binder_card};
 pub use containing::binders_containing_card;
 pub use dto::{
-    BinderDetail, BinderFillCopy, BinderPreviewCard, BinderReservedSlot, BinderResponse,
-    BinderSlot, BinderSummary, CardBinderRef, CreateBinderRequest, FillBinderReservationsResponse,
-    MoveBinderCardRequest, PlaceBinderCardsRequest, PlaceBinderCardsResponse,
-    ReserveBinderSlotsRequest, ReserveBinderSlotsResponse, UpdateBinderRequest,
+    BinderDetail, BinderFillCopy, BinderGapsToWishlistResponse, BinderPreviewCard,
+    BinderReservedSlot, BinderResponse, BinderSlot, BinderSummary, CardBinderRef,
+    CreateBinderRequest, FillBinderReservationsResponse, MoveBinderCardRequest,
+    PlaceBinderCardsRequest, PlaceBinderCardsResponse, ReserveBinderSlotsRequest,
+    ReserveBinderSlotsResponse, UpdateBinderRequest,
 };
 pub use fill::fill_binder_reservations;
+pub use gaps::{add_binder_gaps_to_wishlist, binder_gaps_buy_list};
 pub use import::{import_binder, preview_binder_import};
 pub use read::{get_binder, list_binders};
 pub use reservations::{clear_binder_reservation, clear_binder_reservations, reserve_binder_slots};
@@ -98,6 +107,7 @@ pub use arrange::__path_arrange_binder;
 pub use cards::{__path_move_binder_card, __path_place_binder_cards, __path_remove_binder_card};
 pub use containing::__path_binders_containing_card;
 pub use fill::__path_fill_binder_reservations;
+pub use gaps::{__path_add_binder_gaps_to_wishlist, __path_binder_gaps_buy_list};
 pub use import::{__path_import_binder, __path_preview_binder_import};
 pub use read::{__path_get_binder, __path_list_binders};
 pub use reservations::{
@@ -106,8 +116,20 @@ pub use reservations::{
 pub use write::{__path_create_binder, __path_delete_binder, __path_update_binder};
 
 // The shaping cores the public mirror (`handlers::sharing::binders`) reads through, so a
-// shared binder is the identical query and shape its owner sees — minus the collection.
-pub(crate) use read::{BinderViewer, binder_detail, binder_headers};
+// shared binder is the identical query and shape its owner sees — minus the collection — and
+// the cores the MCP binder tools (`mcp/tools/binders/`) call: the list's and the detail's, the
+// containing lookup (with its match mode), the fill, and the display order they shape the
+// detail with (the detail's orphan count rides `binder_detail_with_orphans`, off the wire).
+pub(crate) use cards::display_order;
+pub(crate) use containing::{BinderCardMatch, BinderWithCard, binders_containing_for};
+pub(crate) use fill::fill_reservations_on;
+pub(crate) use read::{
+    BinderViewer, binder_detail, binder_detail_with_orphans, binder_headers, user_binders,
+};
+
+// The gaps-to-buy cores live in `gaps/` (`pub(crate)`), for an in-process caller (an MCP tool)
+// as well as the routes: `gaps::gaps_to_buy` (the one definition),
+// `gaps::buy_list::binder_gaps_buy_list_for` and `gaps::wishlist::add_gaps_to_wishlist{,_in}`.
 
 // ---------- Limits + defaults ----------
 
@@ -160,9 +182,10 @@ pub(crate) async fn load_binder<C: ConnectionTrait>(
 /// Postgres row lock / SQLite's writer lock — before anything is read, then load it through
 /// that transaction. Concurrent writers to one binder queue here, so the slot reads that
 /// follow (free slots, occupancy) are their own. A foreign/unknown binder is the 404, nothing
-/// written.
-pub(crate) async fn begin_binder_write(
-    db: &DatabaseConnection,
+/// written. On a caller's open transaction (an MCP preview) the "transaction" is a savepoint
+/// under it, so the write stays the caller's to discard.
+pub(crate) async fn begin_binder_write<C: TransactionTrait>(
+    db: &C,
     user_id: i32,
     game: &str,
     binder_id: i32,

@@ -27,13 +27,13 @@ use super::seal::DeckSeal;
 use super::tools::{
     ToolContext, ToolFailure, account,
     adjust::{self, Direction},
-    alerts, art_tags, buildable_precons, buy_list, card_detail, card_printings, catalog_info,
-    deck_analysis, deck_cards, deck_compare, deck_containing, deck_copy, deck_folders, deck_move,
-    deck_needed, deck_printings, deck_section_write, deck_shared, deck_snapshots,
-    deck_to_collection, deck_write, decks, holdings, holdings_analysis, holdings_list, keywords,
-    leagues, life, oracle_tags, play, precons, printers, printings, product_adjust,
-    product_analysis, product_holdings, products, public_profile, releases, rules, search, sets,
-    sharing,
+    alerts, art_tags, binders, buildable_precons, buy_list, card_detail, card_printings,
+    catalog_info, deck_analysis, deck_cards, deck_compare, deck_containing, deck_copy,
+    deck_folders, deck_move, deck_needed, deck_printings, deck_section_write, deck_shared,
+    deck_snapshots, deck_to_collection, deck_write, decks, holdings, holdings_analysis,
+    holdings_list, keywords, leagues, life, oracle_tags, play, precons, printers, printings,
+    product_adjust, product_analysis, product_holdings, products, public_profile, releases, rules,
+    search, sets, sharing,
     transfer::{collection_import, deck_export, deck_import, holdings_export},
 };
 use super::{prompts, resources};
@@ -76,8 +76,8 @@ Where to start: search_cards (one call for all the names the user gave, then pic
 per name; it takes filters too, with tags from search_art_tags and search_oracle_tags), then \
 add_cards; list_holdings and get_holdings_analysis for the collection and wish list; list_decks, \
 get_deck and get_deck_analysis for decks — snapshot_deck before a multi-step deck edit, \
-restore_deck_snapshot to undo; search_rules for rules questions (cite the rule numbers and its \
-effective_date); list_life_games with status \"active\" for the game being played, \
+restore_deck_snapshot to undo; list_binders and get_binder for binders; search_rules for rules \
+questions (cite the rule numbers and its effective_date); list_life_games with status \"active\" for the game being played, \
 list_leagues for pods and leagues; join_play_room when the user asks you to play at their \
 online table — get_play_table's description says how to play a game. The user's decks are \
 also attachable resources (tcglense://deck/{deck_id}), and this server's prompts are canned \
@@ -128,10 +128,10 @@ impl TcgLenseMcp {
 /// works on: the card catalog (cards, sets), the user's cards (on the collection or wish
 /// list, and their analytics), the user's sealed products, importing and exporting, the
 /// precon and product catalog, then decks — read and analyse, the deck itself, its cards and
-/// printings, its sections, its snapshots, folders, and into the collection — then the account,
-/// sharing and public profiles, the life counter (read, play a game, manage games and their
-/// players), leagues over it, the online play table, price alerts, and last the thermal
-/// printers. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
+/// printings, its sections, its snapshots, folders, and into the collection — then binders
+/// (read, find a card, fill or wish for the gaps), the account, sharing and public profiles,
+/// the life counter (read, play a game, manage games and their players), leagues over it, the
+/// online play table, price alerts, and last the thermal printers. `is_write_tool`, the dispatch `match` and the tests' lists keep this order.
 pub fn tool_list() -> Vec<Tool> {
     vec![
         // The card catalog.
@@ -208,6 +208,12 @@ pub fn tool_list() -> Vec<Tool> {
         deck_folders::move_tool(),
         // A deck or precon into the collection.
         deck_to_collection::tool(),
+        // Binders: read, find a card, then fill the gaps or wish for them.
+        binders::read::list_tool(),
+        binders::read::get_tool(),
+        binders::containing::tool(),
+        binders::write::fill_tool(),
+        binders::write::wishlist_tool(),
         // The account, sharing and public profiles.
         account::tool(),
         sharing::get_tool(),
@@ -304,6 +310,8 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
             | deck_folders::DELETE_NAME
             | deck_folders::MOVE_NAME
             | deck_to_collection::NAME
+            | binders::write::FILL_NAME
+            | binders::write::WISHLIST_NAME
             | sharing::SET_NAME
             | life::start::NAME
             | life::change::CHANGE_NAME
@@ -624,6 +632,18 @@ impl TcgLenseMcp {
             deck_to_collection::NAME => {
                 finish(deck_to_collection::run(&ctx, parse(arguments)?).await)
             }
+            // Binders.
+            binders::read::LIST_NAME => finish(binders::read::list(&ctx, parse(arguments)?).await),
+            binders::read::GET_NAME => finish(binders::read::get(&ctx, parse(arguments)?).await),
+            binders::containing::NAME => {
+                finish(binders::containing::run(&ctx, parse(arguments)?).await)
+            }
+            binders::write::FILL_NAME => {
+                finish(binders::write::fill(&ctx, parse(arguments)?).await)
+            }
+            binders::write::WISHLIST_NAME => {
+                finish(binders::write::add_to_wish_list(&ctx, parse(arguments)?).await)
+            }
             // The account, sharing and public profiles.
             account::NAME => finish(account::run(&ctx, parse(arguments)?).await),
             sharing::GET_NAME => finish(sharing::get(&ctx, parse(arguments)?).await),
@@ -827,6 +847,10 @@ fn require_principal(context: &RequestContext<RoleServer>) -> Result<McpPrincipa
 mod tests {
     use super::*;
     use crate::mcp::tools::alerts::ALERT_CONFIRMATION;
+    use crate::mcp::tools::binders::{
+        FILL_CONFIRMATION as BINDER_FILL_CONFIRMATION,
+        WISHLIST_CONFIRMATION as BINDER_WISHLIST_CONFIRMATION,
+    };
     use crate::mcp::tools::deck_cards::DECK_CARDS_CONFIRMATION;
     use crate::mcp::tools::deck_copy::COPY_CONFIRMATION;
     use crate::mcp::tools::deck_section_write::SECTION_DELETE_CONFIRMATION;
@@ -930,6 +954,11 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "list_binders",
+                "get_binder",
+                "find_binders_with_card",
+                "fill_binder_gaps",
+                "add_binder_gaps_to_wish_list",
                 "get_account",
                 "get_sharing",
                 "set_sharing",
@@ -1007,6 +1036,8 @@ mod tests {
                 "delete_deck_folder",
                 "move_deck_to_folder",
                 "add_deck_to_collection",
+                "fill_binder_gaps",
+                "add_binder_gaps_to_wish_list",
                 "set_sharing",
                 "start_life_game",
                 "change_life",
@@ -1105,7 +1136,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            56
+            58
         );
     }
 
@@ -1150,6 +1181,8 @@ mod tests {
             | "delete_deck_folder"
             | "move_deck_to_folder" => FOLDER_CONFIRMATION,
             "add_deck_to_collection" => COLLECTION_ADD_CONFIRMATION,
+            "fill_binder_gaps" => BINDER_FILL_CONFIRMATION,
+            "add_binder_gaps_to_wish_list" => BINDER_WISHLIST_CONFIRMATION,
             "copy_deck" => COPY_CONFIRMATION,
             "set_sharing" => SHARING_CONFIRMATION,
             "start_life_game" => START_CONFIRMATION,
@@ -1277,6 +1310,8 @@ mod tests {
             "get_deck_analysis",
             "snapshot_deck",
             "restore_deck_snapshot",
+            "list_binders",
+            "get_binder",
             "search_rules",
             "list_life_games",
             "list_leagues",
@@ -1334,6 +1369,8 @@ mod tests {
             COLLECTION_IMPORT_CONFIRMATION,
             DECK_IMPORT_CONFIRMATION,
             COLLECTION_ADD_CONFIRMATION,
+            BINDER_FILL_CONFIRMATION,
+            BINDER_WISHLIST_CONFIRMATION,
             COPY_CONFIRMATION,
             SNAPSHOT_CONFIRMATION,
             SHARING_CONFIRMATION,
@@ -1365,7 +1402,7 @@ mod tests {
             exempt.push(name);
         }
         // The write tools that confirm first: every write but the six carved out.
-        assert_eq!(confirming, 50);
+        assert_eq!(confirming, 52);
         // Pinned so a new write tool cannot silently join either carve-out.
         let carved_out: Vec<&str> = STATED_CHANGE_TOOLS
             .iter()
@@ -1508,6 +1545,7 @@ mod tests {
         assert_eq!(
             sorted,
             [
+                "add_binder_gaps_to_wish_list",
                 "add_cards",
                 "add_deck_cards",
                 "add_deck_to_collection",
@@ -1515,6 +1553,7 @@ mod tests {
                 "change_card_printings",
                 "change_deck_card_printings",
                 "delete_deck_section",
+                "fill_binder_gaps",
                 "import_collection",
                 "import_deck",
                 "move_deck_cards",
@@ -1651,6 +1690,35 @@ mod tests {
         ] {
             assert!(description.contains(phrase), "{phrase}: {description}");
         }
+    }
+
+    #[test]
+    fn the_binder_gap_writes_are_additive_previewable_and_say_what_they_leave_alone() {
+        for name in ["fill_binder_gaps", "add_binder_gaps_to_wish_list"] {
+            assert!(is_write_tool(name), "{name}");
+            let annotations = tool(name).annotations.expect("annotated");
+            assert_eq!(annotations.destructive_hint, Some(false), "{name}");
+            assert!(description(name).contains("10 calls a minute"), "{name}");
+        }
+        for name in ["list_binders", "get_binder", "find_binders_with_card"] {
+            assert!(!is_write_tool(name), "{name}");
+        }
+        let fill = description("fill_binder_gaps");
+        assert!(fill.contains("Adds nothing to the collection"), "{fill}");
+        assert!(
+            fill.contains("a standalone binder can't be filled"),
+            "{fill}"
+        );
+        assert!(BINDER_FILL_CONFIRMATION.contains("which cards go into which pockets"));
+        let wish = description("add_binder_gaps_to_wish_list");
+        assert!(wish.contains("a second call adds nothing"), "{wish}");
+        assert!(wish.contains("The binder is unchanged"), "{wish}");
+        assert!(BINDER_WISHLIST_CONFIRMATION.contains("which binder and the preview's counts"));
+        // Any printing, never only the exact one named: an assistant's card id is usually the
+        // newest printing of a name.
+        assert!(description("find_binders_with_card").contains("any printing of it"));
+        assert!(description("get_binder").contains("what's left to finish it"));
+        assert!(description("get_buy_list").contains("\"binder\" the gaps to buy"));
     }
 
     #[test]
@@ -2086,7 +2154,10 @@ mod tests {
     /// Raised deliberately to 170 KiB for the two printer tools (173,734 bytes with them; their
     /// descriptions already trimmed to the confirmation rule and the rate sentence — the full
     /// list is measured, though a deployment without printers serves 1,320 bytes less).
-    const TOOL_LIST_BUDGET_BYTES: usize = 170 * 1024;
+    /// Raised deliberately to 175 KiB for the five binder tools and `get_buy_list`'s `binder`
+    /// source (179,028 bytes with them, about 5,300 of it theirs, after trimming their
+    /// descriptions to the confirmation rule, the rate sentence and what each field means).
+    const TOOL_LIST_BUDGET_BYTES: usize = 175 * 1024;
 
     #[test]
     fn the_tool_list_stays_under_its_byte_budget() {

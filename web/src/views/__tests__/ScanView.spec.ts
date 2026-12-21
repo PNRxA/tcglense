@@ -21,9 +21,12 @@ const H = vi.hoisted(() => ({
   capture: vi.fn<() => Promise<unknown>>(),
   handleCapture: vi.fn<() => Promise<string>>(),
   confirmCurrent: vi.fn<() => Promise<void>>(),
-  logManualEntry: vi.fn<(add: unknown) => void>(),
+  logManualEntry: vi.fn<(add: unknown, surface: unknown) => void>(),
   discardCurrent: vi.fn<() => void>(),
   finalizeCurrent: vi.fn<() => Promise<boolean>>(),
+  switchDestination: vi.fn<(key: unknown) => Promise<boolean>>(),
+  startNamedMatch: vi.fn<(name: string) => Promise<boolean>>(),
+  choice: {} as Record<string, unknown>,
 }))
 
 vi.mock('@/lib/seo', () => ({ usePageMeta: () => {} }))
@@ -80,6 +83,20 @@ vi.mock('@/composables/useScanSession', async () => {
   s.addedCount = ref(0)
   s.unrecognized = ref(false)
   s.commitError = ref(false)
+  s.commitProblem = ref(null)
+  s.undoProblems = ref([])
+  s.destinationNotice = ref(null)
+  s.destination = ref({ kind: 'collection' })
+  s.destinationInfo = ref({
+    key: { kind: 'collection' },
+    name: 'Collection',
+    phrase: 'your collection',
+  })
+  s.destinationBinder = ref(undefined)
+  s.destinationDeck = ref(undefined)
+  s.deckSection = ref('auto')
+  s.addToCollection = ref(false)
+  s.countMode = ref('absolute')
   return {
     useScanSession: () => ({
       ...s,
@@ -96,8 +113,22 @@ vi.mock('@/composables/useScanSession', async () => {
       retryPrintings: voidFn(),
       pickCandidate: voidFn(),
       loadMorePrintings: voidFn(),
+      switchDestination: H.switchDestination,
+      approveCollectionAdd: voidFn(),
+      declineCollectionAdd: voidFn(),
+      startNamedMatch: H.startNamedMatch,
     }),
   }
+})
+
+vi.mock('@/composables/scan/useScanDestinationChoice', async () => {
+  const { ref } = await import('vue')
+  H.choice.key = ref({ kind: 'collection' })
+  H.choice.binders = ref([])
+  H.choice.decks = ref([])
+  H.choice.invalid = ref(false)
+  H.choice.loading = ref(false)
+  return { useScanDestinationChoice: () => H.choice }
 })
 
 // The session's current match, so a test can put a card on screen and let the mocked
@@ -209,6 +240,53 @@ describe('ScanView auto-scroll to review', () => {
 })
 
 describe('ScanView add-by-name fallback', () => {
+  function setDestination(info: { key: { kind: string }; name: string; phrase: string }) {
+    ;(H.session.destination as Ref<unknown>).value = info.key
+    ;(H.session.destinationInfo as Ref<unknown>).value = info
+  }
+
+  afterEach(() =>
+    setDestination({ key: { kind: 'collection' }, name: 'Collection', phrase: 'your collection' }),
+  )
+
+  it('writes to the wish list through the box when the wish list is the destination', () => {
+    setDestination({ key: { kind: 'wishlist' }, name: 'Wish list', phrase: 'your wish list' })
+    const wrapper = shallowMount(ScanView)
+    const box = wrapper.findComponent(QuickAddBox)
+    expect(box.props('list')).toBe('wishlist')
+    expect(box.props('pickOnly')).toBe(false)
+  })
+
+  it('routes a by-name pick into a tentative match for a binder, never a collection write', async () => {
+    H.startNamedMatch.mockResolvedValue(true)
+    setDestination({
+      key: { kind: 'binder', binderId: 4, gapsOnly: false } as { kind: string },
+      name: 'Trade binder',
+      phrase: 'Trade binder',
+    })
+    const wrapper = shallowMount(ScanView)
+    const box = wrapper.findComponent(QuickAddBox)
+    expect(box.props('pickOnly')).toBe(true)
+    expect(box.props('targetLabel')).toBe('Trade binder')
+    // The box asks before clearing its term: the session can refuse a pick while busy.
+    const accept = box.props('acceptPick') as (name: string) => Promise<boolean>
+    expect(await accept('Sol Ring')).toBe(true)
+    await flushPromises()
+    expect(H.startNamedMatch).toHaveBeenCalledExactlyOnceWith('Sol Ring')
+    expect(H.logManualEntry).not.toHaveBeenCalled()
+
+    // A busy session's refusal reaches the box, which then keeps what the user typed.
+    H.startNamedMatch.mockResolvedValueOnce(false)
+    expect(await accept('Sol Ring')).toBe(false)
+  })
+
+  it('names the destination in the page copy instead of the collection', () => {
+    setDestination({ key: { kind: 'deck' }, name: 'Atraxa', phrase: 'Atraxa' })
+    const wrapper = shallowMount(ScanView)
+    expect(wrapper.find('header').text()).toContain('adds the previous one to Atraxa')
+    expect(wrapper.find('header').text()).not.toContain('collection')
+  })
+
   it('files a card added by name in the same session history', async () => {
     // The fallback box writes to the same collection the scanner does. Before this, a card
     // added by name left the tally reading one short and was the one add in the session with
@@ -221,8 +299,14 @@ describe('ScanView add-by-name fallback', () => {
       previous: { quantity: 0, foil_quantity: 0 },
       card: { id: 'sol-ring', name: 'Sol Ring' },
     }
-    await wrapper.findComponent(QuickAddBox).vm.$emit('saved', write)
-    expect(H.logManualEntry).toHaveBeenCalledExactlyOnceWith(write)
+    // Through the callback prop (a save can land after a destination change unmounted the
+    // box, which drops an emit), with the list the box wrote to.
+    const report = wrapper.findComponent(QuickAddBox).props('reportSaved') as (
+      w: unknown,
+      list: string,
+    ) => void
+    report(write, 'collection')
+    expect(H.logManualEntry).toHaveBeenCalledExactlyOnceWith(write, 'collection')
   })
 })
 

@@ -219,6 +219,33 @@ pub(crate) fn holding_key<E: CardHoldingTable>(
         .add(E::CARD_ID.eq(card_id))
 }
 
+/// Write-lock the caller's `E` rows for `card_ids` (deduplicated, ascending — the order every
+/// multi-row holdings writer locks in) with a no-op `UPDATE` (`updated_at` set to itself, so
+/// nothing observable changes), so a caller can read the counts it is about to move without a
+/// concurrent write slipping between the read and [`apply_delta_in`]. Must run on the caller's
+/// transaction. A card with no row locks nothing (there is nothing to read yet).
+pub(crate) async fn lock_holding_rows<E: CardHoldingTable, C: ConnectionTrait>(
+    conn: &C,
+    user_id: i32,
+    game: &str,
+    card_ids: &[i32],
+) -> Result<(), AppError> {
+    let mut ids: Vec<i32> = card_ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    for card_id in ids {
+        E::update_many()
+            .col_expr(
+                E::UPDATED_AT,
+                Expr::col((E::default(), E::UPDATED_AT)).into(),
+            )
+            .filter(holding_key::<E>(user_id, game, card_id))
+            .exec(conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Apply a validated `delta` to one internal card's holding row in a single transaction.
 ///
 /// The transaction wrapper around [`apply_delta_in`]: commits when it wrote, rolls back when

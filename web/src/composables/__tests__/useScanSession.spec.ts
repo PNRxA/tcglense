@@ -25,6 +25,57 @@ vi.mock('@/composables/useScan', () => ({
   useScanMutation: mocks.useScanMutation,
 }))
 
+// The other destinations' writers and reads are built at setup too (the session can switch
+// to them); this file drives the collection, so they are inert stand-ins.
+vi.mock('@/composables/useWishlist', async () => {
+  const { ref } = await import('vue')
+  return {
+    useWishlistEntryQuery: () => ({
+      data: ref(undefined),
+      isSuccess: ref(false),
+      isFetching: ref(false),
+      isError: ref(false),
+      refetch: vi.fn<() => Promise<void>>(),
+    }),
+    useSetWishlistEntryMutation: () => ({
+      isPending: ref(false),
+      mutateAsync: vi.fn<(vars: unknown) => Promise<void>>(),
+    }),
+  }
+})
+
+vi.mock('@/composables/useDecks', async () => {
+  const { ref } = await import('vue')
+  return { useDeckQuery: () => ({ data: ref(undefined) }) }
+})
+
+vi.mock('@/composables/scan/binderScanQueries', async () => {
+  const { ref } = await import('vue')
+  return { useScanBinderQuery: () => ({ data: ref(undefined) }) }
+})
+
+vi.mock('@/composables/scan/binderWriter', async () => {
+  const { ref } = await import('vue')
+  return {
+    useBinderScanWriter: () => ({
+      writer: { mode: 'additive', commit: vi.fn<(...args: unknown[]) => Promise<unknown>>() },
+      undo: vi.fn<(receipt: unknown) => Promise<unknown>>(),
+      pending: ref(false),
+    }),
+  }
+})
+
+vi.mock('@/composables/scan/deckWriter', async () => {
+  const { ref } = await import('vue')
+  return {
+    useDeckScanWriter: () => ({
+      writer: { mode: 'additive', commit: vi.fn<(...args: unknown[]) => Promise<unknown>>() },
+      undo: vi.fn<(receipt: unknown) => Promise<unknown>>(),
+      pending: ref(false),
+    }),
+  }
+})
+
 interface PickerState {
   printings: Ref<Card[]>
   total: Ref<number>
@@ -585,12 +636,15 @@ describe('useScanSession manual adds', () => {
     // A manual add writes to the same collection a scan does. Left out of the log it was
     // invisible in the tally *and* the only add in the session with no one-tap undo.
     mountBare()
-    session.logManualEntry({
-      card: sol,
-      quantity: 1,
-      foil_quantity: 0,
-      previous: { quantity: 0, foil_quantity: 0 },
-    })
+    session.logManualEntry(
+      {
+        card: sol,
+        quantity: 1,
+        foil_quantity: 0,
+        previous: { quantity: 0, foil_quantity: 0 },
+      },
+      'collection',
+    )
 
     expect(session.addedCount.value).toBe(1)
     expect(session.log.value[0]).toMatchObject({
@@ -607,12 +661,15 @@ describe('useScanSession manual adds', () => {
     // one stacking its own row would bury the log and make "undo what I just added" four taps.
     mountBare()
     const write = (quantity: number, previous: number) =>
-      session.logManualEntry({
-        card: sol,
-        quantity,
-        foil_quantity: 0,
-        previous: { quantity: previous, foil_quantity: 0 },
-      })
+      session.logManualEntry(
+        {
+          card: sol,
+          quantity,
+          foil_quantity: 0,
+          previous: { quantity: previous, foil_quantity: 0 },
+        },
+        'collection',
+      )
     write(2, 0)
     // A second burst starts where the first left off.
     write(3, 2)
@@ -644,18 +701,24 @@ describe('useScanSession manual adds', () => {
     // history rows now open) can move the holding, and a burst starting from a count this
     // row never held is a separate change with its own honest Undo.
     mountBare()
-    session.logManualEntry({
-      card: sol,
-      quantity: 1,
-      foil_quantity: 0,
-      previous: { quantity: 0, foil_quantity: 0 },
-    })
-    session.logManualEntry({
-      card: sol,
-      quantity: 8,
-      foil_quantity: 0,
-      previous: { quantity: 7, foil_quantity: 0 },
-    })
+    session.logManualEntry(
+      {
+        card: sol,
+        quantity: 1,
+        foil_quantity: 0,
+        previous: { quantity: 0, foil_quantity: 0 },
+      },
+      'collection',
+    )
+    session.logManualEntry(
+      {
+        card: sol,
+        quantity: 8,
+        foil_quantity: 0,
+        previous: { quantity: 7, foil_quantity: 0 },
+      },
+      'collection',
+    )
 
     expect(session.log.value).toHaveLength(2)
     expect(session.log.value[0]).toMatchObject({ quantity: 8, previous: { quantity: 7 } })
@@ -664,18 +727,24 @@ describe('useScanSession manual adds', () => {
 
   it('drops the row when a burst walks itself back to where it started', () => {
     mountBare()
-    session.logManualEntry({
-      card: sol,
-      quantity: 1,
-      foil_quantity: 0,
-      previous: { quantity: 0, foil_quantity: 0 },
-    })
-    session.logManualEntry({
-      card: sol,
-      quantity: 0,
-      foil_quantity: 0,
-      previous: { quantity: 1, foil_quantity: 0 },
-    })
+    session.logManualEntry(
+      {
+        card: sol,
+        quantity: 1,
+        foil_quantity: 0,
+        previous: { quantity: 0, foil_quantity: 0 },
+      },
+      'collection',
+    )
+    session.logManualEntry(
+      {
+        card: sol,
+        quantity: 0,
+        foil_quantity: 0,
+        previous: { quantity: 1, foil_quantity: 0 },
+      },
+      'collection',
+    )
 
     // An "Undo" that restores the counts already on screen is worse than no row at all.
     expect(session.log.value).toHaveLength(0)
@@ -683,12 +752,15 @@ describe('useScanSession manual adds', () => {
 
   it('ignores a write that changed nothing', () => {
     mountBare()
-    session.logManualEntry({
-      card: sol,
-      quantity: 2,
-      foil_quantity: 0,
-      previous: { quantity: 2, foil_quantity: 0 },
-    })
+    session.logManualEntry(
+      {
+        card: sol,
+        quantity: 2,
+        foil_quantity: 0,
+        previous: { quantity: 2, foil_quantity: 0 },
+      },
+      'collection',
+    )
     expect(session.log.value).toHaveLength(0)
   })
 
@@ -698,12 +770,15 @@ describe('useScanSession manual adds', () => {
     expect(session.log.value).toHaveLength(1)
     const scanned = session.log.value[0]!
 
-    session.logManualEntry({
-      card: scanned.card,
-      quantity: scanned.quantity + 1,
-      foil_quantity: scanned.foil_quantity,
-      previous: { quantity: scanned.quantity, foil_quantity: scanned.foil_quantity },
-    })
+    session.logManualEntry(
+      {
+        card: scanned.card,
+        quantity: scanned.quantity + 1,
+        foil_quantity: scanned.foil_quantity,
+        previous: { quantity: scanned.quantity, foil_quantity: scanned.foil_quantity },
+      },
+      'collection',
+    )
 
     expect(session.log.value).toHaveLength(2)
     expect(session.log.value[0]!.source).toBe('manual')
@@ -716,12 +791,15 @@ describe('useScanSession manual adds', () => {
     const printing = await captureSettled()
     expect(session.target.quantity).toBe(1)
 
-    session.logManualEntry({
-      card: printing,
-      quantity: 2,
-      foil_quantity: 0,
-      previous: { quantity: 0, foil_quantity: 0 },
-    })
+    session.logManualEntry(
+      {
+        card: printing,
+        quantity: 2,
+        foil_quantity: 0,
+        previous: { quantity: 0, foil_quantity: 0 },
+      },
+      'collection',
+    )
 
     // The scanned copy still rides on top of the new baseline.
     expect(session.target.quantity).toBe(3)

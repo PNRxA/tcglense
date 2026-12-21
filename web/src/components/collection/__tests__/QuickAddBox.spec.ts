@@ -131,6 +131,45 @@ describe('QuickAddBox', () => {
     wrapper.unmount()
   })
 
+  it('reports a write that lands after the box unmounted, with the list it went to', async () => {
+    // The scan page swaps the box on a destination change; a debounced save can land after
+    // that, when an emit would be dropped. The callback prop still reaches the host.
+    const reportSaved = vi.fn<(write: unknown, list: string) => void>()
+    const wrapper = mountBox({ list: 'wishlist', reportSaved })
+    await wrapper.find('input').setValue('li')
+    await flushPromises()
+    await wrapper.findAll('[role="option"]')[0]!.trigger('click')
+    await flushPromises()
+    const report = wrapper.findComponent(DialogStub).props('reportSaved') as (w: unknown) => void
+    wrapper.unmount()
+
+    const write = { id: 'bolt-1', quantity: 1, foil_quantity: 0 }
+    report(write)
+    expect(reportSaved).toHaveBeenCalledExactlyOnceWith(write, 'wishlist')
+  })
+
+  it('keeps the typed term when the host refuses a pick, and clears it on a yes', async () => {
+    const acceptPick = vi.fn<(name: string) => Promise<boolean>>().mockResolvedValueOnce(false)
+    const wrapper = mountBox({ pickOnly: true, acceptPick })
+    const input = () => wrapper.find('input').element as HTMLInputElement
+    await wrapper.find('input').setValue('li')
+    await flushPromises()
+    await wrapper.findAll('[role="option"]')[0]!.trigger('click')
+    await flushPromises()
+    expect(acceptPick).toHaveBeenCalledExactlyOnceWith('Lightning Bolt')
+    expect(input().value).toBe('li')
+    expect(wrapper.findComponent(DialogStub).exists()).toBe(false)
+
+    acceptPick.mockResolvedValueOnce(true)
+    await wrapper.find('input').trigger('focus')
+    await flushPromises()
+    await wrapper.findAll('[role="option"]')[1]!.trigger('click')
+    await flushPromises()
+    expect(acceptPick).toHaveBeenLastCalledWith('Lightning Helix')
+    expect(input().value).toBe('')
+    wrapper.unmount()
+  })
+
   it('opens the print picker for the clicked name', async () => {
     const wrapper = mountBox()
     await wrapper.find('input').setValue('li')

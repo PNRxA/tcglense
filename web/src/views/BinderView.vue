@@ -24,6 +24,7 @@ import BinderArrangeConfirm from '@/components/binders/BinderArrangeConfirm.vue'
 import BinderCardPicker from '@/components/binders/BinderCardPicker.vue'
 import BinderFillGaps from '@/components/binders/BinderFillGaps.vue'
 import BinderFormDialog from '@/components/binders/BinderFormDialog.vue'
+import BinderGapActions from '@/components/binders/BinderGapActions.vue'
 import BinderImportDialog from '@/components/binders/BinderImportDialog.vue'
 import BinderMoveBanner from '@/components/binders/BinderMoveBanner.vue'
 import BinderPlacementConsent from '@/components/binders/BinderPlacementConsent.vue'
@@ -31,9 +32,11 @@ import BinderShareButton from '@/components/binders/BinderShareButton.vue'
 import BinderSpread from '@/components/binders/BinderSpread.vue'
 import BinderSummaryLine from '@/components/binders/BinderSummaryLine.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
+import ScanCardsLink from '@/components/collection/ScanCardsLink.vue'
 import { useBinderQuery } from '@/composables/binderQueries'
 import { useBinderArrange } from '@/composables/useBinderArrange'
 import { useBinderEditor } from '@/composables/useBinderEditor'
+import { useBinderGapActions } from '@/composables/useBinderGapActions'
 import type { BinderPickerMode } from '@/composables/useBinderGapReserve'
 import { useBinderReservations } from '@/composables/useBinderReservations'
 import { useLatestMessage } from '@/composables/useLatestMessage'
@@ -49,8 +52,10 @@ import { usePageMeta } from '@/lib/seo'
 // gap's "Reserve for another card" at that pocket, the cover's included); moving, removing,
 // editing and deleting are `useBinderEditor`'s; gaps (an import's or reserved by hand, the
 // cover's included: fill one, fill every one the collection can — `BinderFillGaps` — and
-// clear) are `useBinderReservations`'; a finished import turns to the page it starts on. The one
-// status line under the toolbar is whichever of those flows spoke last (`useLatestMessage`).
+// clear) are `useBinderReservations`'; buying them, adding them to the wish list and scanning
+// into the binder are `useBinderGapActions`' (`BinderGapActions`); a finished import turns to the
+// page it starts on. The one status line under the toolbar is whichever of those flows spoke
+// last (`useLatestMessage`).
 const props = defineProps<{ game: string; id: string }>()
 const game = computed(() => props.game)
 const binderId = computed(() => Number(props.id))
@@ -90,7 +95,9 @@ function land(position: number) {
 const spread = ref<InstanceType<typeof BinderSpread> | null>(null)
 
 const gaps = useBinderReservations(game, binder)
+const gapActions = useBinderGapActions(game, binderId, binder)
 const status = useLatestMessage([
+  { error: () => gapActions.error.value, busy: () => gapActions.pending.value },
   { error: () => editor.slotError.value, busy: () => editor.slotBusy.value },
   {
     error: () => arrange.error.value,
@@ -159,6 +166,7 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
           <Button variant="outline" size="sm" @click="importOpen = true">
             <Import class="size-4" /> Import set or product
           </Button>
+          <ScanCardsLink :destination="gapActions.scanInto.value">Scan cards</ScanCardsLink>
           <BinderShareButton :game="game" :binder="binder" />
           <Button variant="outline" size="sm" @click="editor.openEdit">
             <Pencil class="size-4" /> Edit
@@ -182,6 +190,19 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         </div>
       </header>
 
+      <BinderGapActions
+        v-model:open="gapActions.wishlistOpen.value"
+        :game="game"
+        :linked="binder.linked"
+        :reserved="gapActions.reserved.value"
+        :fillable="gapActions.fillable.value"
+        :buy-source="gapActions.buySource.value"
+        :buy-note="gapActions.buyNote.value"
+        :buy-empty="gapActions.buyEmpty.value"
+        :pending="gapActions.pending.value"
+        :result="gapActions.result.value"
+        @add-to-wishlist="gapActions.addToWishlist"
+      />
       <BinderFillGaps
         v-model:open="gaps.fillAllOpen.value"
         :binder="binder"

@@ -40,7 +40,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sea_orm::sea_query::Expr;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, JoinType, QueryFilter, QuerySelect, RelationTrait,
 };
@@ -48,6 +47,7 @@ use sea_orm::{
 use crate::entities::prelude::{BinderCard, CollectionItem};
 use crate::entities::{binder, binder_card, collection_item};
 use crate::error::AppError;
+use crate::handlers::shared::holdings_adjust::lock_holding_rows;
 
 /// The stable `code` of a linked placement the collection can't cover (the `422` body's
 /// `code`, a wire contract the SPA branches on to offer `add_to_collection`).
@@ -66,22 +66,7 @@ pub(crate) async fn lock_collection_rows<C: ConnectionTrait>(
     game: &str,
     card_ids: &[i32],
 ) -> Result<(), AppError> {
-    let mut ids: Vec<i32> = card_ids.to_vec();
-    ids.sort_unstable();
-    ids.dedup();
-    for card_id in ids {
-        CollectionItem::update_many()
-            .col_expr(
-                collection_item::Column::UpdatedAt,
-                Expr::col(collection_item::Column::UpdatedAt).into(),
-            )
-            .filter(collection_item::Column::UserId.eq(user_id))
-            .filter(collection_item::Column::Game.eq(game))
-            .filter(collection_item::Column::CardId.eq(card_id))
-            .exec(txn)
-            .await?;
-    }
-    Ok(())
+    lock_holding_rows::<collection_item::Entity, _>(txn, user_id, game, card_ids).await
 }
 
 /// The collection's count per `(card, finish)` for `card_ids` (absent = owned none).

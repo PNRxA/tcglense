@@ -7,12 +7,14 @@ import { useCurrency } from '@/composables/useCurrency'
 import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import { finishUsdPrice } from '@/lib/cardPrice'
 import { holdingDelta, holdingDeltaIsFoil, holdingDeltaLabel } from '@/lib/holdingDelta'
+import { slotName } from '@/lib/binderPages'
 import type { SessionEntry } from '@/composables/useScanSession'
 
 // The running tally of cards added this session, newest first — quick reassurance that
 // scans are landing, and a one-tap undo for the inevitable misread. Rows cover cards added
 // by name from the page's quick-add box too, so the tally matches what the session actually
-// wrote to the collection.
+// wrote. Each row names where it went (the session can switch destinations mid-way): a
+// holding's resulting counts, a binder's slots, a deck's section.
 const props = defineProps<{
   game: string
   entries: SessionEntry[]
@@ -46,10 +48,20 @@ const rows = computed(() =>
       // "Undo adding" on a row whose chip reads "-1 regular" is a lie to a screen reader.
       removing: delta.quantity + delta.foil_quantity < 0,
       deltaLabel: holdingDeltaLabel(delta),
+      where: whereText(entry),
       price: price ? { ...price, text: money.formatUsd(price.amount) } : null,
     }
   }),
 )
+
+/** Where the row's write landed, after the destination's name. */
+function whereText(entry: SessionEntry): string {
+  const r = entry.receipt
+  if (r.kind === 'binder') return r.placed.map((p) => slotName(p.position)).join(', ')
+  if (r.kind === 'deck') return r.sectionName
+  const foil = entry.foil_quantity ? ` · ${entry.foil_quantity} foil` : ''
+  return `Now ${entry.quantity} regular${foil}`
+}
 
 watch(
   () => props.entries.length,
@@ -122,11 +134,8 @@ watch(
             </span>
             <span class="text-muted-foreground min-w-0 truncate">
               {{ row.entry.card.set_code.toUpperCase() }} · #{{ row.entry.card.collector_number }} ·
-              <span class="tabular-nums">
-                Now {{ row.entry.quantity }} regular<template v-if="row.entry.foil_quantity">
-                  · {{ row.entry.foil_quantity }} foil</template
-                >
-              </span>
+              <span class="text-foreground/80">{{ row.entry.destination.name }}</span>
+              · <span class="tabular-nums">{{ row.where }}</span>
             </span>
           </p>
         </div>
@@ -136,7 +145,7 @@ watch(
         size="sm"
         class="text-muted-foreground min-h-11 shrink-0 lg:min-h-8"
         :disabled="disabled"
-        :aria-label="`Undo ${row.removing ? 'removing' : 'adding'} ${row.entry.card.name}`"
+        :aria-label="`Undo ${row.removing ? 'removing' : 'adding'} ${row.entry.card.name} (${row.entry.destination.name})`"
         @click="emit('undo', index)"
       >
         <Undo2 class="size-4" aria-hidden="true" />

@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({
   getBinder: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   placeBinderCards: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   arrangeBinder: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  addBinderGapsToWishlist: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }))
 
 vi.mock('@/lib/api/binders', async (importOriginal) => ({
@@ -29,10 +30,16 @@ vi.mock('@/lib/api/binders', async (importOriginal) => ({
   getBinder: api.getBinder,
   placeBinderCards: api.placeBinderCards,
   arrangeBinder: api.arrangeBinder,
+  addBinderGapsToWishlist: api.addBinderGapsToWishlist,
 }))
 
-const { invalidateBinders, useArrangeBinderMutation, useBinderQuery, usePlaceBinderCardsMutation } =
-  await import('@/composables/binderQueries')
+const {
+  invalidateBinders,
+  useAddBinderGapsToWishlistMutation,
+  useArrangeBinderMutation,
+  useBinderQuery,
+  usePlaceBinderCardsMutation,
+} = await import('@/composables/binderQueries')
 
 function detail(name: string, id = 4): BinderDetail {
   return {
@@ -188,5 +195,38 @@ describe('an arrange', () => {
     await arrange(2)
     expect(qc.getQueryData<BinderDetail>(KEY)?.name).toBe('arranged')
     expect(qc.getQueryState(['binder', 'mtg', 5])?.isInvalidated).toBe(true)
+  })
+})
+
+// Adding a binder's gaps to the wish list writes the wish list only: the wish list's own
+// invalidation runs (its list, summary and wanted-count badges), never the binder's or the
+// collection's.
+describe('adding the gaps to the wish list', () => {
+  it('runs the wish list’s invalidation and leaves binders and the collection alone', async () => {
+    for (const key of [
+      ['wishlist', 'mtg'],
+      ['wishlist-summary', 'mtg'],
+      ['wishlist-counts', 'mtg'],
+      ['binder', 'mtg', 4],
+      ['collection', 'mtg'],
+    ]) {
+      qc.setQueryData(key, {})
+    }
+    api.addBinderGapsToWishlist.mockResolvedValueOnce({
+      added: 3,
+      cards_added: 2,
+      already_wanted: 1,
+      skipped_fillable: 0,
+    })
+    const add = withQueryClient(qc, () => useAddBinderGapsToWishlistMutation())
+    await add.mutateAsync({ game: 'mtg', binderId: 4 })
+    await flushPromises()
+
+    expect(api.addBinderGapsToWishlist).toHaveBeenCalledWith('token', 'mtg', 4)
+    expect(qc.getQueryState(['wishlist', 'mtg'])?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(['wishlist-summary', 'mtg'])?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(['wishlist-counts', 'mtg'])?.isInvalidated).toBe(true)
+    expect(qc.getQueryState(['binder', 'mtg', 4])?.isInvalidated).toBe(false)
+    expect(qc.getQueryState(['collection', 'mtg'])?.isInvalidated).toBe(false)
   })
 })
