@@ -121,15 +121,23 @@ impl UserRoute {
         // writing — the analytics' shape. (Create-with-import charges `Import` in-handler.)
         // Filling a linked binder's reserved slots from the collection
         // (`{binder_id}/reservations/fill`) is the import's write over its gaps — up to the
-        // slot cap in one transaction, a whole-collection cover read — so the same bucket.
+        // slot cap in one transaction, a whole-collection cover read — so the same bucket, as
+        // is adding the gaps to the wish list (`{binder_id}/reservations/wishlist`, one wish-list
+        // write per distinct gap card in one transaction, after the same cover read). The gaps'
+        // shopping list (`{binder_id}/reservations/buy-list`) is that cover read without a
+        // write, shaped like the other buy lists — the analytics bucket they ride.
         if let Some(rest) = path.strip_prefix("/api/binders/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
             if tail == "import/preview" {
                 return Self::Analytics;
             }
-            if let Some((_binder, "import" | "reservations/fill")) = tail.split_once('/') {
-                return Self::Import;
+            match tail.split_once('/') {
+                Some((_binder, "import" | "reservations/fill" | "reservations/wishlist")) => {
+                    return Self::Import;
+                }
+                Some((_binder, "reservations/buy-list")) => return Self::Analytics,
+                _ => {}
             }
         }
 
@@ -677,6 +685,16 @@ mod tests {
         assert_eq!(
             UserRoute::from_path("/api/binders/mtg/7/reservations/fill"),
             UserRoute::Import
+        );
+        // Adding the gaps to the wish list is a bulk write after the same cover read; their
+        // shopping list is a buy list like the others.
+        assert_eq!(
+            UserRoute::from_path("/api/binders/mtg/7/reservations/wishlist"),
+            UserRoute::Import
+        );
+        assert_eq!(
+            UserRoute::from_path("/api/binders/mtg/7/reservations/buy-list"),
+            UserRoute::Analytics
         );
         for general in [
             "/api/binders/mtg",

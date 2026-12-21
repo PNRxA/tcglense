@@ -123,7 +123,7 @@ describe('OAuthAuthorizeView', () => {
     // The read level is granted either way and listed once.
     const read = wrapper.find('[data-test="access-read"]')
     expect(read.text()).toContain(
-      'View your cards, decks, games and price alerts, and browse the catalog:',
+      'View your cards, decks, binders, games and price alerts, and browse the catalog:',
     )
     expect(read.text()).toContain(
       'Other players’ public profiles, collections, wish lists, sealed products and decks',
@@ -131,7 +131,9 @@ describe('OAuthAuthorizeView', () => {
     expect(read.findAll('li')).toHaveLength(7)
     // The write level names the risky powers outright.
     const write = wrapper.find('[data-test="access-write"]')
-    expect(write.text()).toContain('Change your cards, decks, games, sharing and price alerts:')
+    expect(write.text()).toContain(
+      'Change your cards, decks, binders, games, sharing and price alerts:',
+    )
     expect(write.text()).toContain(
       'Import into your collection — or replace it, removing every card not in the import',
     )

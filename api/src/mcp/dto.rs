@@ -116,7 +116,7 @@ impl From<CardResponse> for CardLine {
 }
 
 /// Builds the absolute links the tools carry (a [`CardSummary`]'s image and card page, and
-/// the deck, precon, sealed-product, set, drop, release-calendar, keyword-glossary and
+/// the deck, binder, precon, sealed-product, set, drop, release-calendar, keyword-glossary and
 /// price-alert pages, a tracked life-counter game's page and the public profile, collection,
 /// wish-list and deck pages), from `PUBLIC_SITE_URL` (a bare origin — config
 /// load normalises it to no trailing slash).
@@ -190,6 +190,11 @@ impl Links {
     /// The SPA's deck page: `/decks/{game}/{deck_id}` (`web/src/router/index.ts`).
     pub fn deck_page(&self, game: &str, deck_id: i32) -> String {
         format!("{}/decks/{}/{deck_id}", self.base, encode_segment(game))
+    }
+
+    /// The SPA's binder page: `/binders/{game}/{binder_id}` (`web/src/router/index.ts`).
+    pub fn binder_page(&self, game: &str, binder_id: i32) -> String {
+        format!("{}/binders/{}/{binder_id}", self.base, encode_segment(game))
     }
 
     /// The SPA's precon page: `/decks/{game}/precons/{slug}` (`web/src/router/index.ts`).

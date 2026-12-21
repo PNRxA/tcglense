@@ -207,7 +207,7 @@ swap in these cards", "import my Archidekt collection", "what does my deck still
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter, run a
 pod or league night over it — or sit down at the online table and play a game against it. Its
-one hundred tools (one hundred and two on a deployment with printers on) cover nearly everything the REST API does for the user's own library; what
+one hundred and five tools (one hundred and seven on a deployment with printers on) cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -613,13 +613,14 @@ page of its own). Two choices to keep:
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for one hundred (with printers, one hundred and two) tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for one hundred and five (with printers, one hundred and seven) tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
   `get_buy_list`, `get_shared_cards`, `get_buildable_precons`, `get_needed_cards` with a
   `precon`, and `export_holdings` → Analytics; `add_deck_to_collection`,
-  `import_collection`, `import_deck` and `create_deck` with `from_opening` → Import) charge the class themselves through `ratelimit::charge_user_class`,
+  `import_collection`, `import_deck`, `create_deck` with `from_opening` and the binder gap
+  writes `fill_binder_gaps` / `add_binder_gaps_to_wish_list` → Import) charge the class themselves through `ratelimit::charge_user_class`,
   which runs the middleware's own private `charge` — same switch, same
   `rl:user:<class>:<uid>` buckets, same Redis fail-open — so the assistant and the app drain
   **one** budget and an MCP connection cannot multiply a user's analysis or import rate.
@@ -2394,8 +2395,17 @@ calls made, and what each costs:
   work — while the dry run is the same plan without the writes, repeated as the user toggles
   options, so the roomier analytics bucket. Create-with-import shares the create route's path,
   so it charges `Import` in-handler rather than letting a body flag dodge the class.
-- **No MCP tools yet.** The tool list has pinned counts, a byte budget and a confirmation rule per
-  write; binder tools belong in their own change once the REST shapes settle.
+- **The MCP binder tools are five, not the whole surface.** An assistant can list and read
+  binders, find which binder holds a card, fill the gaps from the collection and wish for the
+  rest (plus `get_buy_list`'s `binder` source) — the questions people ask a binder ("where is my
+  Rhystic Study?", "what's left to finish my set binder?"). Creating, placing, removing,
+  reserving, importing and arranging stay in the app: they are layout work a person does
+  looking at the pages, each would cost tool-list bytes on every connection, and a wrong
+  placement is easy to make and tedious to describe back. `find_binders_with_card` matches
+  **any printing** while the card page's REST lookup matches the exact one: an assistant's card
+  id is usually the newest printing of a name (search_cards' default), so exact matching would
+  answer "not in any binder" for the copy the user actually owns — one core, the match a
+  parameter, so the two can't drift.
 
 ## Preconstructed decks (issue #363's catalog sibling)
 
@@ -4299,6 +4309,16 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   running): it fails by design, not by accident. A unit spec (`useCardScanner.spec.ts`) locks the
   explicit-paths contract so a refactor can't silently fall back to the CDN. Bonus: the
   scanner now works where jsdelivr is blocked and leaks no usage/IP to a CDN.
+- **A scan's destination decides what its counts mean.** The twin surfaces keep the absolute
+  rhythm (the panel shows the holding's total, Undo restores it); a binder or deck shows copies
+  to put in now, because a binder copy is a slot and a deck row is per section — an absolute
+  total there would be a guess about which slot or section the user meant. The deck writer
+  starts each write and each Undo from a fresh read rather than the page's cache, since a rapid
+  second scan of the same printing would otherwise PUT a count the first write's refetch hadn't
+  reached yet; the binder writer's Undo reads fresh too, while its commit accepts a copy up to
+  5 s old (its own last write seeds the cache, and a placement is additive — the read only
+  names which slots were gaps). Undo reverses only what is still recognisably its own (a slot
+  still holding that printing and finish; at most the copies it added) and lists the rest.
 
 ## Leagues (pods and league nights over the life counter)
 

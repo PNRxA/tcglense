@@ -4,6 +4,8 @@ import type {
   ArrangeBinderResponse,
   Binder,
   BinderDetail,
+  BinderGapsToWishlistResponse,
+  BuyList,
   CardBinderRef,
   CreateBinderRequest,
   FillBinderReservationsResponse,
@@ -34,6 +36,7 @@ export type {
   Binder,
   BinderDetail,
   BinderFillCopy,
+  BinderGapsToWishlistResponse,
   BinderImportFill,
   BinderImportOrder,
   BinderImportPlan,
@@ -242,6 +245,32 @@ export function fillBinderReservations(
 ): Promise<FillBinderReservationsResponse> {
   return request<FillBinderReservationsResponse>(
     `${binderBase(game, binderId)}/reservations/fill`,
+    { method: 'POST', token },
+  )
+}
+
+/** "The gaps to buy": one row per printing a reserved gap waits for — minus, in a linked
+ * binder, the gaps the collection can already fill (those go in through
+ * {@link fillBinderReservations}) — `quantity` its gap count. The shared buy-list shape, so it
+ * plugs into the stores of `lib/bulkBuy.ts` like any other shopping list. */
+export function getBinderGapsBuyList(
+  token: string,
+  game: string,
+  binderId: number,
+): Promise<BuyList> {
+  return request<BuyList>(`${binderBase(game, binderId)}/reservations/buy-list`, { token })
+}
+
+/** Raise the wish list to want at least each gap-to-buy's count (the same gaps as
+ * {@link getBinderGapsBuyList}); only the shortfall is added, as regular copies, so a repeat
+ * adds nothing. Writes the wish list only — never the binder or the collection. */
+export function addBinderGapsToWishlist(
+  token: string,
+  game: string,
+  binderId: number,
+): Promise<BinderGapsToWishlistResponse> {
+  return request<BinderGapsToWishlistResponse>(
+    `${binderBase(game, binderId)}/reservations/wishlist`,
     { method: 'POST', token },
   )
 }

@@ -63,15 +63,26 @@ pub async fn list_binders(
     Path(game): Path<String>,
 ) -> Result<Json<DataBody<Vec<BinderResponse>>>, AppError> {
     require_game(&game)?;
+    let data = user_binders(&state.db, user.id, &game).await?;
+    Ok(Json(DataBody { data }))
+}
+
+/// The body of [`list_binders`] (the game already checked), for an in-process caller too (the
+/// MCP `list_binders`): the user's binders of `game`, most recently updated first, shaped by
+/// [`binder_headers`]. Unpaged — at most `MAX_BINDERS_PER_GAME`.
+pub(crate) async fn user_binders<C: ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+) -> Result<Vec<BinderResponse>, AppError> {
     let binders = Binder::find()
-        .filter(binder::Column::UserId.eq(user.id))
-        .filter(binder::Column::Game.eq(&game))
+        .filter(binder::Column::UserId.eq(user_id))
+        .filter(binder::Column::Game.eq(game))
         .order_by_desc(binder::Column::UpdatedAt)
         .order_by_desc(binder::Column::Id)
-        .all(&state.db)
+        .all(db)
         .await?;
-    let data = binder_headers(&state.db, &binders).await?;
-    Ok(Json(DataBody { data }))
+    binder_headers(db, &binders).await
 }
 
 /// Get binder

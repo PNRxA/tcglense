@@ -386,6 +386,13 @@ fn reach(tool: &str, ids: Ids, code: &str) -> Reach {
         }
         "list_price_alerts" | "create_price_alert" | "update_price_alert"
         | "delete_price_alert" => Reach::Not("price alerts"),
+        "list_binders"
+        | "get_binder"
+        | "find_binders_with_card"
+        | "fill_binder_gaps"
+        | "add_binder_gaps_to_wish_list" => {
+            Reach::Not("binders: a binder's own slots and gaps, never a deck")
+        }
         "list_printers" | "print_card" => {
             Reach::Not("printers: a printer and one catalog card by id, never a deck")
         }

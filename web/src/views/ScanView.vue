@@ -9,18 +9,24 @@ import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import QuickAddBox from '@/components/collection/QuickAddBox.vue'
 import ScanCameraSurface from '@/components/collection/ScanCameraSurface.vue'
 import ScanCaptureDock from '@/components/collection/ScanCaptureDock.vue'
+import ScanCommitNotice from '@/components/collection/ScanCommitNotice.vue'
+import ScanDestinationPicker from '@/components/collection/ScanDestinationPicker.vue'
 import ScanMatchPanel from '@/components/collection/ScanMatchPanel.vue'
 import ScanSessionList from '@/components/collection/ScanSessionList.vue'
 import { useCardScanner } from '@/composables/useCardScanner'
 import { onPageHidden } from '@/composables/usePageHidden'
 import { useScanSession } from '@/composables/useScanSession'
+import { useScanDestinationChoice } from '@/composables/scan/useScanDestinationChoice'
+import { useScanStatusCopy } from '@/composables/scan/useScanStatusCopy'
 import { printingMetadataLabel } from '@/lib/printings'
+import { COLLECTION_DESTINATION } from '@/lib/scanDestination'
 import { usePageMeta } from '@/lib/seo'
 import { useScanPreferencesStore } from '@/stores/scanPreferences'
 
-// Scan physical cards into the collection with the phone/webcam camera. A capture identifies
-// the card visually and uses OCR to pin its printing. The current match remains tentative until
-// it is confirmed, scanning advances to another card, or the session ends.
+// Scan physical cards with the phone/webcam camera into a destination — the collection by
+// default, or the wish list, a binder or a deck (the picker; `?to=` deep links). A capture
+// identifies the card visually and uses OCR to pin its printing. The current match remains
+// tentative until it is confirmed, scanning advances to another card, or the session ends.
 usePageMeta({ title: 'Scan cards', canonicalPath: '/scan', noindex: true })
 
 const scanPrefs = useScanPreferencesStore()
@@ -40,6 +46,9 @@ const {
   capture,
 } = useCardScanner(video)
 
+const choice = useScanDestinationChoice(game)
+const { binders, decks } = choice
+const session = useScanSession(game, choice.key)
 const {
   match,
   prints,
@@ -64,38 +73,42 @@ const {
   log,
   addedCount,
   unrecognized,
-  commitError,
-  handleCapture,
-  finalizeCurrent,
-  confirmCurrent,
-  discardCurrent,
-  selectId,
-  setName,
-  adjust,
-  undo,
-  logManualEntry,
-  retryOwned,
-  retryPrintings,
-  pickCandidate,
-  loadMorePrintings,
-} = useScanSession(game)
+  commitProblem,
+  undoProblems,
+  destination,
+  destinationInfo,
+  destinationBinder,
+  destinationDeck,
+  deckSection,
+  addToCollection,
+  countMode,
+} = session
+const { handleCapture, finalizeCurrent, confirmCurrent, discardCurrent } = session
+// A deep link or remembered binder/deck that no longer exists falls back to the collection.
+watch(
+  choice.invalid,
+  (bad) => {
+    if (bad) void session.switchDestination(COLLECTION_DESTINATION)
+  },
+  { immediate: true },
+)
 
 const reading = ref(false)
 const stopping = ref(false)
 const captureRejected = ref(false)
 const isReady = computed(() => status.value === 'ready')
 const cardDetected = computed(() => detectedQuad.value !== null)
+const locked = computed(() => finalizing.value || resolving.value || undoing.value)
+const processing = computed(() => reading.value || locked.value || stopping.value)
 const captureEnabled = computed(
-  () =>
-    isReady.value &&
-    cardDetected.value &&
-    advanceReady.value &&
-    !reading.value &&
-    !resolving.value &&
-    !finalizing.value &&
-    !undoing.value &&
-    !stopping.value,
+  () => isReady.value && cardDetected.value && advanceReady.value && !processing.value,
 )
+// Where the add-by-name box writes: the twin surfaces through its own dialog (logged as a
+// manual add), a binder or deck by starting a tentative match in the review panel.
+const holdingsList = computed(() => {
+  const kind = destinationInfo.value.key.kind
+  return kind === 'collection' || kind === 'wishlist' ? kind : null
+})
 
 watch([status, cardDetected], ([nextStatus, hasCard]) => {
   if (captureRejected.value && (nextStatus !== 'ready' || hasCard)) {
@@ -103,24 +116,25 @@ watch([status, cardDetected], ([nextStatus, hasCard]) => {
   }
 })
 
-const successMessage = ref<string | null>(null)
-let successTimer: number | null = null
-watch(addedCount, (count, previous) => {
-  if (count < previous) {
-    if (successTimer !== null) window.clearTimeout(successTimer)
-    successTimer = null
-    successMessage.value = null
-    return
-  }
-  if (count === previous) return
-  const name = log.value[0]?.card.name ?? 'Card'
-  successMessage.value = `Added ${name}. ${count} ${count === 1 ? 'card' : 'cards'} added this session.`
-  if (successTimer !== null) window.clearTimeout(successTimer)
-  successTimer = window.setTimeout(() => {
-    successMessage.value = null
-    successTimer = null
-  }, 2500)
-})
+const { successMessage, activityLabel, statusHint, captureLabel, confirmLabel, breadcrumbs } =
+  useScanStatusCopy({
+    game,
+    log,
+    addedCount,
+    match,
+    destination: destinationInfo,
+    advanceReady,
+    cardDetected,
+    processing,
+    finalizing,
+    stopping,
+    undoing,
+    resolving,
+    captureRejected,
+    commitProblem,
+    ownedError,
+    unrecognized,
+  })
 
 async function captureNow() {
   if (!captureEnabled.value) return
@@ -156,22 +170,14 @@ async function stopScanning() {
   }
 }
 
-onBeforeUnmount(() => {
-  if (successTimer !== null) window.clearTimeout(successTimer)
-  void finalizeCurrent()
-})
+onBeforeUnmount(() => void finalizeCurrent())
 
 // Leaving the page ends the scan: `useCardScanner` releases the camera itself, and the
-// tentative card is saved here — same loss-prevention contract Stop and navigation follow,
-// for the same reason they have it. It matters more here, not less: a backgrounded mobile tab
-// can be discarded by the OS without ever unmounting, so this is the last moment the card on
-// screen can be written at all, and an unwanted add is one tap of Undo in the session log.
-// Best-effort by nature — the panel is only cleared if the save actually landed, so a card
-// that couldn't be written is still there (with its error) when the user comes back.
-// Clear only the card this finalize actually saved. Unlike Stop and route-leave, this can run
-// with a capture in flight (tap Scan, then leave), and that capture's handleCapture swaps a
-// brand-new match in while the save settles — discarding "whatever is on screen now" would
-// wipe a card that was scanned but never written.
+// tentative card is saved here — same loss-prevention contract Stop and navigation follow.
+// A backgrounded mobile tab can be discarded by the OS without ever unmounting, so this is
+// the last moment the card on screen can be written at all. Clear only the card this
+// finalize actually saved: a capture in flight can swap a brand-new match in while the save
+// settles, and discarding "whatever is on screen now" would wipe a card never written.
 onPageHidden(() => {
   const pending = match.value
   void finalizeCurrent().then((saved) => {
@@ -186,34 +192,6 @@ onBeforeRouteLeave(async () => {
   return true
 })
 
-const activityLabel = computed(() => {
-  if (finalizing.value || stopping.value) return 'Saving the final card…'
-  if (undoing.value) return 'Updating the session…'
-  if (resolving.value) return 'Matching the card…'
-  return 'Scanning the card…'
-})
-const processing = computed(
-  () => reading.value || resolving.value || finalizing.value || undoing.value || stopping.value,
-)
-const statusHint = computed(() => {
-  if (processing.value) return activityLabel.value
-  if (captureRejected.value) {
-    return 'Keep the whole card inside the guide and hold it still, then try again.'
-  }
-  if (commitError.value) return "Couldn't save the last card. Check your connection and retry."
-  if (ownedError.value) return "Couldn't load the count for this printing."
-  if (unrecognized.value) return "That card wasn't recognised. Try again or add it by name."
-  if (successMessage.value) return successMessage.value
-  if (match.value && !advanceReady.value) return 'Finishing the current match…'
-  if (match.value) return `Review ${match.value.name}, or add it and scan the next card.`
-  if (cardDetected.value) return 'Card locked on — ready to scan.'
-  return 'Fit one flat card inside the guide with space around every edge.'
-})
-const captureLabel = computed(() => {
-  if (match.value && !advanceReady.value) return 'Finishing match…'
-  return match.value ? 'Add & scan next' : 'Scan card'
-})
-
 const cameraSection = ref<HTMLElement | null>(null)
 const reviewSection = ref<HTMLElement | null>(null)
 
@@ -224,41 +202,34 @@ function scrollSectionIntoView(section: HTMLElement | null, { focus = false } = 
   if (focus) section.focus({ preventScroll: true })
 }
 
-// `focus` moves keyboard focus onto the results — right for the explicit "Review" tap
-// (deliberate navigation), but the automatic post-scan scroll only brings the panel into
-// view: stealing focus each scan would break the rapid "Add & scan next" rhythm, and the
-// aria-live region already announces the match to screen readers.
+// `focus` moves keyboard focus onto the results — right for the explicit "Review" tap, but
+// the automatic post-scan scroll only brings the panel into view (stealing focus each scan
+// would break the rapid "Add & scan next" rhythm; the live region announces the match).
 function reviewMatch({ focus = true }: { focus?: boolean } = {}) {
   scrollSectionIntoView(reviewSection.value, { focus })
 }
 
-// The return half of the same rhythm: finishing with a match ("Add card" / "Discard") ends
-// the review, so put the camera back on screen instead of leaving the user scrolled to an
-// empty panel with a manual scroll between them and the next card. Same no-focus rule as
-// the outbound scroll — the camera surface owns its own controls.
-function returnToCamera() {
-  scrollSectionIntoView(cameraSection.value)
-}
-
 // Auto-scroll only helps the single-column (mobile/tablet) layout, where the review section
-// sits below the camera and off-screen. On the two-column (lg+) layout it's already beside
-// the camera — and the toggle is hidden there — so a scroll would just yank the page around.
+// sits below the camera and off-screen; on lg+ it's already beside the camera.
 function shouldAutoScroll() {
   if (!scanPrefs.autoScrollToReview) return false
   return !window.matchMedia('(min-width: 1024px)').matches
 }
 
-// Both scroll back only once the panel actually cleared: a failed save keeps the match on
-// screen (with its error) to retry, and a locked session ignores the tap outright — either
-// way the review is still where the user needs to be.
+// Finishing with a match ("Add card" / "Discard") puts the camera back on screen — only once
+// the panel actually cleared (a failed save keeps the match to retry).
 async function confirmAndReturn() {
   await confirmCurrent()
-  if (!match.value && shouldAutoScroll()) returnToCamera()
+  if (!match.value && shouldAutoScroll()) scrollSectionIntoView(cameraSection.value)
 }
 
 function discardAndReturn() {
   discardCurrent()
-  if (!match.value && shouldAutoScroll()) returnToCamera()
+  if (!match.value && shouldAutoScroll()) scrollSectionIntoView(cameraSection.value)
+}
+
+async function pickByName(name: string) {
+  if ((await session.startNamedMatch(name)) && shouldAutoScroll()) reviewMatch({ focus: false })
 }
 </script>
 
@@ -268,7 +239,7 @@ function discardAndReturn() {
     :class="isReady ? 'pb-32 lg:pb-8' : 'pb-4 sm:pb-6 lg:pb-8'"
   >
     <div class="hidden lg:block">
-      <PageBreadcrumbs :items="[{ label: 'Collection', to: '/collection' }, { label: 'Scan' }]" />
+      <PageBreadcrumbs :items="breadcrumbs" />
     </div>
 
     <header class="scan-page-header mb-3 lg:mb-6">
@@ -286,9 +257,24 @@ function discardAndReturn() {
         :class="{ 'hidden lg:block': status !== 'idle' }"
       >
         Fit one card inside the guide and tap Scan. Review the match; scanning the next card adds
-        the previous one.
+        the previous one to {{ destinationInfo.phrase }}.
       </p>
     </header>
+
+    <!-- Where this session writes: usable before and during scanning; a change commits the
+         tentative card to the old destination first (the session refuses it if that fails). -->
+    <ScanDestinationPicker
+      v-model:deck-section="deckSection"
+      v-model:add-to-collection="addToCollection"
+      class="mb-3 lg:mb-6"
+      :destination="destination"
+      :binders="binders"
+      :decks="decks"
+      :binder="destinationBinder"
+      :deck="destinationDeck"
+      :disabled="processing"
+      @change="session.switchDestination"
+    />
 
     <!-- Auto-scroll toggle: only the single-column layout moves between the camera and the
          review, so the control lives here and is hidden on the two-column (lg+) layout where
@@ -336,7 +322,7 @@ function discardAndReturn() {
         :status-hint="statusHint"
         :capture-label="captureLabel"
         :capture-disabled="!captureEnabled"
-        :controls-disabled="reading || resolving || finalizing || undoing || stopping"
+        :controls-disabled="processing"
         :stop-disabled="finalizing || reading || resolving || stopping"
         :stopping="stopping"
         :match-name="match?.name ?? null"
@@ -353,13 +339,13 @@ function discardAndReturn() {
         tabindex="-1"
         aria-label="Scan results"
       >
-        <div
-          v-if="commitError"
-          class="border-destructive/40 text-destructive flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
-        >
-          <TriangleAlert class="size-4 shrink-0" aria-hidden="true" />
-          Couldn't save the last change. Check your connection and try again.
-        </div>
+        <ScanCommitNotice
+          :problem="commitProblem"
+          :undo-problems="undoProblems"
+          :disabled="locked"
+          @approve="session.approveCollectionAdd"
+          @decline="session.declineCollectionAdd"
+        />
 
         <div
           v-if="ownedError"
@@ -367,7 +353,7 @@ function discardAndReturn() {
         >
           <TriangleAlert class="size-4 shrink-0" aria-hidden="true" />
           <span>Couldn't read your current count for this printing.</span>
-          <Button variant="outline" class="ml-auto min-h-11 lg:min-h-9" @click="retryOwned">
+          <Button variant="outline" class="ml-auto min-h-11 lg:min-h-9" @click="session.retryOwned">
             Retry
           </Button>
         </div>
@@ -404,14 +390,17 @@ function discardAndReturn() {
             :resolving="resolving"
             :owned-error="ownedError"
             :candidates="candidates"
-            :disabled="finalizing || resolving || undoing"
-            @name="setName"
-            @select="selectId"
-            @adjust="adjust"
+            :disabled="locked"
+            :count-mode="countMode"
+            :baseline-word="destination.kind === 'wishlist' ? 'wanted' : 'had'"
+            :confirm-label="confirmLabel"
+            @name="session.setName"
+            @select="session.selectId"
+            @adjust="session.adjust"
             @confirm="confirmAndReturn"
             @discard="discardAndReturn"
-            @load-more="loadMorePrintings"
-            @retry-printings="retryPrintings"
+            @load-more="session.loadMorePrintings"
+            @retry-printings="session.retryPrintings"
           />
         </div>
 
@@ -427,8 +416,8 @@ function discardAndReturn() {
               class="group w-24 shrink-0 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
               :aria-label="`Pick ${candidate.card.name}, ${printingMetadataLabel(candidate.card)}`"
               :aria-pressed="candidate.card.id === selectedId"
-              :disabled="finalizing || resolving || undoing"
-              @click="pickCandidate(candidate.card)"
+              :disabled="locked"
+              @click="session.pickCandidate(candidate.card)"
             >
               <CardImage
                 :game="game"
@@ -455,7 +444,8 @@ function discardAndReturn() {
           v-else-if="isReady && !match"
           class="text-muted-foreground rounded-xl border border-dashed p-5 text-center text-sm"
         >
-          The card you scan will appear here to review before it is added.
+          The card you scan will appear here to review before it goes to
+          {{ destinationInfo.phrase }}.
         </div>
 
         <div v-if="addedCount > 0">
@@ -463,23 +453,31 @@ function discardAndReturn() {
             Added this session
             <span class="text-muted-foreground tabular-nums">({{ addedCount }})</span>
           </h2>
-          <ScanSessionList
-            :game="game"
-            :entries="log"
-            :disabled="finalizing || resolving || undoing"
-            @undo="undo"
-          />
+          <ScanSessionList :game="game" :entries="log" :disabled="locked" @undo="session.undo" />
         </div>
 
         <!-- The manual fallback stays on screen rather than behind a disclosure: the moment it
-             is needed is the moment a card just failed to scan, and making the user find and
-             open a panel then is exactly the wrong time to hide it. Its saves are filed in the
-             session history too — they write to the same collection the scanner does, so the
-             running tally would otherwise undercount the session, and the card added by name
-             would be the one card missing a one-tap undo. -->
+             is needed is the moment a card just failed to scan. It follows the destination: the
+             collection/wish list through its own dialog (filed in the session history with the
+             same undo), a binder/deck by starting a tentative match in the review panel above —
+             never a silent write to the collection while another destination is chosen. -->
         <div class="rounded-xl border p-3">
           <h2 class="mb-2 text-sm font-medium">Can't scan this card? Add it by name</h2>
-          <QuickAddBox :game="game" @saved="logManualEntry" />
+          <QuickAddBox
+            v-if="holdingsList"
+            :key="holdingsList"
+            :game="game"
+            :list="holdingsList"
+            @saved="session.logManualEntry"
+          />
+          <QuickAddBox
+            v-else
+            key="pick"
+            :game="game"
+            pick-only
+            :target-label="destinationInfo.phrase"
+            @pick="pickByName"
+          />
         </div>
       </section>
     </div>

@@ -119,9 +119,11 @@ describe('resource-kind wording', () => {
   it('describes an assistant (MCP) by its tools, every family of them', () => {
     const mcp = accessDescriptions('mcp')
     expect(mcp.read.lead).toBe(
-      'View your cards, decks, games and price alerts, and browse the catalog:',
+      'View your cards, decks, binders, games and price alerts, and browse the catalog:',
     )
-    expect(mcp.write.lead).toBe('Change your cards, decks, games, sharing and price alerts:')
+    expect(mcp.write.lead).toBe(
+      'Change your cards, decks, binders, games, sharing and price alerts:',
+    )
     const read = levelText(mcp.read)
     const write = levelText(mcp.write)
     // get_holdings / list_holdings / get_holdings_analysis (summary, sets, breakdown, value
@@ -139,6 +141,11 @@ describe('resource-kind wording', () => {
     // get_needed_cards, get_buy_list, find_decks_with_card, get_shared_cards.
     expect(read).toContain('Your decks and deck folders, with their analysis, comparisons')
     expect(read).toContain('the cards they still need or share between them, and buy lists')
+    // list_binders / get_binder (pages and reserved gaps), find_binders_with_card, and
+    // get_buy_list with a binder (its gaps to buy).
+    expect(read).toContain(
+      'your binders — their pages, the gaps left for cards and a buy list of those gaps',
+    )
     // list_deck_snapshots (and compare_decks against a snapshot).
     expect(read).toContain('saved versions')
     // export_holdings / export_deck and get_import_job.
@@ -166,6 +173,10 @@ describe('resource-kind wording', () => {
       'Add, change and remove cards and sealed products in your collection and wish list',
     )
     expect(write).toContain('every card of a deck or preconstructed deck')
+    // add_binder_gaps_to_wish_list, and fill_binder_gaps (copies from the collection into a
+    // linked binder's reserved gaps — it adds nothing to the collection).
+    expect(write).toContain('a binder’s gaps (added to your wish list)')
+    expect(write).toContain('fill a binder’s gaps with cards from your collection')
     // The high-risk powers are named outright, never folded into a vaguer phrase:
     // import_collection's replace mode,
     expect(write).toContain('replace it, removing every card not in the import')
@@ -244,6 +255,8 @@ describe('resource-kind wording', () => {
       'sharing settings',
       'decks and deck folders',
       'binders',
+      // GET …/reservations/buy-list: a binder's gaps to buy.
+      'binders, with a buy list of their gaps',
       'life-counter games',
       'leagues',
       'search the card catalog',
@@ -264,6 +277,8 @@ describe('resource-kind wording', () => {
       // placement's or import's collection add.
       'create, fill, edit and delete binders',
       'adding cards to your collection when placing or importing them in a binder',
+      // POST …/reservations/wishlist: a binder route that writes the wish list.
+      'a binder’s reserved gaps to your wish list',
       'life-counter games',
       'create, edit and delete leagues',
     ]) {

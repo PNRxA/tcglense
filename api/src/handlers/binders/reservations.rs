@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use axum::{Json, extract::State};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, Set,
 };
 
 use crate::auth::extractor::WritableUser;
@@ -62,6 +62,18 @@ pub(super) async fn reserved_with_cards<C: ConnectionTrait>(
         .filter(binder_reservation::Column::BinderId.eq(binder_id))
         .order_by_asc(binder_reservation::Column::Position)
         .all(conn)
+        .await?)
+}
+
+/// How many reservations `binder_id` has, an orphaned one (its card gone) included — so a
+/// reader of the owner's detail, whose `reserved` leaves orphans out, can count them.
+pub(crate) async fn count_reservations<C: ConnectionTrait>(
+    conn: &C,
+    binder_id: i32,
+) -> Result<u64, AppError> {
+    Ok(BinderReservation::find()
+        .filter(binder_reservation::Column::BinderId.eq(binder_id))
+        .count(conn)
         .await?)
 }
 

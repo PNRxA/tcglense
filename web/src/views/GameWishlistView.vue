@@ -10,6 +10,7 @@ import SetGroupGrid from '@/components/cards/SetGroupGrid.vue'
 import StickySearchBar from '@/components/cards/StickySearchBar.vue'
 import CollectionSignInPrompt from '@/components/collection/CollectionSignInPrompt.vue'
 import QuickAddBox from '@/components/collection/QuickAddBox.vue'
+import ScanCardsLink from '@/components/collection/ScanCardsLink.vue'
 import SetsScopeToggle from '@/components/collection/SetsScopeToggle.vue'
 import BuyListDialog from '@/components/wishlist/BuyListDialog.vue'
 import WishlistSettingsMenu from '@/components/wishlist/WishlistSettingsMenu.vue'
@@ -182,6 +183,9 @@ usePageMeta({
               Quick add a card
             </p>
             <QuickAddBox :game="game" list="wishlist" />
+            <ScanCardsLink :destination="{ kind: 'wishlist' }" class="mt-2 inline-flex">
+              Scan cards onto your wish list
+            </ScanCardsLink>
           </div>
           <div>
             <p class="text-muted-foreground mb-1.5 text-xs font-medium tracking-wide uppercase">

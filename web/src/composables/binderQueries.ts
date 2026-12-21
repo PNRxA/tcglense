@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/vue-query'
 import { computed, type Ref } from 'vue'
 import {
+  addBinderGapsToWishlist,
   arrangeBinder,
   clearBinderReservation,
   clearBinderReservations,
@@ -24,6 +25,7 @@ import {
   type ArrangeBinderResponse,
   type Binder,
   type BinderDetail,
+  type BinderGapsToWishlistResponse,
   type BinderImportPlan,
   type CardBinderRef,
   type CreateBinderRequest,
@@ -38,6 +40,7 @@ import {
   type UpdateBinderRequest,
 } from '@/lib/api'
 import { invalidateCollectionData } from '@/composables/useCollection'
+import { invalidateWishlistData } from '@/composables/useWishlist'
 import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
 
 // ---------- Binder query + mutation composables ----------
@@ -353,6 +356,20 @@ export function useFillReservationsMutation() {
       fillBinderReservations(token, vars.game, vars.binderId),
     onSuccess: (res: FillBinderReservationsResponse, vars: { game: string }) =>
       invalidateBinders(qc, vars.game, { detail: res.binder, otherDetails: true }),
+  }
+  return useAuthedMutation(options)
+}
+
+/** Add the binder's gaps to buy to the wish list (raise-to-at-least, so a repeat adds
+ * nothing). It writes the wish list only — no binder, no collection — so the one invalidation
+ * is the wish list's own (the same helper its card writes run). */
+export function useAddBinderGapsToWishlistMutation() {
+  const qc = useQueryClient()
+  const options = {
+    mutationFn: (token: string, vars: { game: string; binderId: number }) =>
+      addBinderGapsToWishlist(token, vars.game, vars.binderId),
+    onSuccess: (_res: BinderGapsToWishlistResponse, vars: { game: string }) =>
+      invalidateWishlistData(qc, vars.game),
   }
   return useAuthedMutation(options)
 }

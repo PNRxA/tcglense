@@ -35,9 +35,20 @@ import type { Product } from '@/lib/api'
 // are chosen by mouse or keyboard and announced via the standard combobox/listbox ARIA
 // roles. Both kinds normalise to one `QuickAddOption` shape so the listbox render, the
 // keyboard handling, and the reset flow stay shared.
+//
+// `pickOnly` (card mode): picking a name doesn't open the print dialog or write anything — it
+// emits `pick` with the name, for a host that routes it into its own flow (the scan page's
+// binder/deck destinations start a tentative match from it). `targetLabel` then names where
+// the host will put it, for the input's accessible label.
 const props = withDefaults(
-  defineProps<{ game: string; list?: CardListTarget; kind?: 'card' | 'product' }>(),
-  { list: 'collection', kind: 'card' },
+  defineProps<{
+    game: string
+    list?: CardListTarget
+    kind?: 'card' | 'product'
+    pickOnly?: boolean
+    targetLabel?: string
+  }>(),
+  { list: 'collection', kind: 'card', pickOnly: false, targetLabel: undefined },
 )
 // Card-mode only: each landed write from the step-two print dialog, relayed to the host page.
 // Optional — the landings ignore it; the scan page uses it to file a manual add in the
@@ -46,11 +57,12 @@ const props = withDefaults(
 // This box outlives the dialog it opens, so it is the one hop that can safely be an event:
 // the two below it are callback props, because a tile's save routinely lands after that tile
 // has unmounted and Vue drops an emit from an unmounted instance (`QuickAddSavedReporter`).
-const emit = defineEmits<{ saved: [QuickAddSaved] }>()
+const emit = defineEmits<{ saved: [QuickAddSaved]; pick: [string] }>()
 const reportSaved: QuickAddSavedReporter = (write) => emit('saved', write)
 
 const game = toRef(props, 'game')
 const listName = computed(() => (props.list === 'wishlist' ? 'wish list' : 'collection'))
+const pickOnly = props.pickOnly && props.kind === 'card'
 const isProduct = props.kind === 'product'
 
 // One normalized suggestion shape shared by both kinds: card mode yields
@@ -111,11 +123,11 @@ const showDropdown = computed(() => open.value && trimmedTerm.value.length >= QU
 
 // Strings that vary by kind, computed once (from the fixed `kind`).
 const placeholder = isProduct ? 'Quick add a sealed product by name…' : 'Quick add a card by name…'
-const inputAriaLabel = computed(() =>
-  isProduct
-    ? `Quick add a sealed product to your ${listName.value}`
-    : `Quick add a card to your ${listName.value}`,
-)
+const inputAriaLabel = computed(() => {
+  if (isProduct) return `Quick add a sealed product to your ${listName.value}`
+  if (props.targetLabel) return `Find a card by name to add to ${props.targetLabel}`
+  return `Quick add a card to your ${listName.value}`
+})
 const listboxLabel = isProduct ? 'Sealed product suggestions' : 'Card name suggestions'
 const emptyLabel = computed(() =>
   isProduct
@@ -174,12 +186,15 @@ function close() {
 }
 
 function pick(option: QuickAddOption) {
-  if (isProduct) {
+  if (pickOnly) {
+    emit('pick', option.label)
+  } else if (isProduct) {
     selectedProduct.value = option.product ?? null
+    dialogOpen.value = true
   } else {
     selectedName.value = option.label
+    dialogOpen.value = true
   }
-  dialogOpen.value = true
   // Reset the box so the next quick-add starts clean, and hide the dropdown.
   clearTimeout(debounceTimer)
   term.value = ''
@@ -316,7 +331,7 @@ function onKeydown(event: KeyboardEvent) {
     </div>
 
     <QuickAddPrintDialog
-      v-if="kind === 'card'"
+      v-if="kind === 'card' && !pickOnly"
       v-model:open="dialogOpen"
       :game="game"
       :name="selectedName"
@@ -325,7 +340,7 @@ function onKeydown(event: KeyboardEvent) {
       @close-auto-focus="onDialogCloseAutoFocus"
     />
     <QuickAddProductDialog
-      v-else
+      v-else-if="kind === 'product'"
       v-model:open="dialogOpen"
       :game="game"
       :product="selectedProduct"

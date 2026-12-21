@@ -43,13 +43,26 @@ function makeCard(id: string, over: Partial<Card> = {}): Card {
 }
 
 function makeEntry(id: number, over: Partial<SessionEntry> = {}): SessionEntry {
+  const quantity = id
+  const foilQuantity = id === 1 ? 1 : 0
+  const previous = { quantity: id - 1, foil_quantity: id === 1 ? 1 : 0 }
   return {
     id,
     card: makeCard(String(id)),
-    quantity: id,
-    foil_quantity: id === 1 ? 1 : 0,
-    previous: { quantity: id - 1, foil_quantity: id === 1 ? 1 : 0 },
+    quantity,
+    foil_quantity: foilQuantity,
+    previous,
     source: 'scan',
+    destination: { key: { kind: 'collection' }, name: 'Collection', phrase: 'your collection' },
+    mode: 'absolute',
+    receipt: {
+      kind: 'holdings',
+      surface: 'collection',
+      game: 'mtg',
+      cardId: String(id),
+      previous,
+      next: { quantity, foil_quantity: foilQuantity },
+    },
     ...over,
   }
 }
@@ -155,5 +168,58 @@ describe('ScanSessionList', () => {
     const rows = wrapper.findAll('li')
     expect(rows[0]!.text()).toContain('added by name')
     expect(rows[1]!.text()).not.toContain('added by name')
+  })
+
+  it('labels each row with its destination and where it landed', async () => {
+    const binderRow = makeEntry(7, {
+      quantity: 2,
+      foil_quantity: 0,
+      previous: { quantity: 0, foil_quantity: 0 },
+      mode: 'additive',
+      destination: {
+        key: { kind: 'binder', binderId: 3, gapsOnly: false },
+        name: 'Trade binder',
+        phrase: 'Trade binder',
+      },
+      receipt: {
+        kind: 'binder',
+        game: 'mtg',
+        binderId: 3,
+        cardId: '7',
+        placed: [
+          { position: 3, foil: false },
+          { position: 4, foil: false },
+        ],
+        addedToCollection: { quantity: 0, foil_quantity: 0 },
+        gaps: [],
+      },
+    })
+    const deckRow = makeEntry(8, {
+      quantity: 1,
+      foil_quantity: 0,
+      previous: { quantity: 0, foil_quantity: 0 },
+      mode: 'additive',
+      destination: { key: { kind: 'deck', deckId: 5 }, name: 'Atraxa', phrase: 'Atraxa' },
+      receipt: {
+        kind: 'deck',
+        game: 'mtg',
+        deckId: 5,
+        sectionId: 9,
+        sectionName: 'Creatures',
+        cardId: '8',
+        added: { quantity: 1, foil_quantity: 0 },
+      },
+    })
+    const { wrapper } = await mountList([binderRow, deckRow])
+    const rows = wrapper.findAll('li')
+    expect(rows[0]!.text()).toContain('Trade binder')
+    expect(rows[0]!.text()).toContain('slot 4, slot 5')
+    expect(rows[0]!.text()).toContain('+2 regular')
+    expect(rows[0]!.text()).not.toContain('Now')
+    expect(rows[1]!.text()).toContain('Atraxa')
+    expect(rows[1]!.text()).toContain('Creatures')
+    expect(wrapper.find('button[aria-label="Undo adding Card 7 (Trade binder)"]').exists()).toBe(
+      true,
+    )
   })
 })

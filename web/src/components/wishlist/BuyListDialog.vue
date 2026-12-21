@@ -37,7 +37,8 @@ export interface BuyListSource {
 // deck's shopping list — to a store's bulk-entry page. The trigger opens a dialog that
 // fetches the shopping list (`GET /api/wishlist/{game}/buy-list` by default, the listing's
 // own query, so the rows are the grid's; or whatever `source` the caller plugs in — the deck
-// needed page passes its `…/needed/buy-list` read) only once open, then offers one button
+// needed page passes its `…/needed/buy-list` read, a precon's missing cards theirs, the owner's
+// binder page its gaps to buy) only once open, then offers one button
 // per store from `lib/bulkBuy.ts`: a **link** store
 // (TCGplayer's Mass Entry) is a plain outbound anchor with the cart prefilled, and a
 // **paste** store (MTG Mate) copies the list to the clipboard and opens its decklist page —
@@ -59,6 +60,11 @@ const props = defineProps<{
    * vue-query wants) and the authed read. The deck needed page passes its own; absent, the
    * dialog reads the wish list with `params`. */
   source?: BuyListSource
+  /** The trigger's label (default "Buy all") and the empty list's line (default: no wanted
+   * cards match) — a source whose list means something narrower words both itself. A
+   * `note` slot adds a line under the description (e.g. what the list leaves off). */
+  label?: string
+  emptyText?: string
 }>()
 
 const open = ref(false)
@@ -144,7 +150,7 @@ watch(open, (isOpen) => {
     <DialogTrigger as-child>
       <Button variant="outline" size="sm" :disabled="disabled">
         <ShoppingCart />
-        Buy all
+        {{ label ?? 'Buy all' }}
       </Button>
     </DialogTrigger>
     <DialogContent
@@ -163,6 +169,9 @@ watch(open, (isOpen) => {
         Send your list to a store's bulk-entry page. Prices and stock are the store's own — nothing
         is bought until you check out there.
       </DialogDescription>
+      <p v-if="$slots.note" class="text-muted-foreground text-sm" data-testid="buy-list-note">
+        <slot name="note" />
+      </p>
 
       <p v-if="loading" class="text-muted-foreground flex items-center gap-2 text-sm">
         <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
@@ -172,7 +181,7 @@ watch(open, (isOpen) => {
         {{ buyList.error.value?.message ?? 'Could not load your list. Please try again.' }}
       </p>
       <p v-else-if="empty" class="text-muted-foreground text-sm">
-        Nothing to buy — no wanted cards match.
+        {{ emptyText ?? 'Nothing to buy — no wanted cards match.' }}
       </p>
       <template v-else-if="list">
         <p class="text-sm">{{ summary }}</p>

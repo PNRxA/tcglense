@@ -25,6 +25,57 @@ vi.mock('@/composables/useScan', () => ({
   useScanMutation: mocks.useScanMutation,
 }))
 
+// The other destinations' writers and reads are built at setup too (the session can switch
+// to them); this file drives the collection, so they are inert stand-ins.
+vi.mock('@/composables/useWishlist', async () => {
+  const { ref } = await import('vue')
+  return {
+    useWishlistEntryQuery: () => ({
+      data: ref(undefined),
+      isSuccess: ref(false),
+      isFetching: ref(false),
+      isError: ref(false),
+      refetch: vi.fn<() => Promise<void>>(),
+    }),
+    useSetWishlistEntryMutation: () => ({
+      isPending: ref(false),
+      mutateAsync: vi.fn<(vars: unknown) => Promise<void>>(),
+    }),
+  }
+})
+
+vi.mock('@/composables/useDecks', async () => {
+  const { ref } = await import('vue')
+  return { useDeckQuery: () => ({ data: ref(undefined) }) }
+})
+
+vi.mock('@/composables/scan/binderScanQueries', async () => {
+  const { ref } = await import('vue')
+  return { useScanBinderQuery: () => ({ data: ref(undefined) }) }
+})
+
+vi.mock('@/composables/scan/binderWriter', async () => {
+  const { ref } = await import('vue')
+  return {
+    useBinderScanWriter: () => ({
+      writer: { mode: 'additive', commit: vi.fn<(...args: unknown[]) => Promise<unknown>>() },
+      undo: vi.fn<(receipt: unknown) => Promise<unknown>>(),
+      pending: ref(false),
+    }),
+  }
+})
+
+vi.mock('@/composables/scan/deckWriter', async () => {
+  const { ref } = await import('vue')
+  return {
+    useDeckScanWriter: () => ({
+      writer: { mode: 'additive', commit: vi.fn<(...args: unknown[]) => Promise<unknown>>() },
+      undo: vi.fn<(receipt: unknown) => Promise<unknown>>(),
+      pending: ref(false),
+    }),
+  }
+})
+
 interface PickerState {
   printings: Ref<Card[]>
   total: Ref<number>

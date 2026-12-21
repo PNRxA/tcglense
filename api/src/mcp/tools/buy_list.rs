@@ -8,6 +8,12 @@
 //! the app prefills, TCGplayer's Mass Entry, with that file's row format and URL budget
 //! ([`mass_entry`]), so the user gets something they can click.
 //!
+//! Source `binder` is a binder's **gaps to buy** (`GET /api/binders/{game}/{id}/reservations/
+//! buy-list`, through [`binder_gaps_buy_list_for`] — `handlers::binders::gaps`' one definition:
+//! the reserved gaps minus, in a linked binder, those the collection can fill); it takes the
+//! binder's `binder_id` and none of the other sources' arguments. A binder of another user is
+//! the core's "binder not found".
+//!
 //! Source `precon` (issue #762) is one preconstructed deck's missing cards
 //! (`GET /api/collection/{game}/buildable/precons/{slug}/buy-list`, through
 //! [`buildable_precon_buy_list_for`] — the needed fold with the precon as the demand, the
@@ -23,11 +29,13 @@ use rmcp::model::Tool;
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::handlers::binders::gaps::buy_list::binder_gaps_buy_list_for;
 use crate::handlers::collection::buildable_precon_buy_list_for;
 use crate::handlers::decks::{NeededParams, needed_buy_list_for};
 use crate::handlers::shared::{BuyList, ListParams};
 use crate::handlers::wishlist::wishlist_buy_list_for;
 
+use super::binders::resolve_binder_id;
 use super::deck_needed::{DemandMode, Matching};
 use super::holdings_list::{
     HeldFinish, HeldListOptions, HoldingSort, SortDirection, check_held_params,
@@ -61,6 +69,7 @@ pub enum BuyListSource {
     Wishlist,
     Decks,
     Precon,
+    Binder,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -73,6 +82,11 @@ pub struct GetBuyListInput {
     #[serde(default)]
     #[schemars(with = "String")]
     pub precon: Option<String>,
+    /// "binder" (required there): from list_binders.
+    #[schemars(range(min = 1))]
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    pub binder_id: Option<i64>,
     /// "decks": "card" (default; any owned printing covers any printing a deck wants) or
     /// "printing" (the exact printing).
     #[serde(default)]
@@ -211,8 +225,9 @@ pub fn tool() -> Tool {
              also lists the wanted sealed products), \"decks\" the cards their decks need \
              beyond their collection (the get_needed_cards shortfall), \"precon\" the cards \
              the precon `precon` is missing from the whole collection (as get_needed_cards \
-             with `precon`); for decks and a precon the copies are regular — pick the finish \
-             at the store. Each row is a printing with the copies to buy and its \
+             with `precon`), \"binder\" the gaps to buy of binder `binder_id` (its reserved \
+             pockets the collection can't fill); for decks, a precon and a binder the copies \
+             are regular — pick the finish at the store. Each row is a printing with the copies to buy and its \
              `tcgplayer_id` (`null` when TCGplayer doesn't list it). \
              `tcgplayer_mass_entry.url` opens TCGplayer's Mass Entry with the whole list \
              filled in — give the user that link; rows without an id go by name and set, and \
@@ -234,6 +249,7 @@ enum Request {
     Decks(NeededParams),
     /// A precon's slug, trimmed and bounded.
     Precon(String),
+    Binder(i32),
 }
 
 fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> {
@@ -251,6 +267,9 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
     };
     if input.precon.is_some() && input.source != BuyListSource::Precon {
         return Err(ToolFailure::new("precon is for source \"precon\""));
+    }
+    if input.binder_id.is_some() && input.source != BuyListSource::Binder {
+        return Err(ToolFailure::new("binder_id is for source \"binder\""));
     }
     let request = match input.source {
         BuyListSource::Wishlist => {
@@ -308,6 +327,23 @@ fn request(input: &GetBuyListInput) -> Result<(Request, u32, u16), ToolFailure> 
             check_len("precon", slug, MAX_SLUG_CHARS)?;
             Request::Precon(slug.to_string())
         }
+        BuyListSource::Binder => {
+            if input.mode.is_some()
+                || input.demand.is_some()
+                || input.deck_id.is_some()
+                || filter.is_some()
+                || set.is_some()
+                || options.is_given()
+            {
+                return Err(ToolFailure::new(
+                    "source \"binder\" takes only binder_id: its gaps to buy are the binder's",
+                ));
+            }
+            let binder_id = input
+                .binder_id
+                .ok_or_else(|| ToolFailure::new("source \"binder\" needs binder_id"))?;
+            Request::Binder(resolve_binder_id(binder_id)?)
+        }
     };
     Ok((request, page, limit))
 }
@@ -334,6 +370,9 @@ pub async fn run(
         Request::Decks(params) => needed_buy_list_for(ctx.state, user_id, &game, &params).await?,
         Request::Precon(slug) => {
             buildable_precon_buy_list_for(ctx.state, user_id, &game, &slug).await?
+        }
+        Request::Binder(binder_id) => {
+            binder_gaps_buy_list_for(&ctx.state.db, user_id, &game, binder_id).await?
         }
     };
     Ok(project(&game, input.source, list, page, limit))
@@ -502,6 +541,7 @@ mod tests {
         GetBuyListInput {
             source,
             precon: None,
+            binder_id: None,
             mode: None,
             demand: None,
             deck_id: None,
@@ -548,6 +588,45 @@ mod tests {
         let mut decks = input(BuyListSource::Decks);
         decks.sort = Some(HoldingSort::Price);
         assert!(request(&decks).is_err());
+    }
+
+    #[test]
+    fn a_binder_source_takes_only_its_binder_id() {
+        let mut call = input(BuyListSource::Binder);
+        call.binder_id = Some(7);
+        assert!(matches!(
+            request(&call),
+            Ok((Request::Binder(7), 1, DEFAULT_LIMIT))
+        ));
+        // Required there, positive, and nothing else beside it.
+        assert!(request(&input(BuyListSource::Binder)).is_err());
+        let mut zero = input(BuyListSource::Binder);
+        zero.binder_id = Some(0);
+        assert!(request(&zero).is_err());
+        for extra in [
+            |c: &mut GetBuyListInput| c.deck_id = Some(1),
+            |c: &mut GetBuyListInput| c.mode = Some(Matching::Card),
+            |c: &mut GetBuyListInput| c.filter = Some("t:elf".to_string()),
+            |c: &mut GetBuyListInput| c.precon = Some("some-slug".to_string()),
+            |c: &mut GetBuyListInput| c.sort = Some(HoldingSort::Name),
+        ] {
+            let mut call = input(BuyListSource::Binder);
+            call.binder_id = Some(7);
+            extra(&mut call);
+            assert!(request(&call).is_err(), "{call:?}");
+        }
+        // No other source takes a binder_id.
+        for source in [
+            BuyListSource::Wishlist,
+            BuyListSource::Decks,
+            BuyListSource::Precon,
+        ] {
+            let mut call = input(source);
+            call.binder_id = Some(7);
+            call.precon = (source == BuyListSource::Precon).then(|| "some-slug".to_string());
+            let message = request(&call).expect_err("refused").0;
+            assert!(message.contains("binder_id is for source"), "{message}");
+        }
     }
 
     #[test]

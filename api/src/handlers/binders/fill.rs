@@ -25,7 +25,9 @@
 use std::collections::HashMap;
 
 use axum::{Json, extract::State};
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, TransactionTrait,
+};
 
 use crate::auth::extractor::WritableUser;
 use crate::entities::prelude::Card;
@@ -37,7 +39,7 @@ use crate::handlers::shared::require_game;
 use crate::state::AppState;
 
 use super::allocation::FinishKey;
-use super::cards::{display_order, place_in};
+use super::cards::{PlaceMode, display_order, place_in};
 use super::import::{Inventory, Want, inventory};
 use super::read::{BinderViewer, binder_detail};
 use super::reservations::reserved_with_cards;
@@ -176,8 +178,33 @@ pub async fn fill_binder_reservations(
     WritableUser(user): WritableUser,
     Path((game, binder_id)): Path<(String, i32)>,
 ) -> Result<Json<FillBinderReservationsResponse>, AppError> {
-    require_game(&game)?;
-    let (txn, binder) = begin_binder_write(&state.db, user.id, &game, binder_id, now()).await?;
+    let (binder, positions) = fill_reservations_on(&state.db, user.id, &game, binder_id).await?;
+    let handle = crate::auth::username::handle_of(&user);
+    let binder = binder_detail(&state.db, &binder, handle, BinderViewer::Owner).await?;
+    Ok(Json(FillBinderReservationsResponse {
+        filled: i64::try_from(positions.len()).unwrap_or(i64::MAX),
+        remaining: binder.summary.reserved_count.unwrap_or(0),
+        positions,
+        binder,
+    }))
+}
+
+/// The body of [`fill_binder_reservations`] up to its answer, for an in-process caller too
+/// (the MCP `fill_binder_gaps`): prove the binder is `user_id`'s and lock it
+/// ([`begin_binder_write`] on `db`), refuse a standalone binder (`422`), fill every gap the
+/// collection's free copies cover, and commit — or roll back when nothing was fillable or on
+/// an error. Returns the binder row and the positions filled, in display order. On the pool
+/// this is the route's own transaction; on an MCP preview's open transaction it is a
+/// savepoint under it (the preview discards the outer one). Adds nothing to the collection,
+/// so there is no side effect for the caller to pay.
+pub(crate) async fn fill_reservations_on<C: TransactionTrait>(
+    db: &C,
+    user_id: i32,
+    game: &str,
+    binder_id: i32,
+) -> Result<(binder::Model, Vec<i32>), AppError> {
+    require_game(game)?;
+    let (txn, binder) = begin_binder_write(db, user_id, game, binder_id, now()).await?;
     if !binder.linked {
         txn.rollback().await?;
         return Err(AppError::Validation(
@@ -196,32 +223,28 @@ pub async fn fill_binder_reservations(
             .iter()
             .map(|(position, key)| (Some(*position), *key))
             .collect();
-        Ok::<_, AppError>(place_in(&txn, &binder, &placements, false).await?.0)
+        Ok::<_, AppError>(
+            place_in(&txn, &binder, &placements, PlaceMode::default())
+                .await?
+                .0,
+        )
     }
     .await;
-    let positions = match outcome {
+    match outcome {
         // Nothing fillable: nothing written (not even the lock's `updated_at`).
         Ok(positions) if positions.is_empty() => {
             txn.rollback().await?;
-            positions
+            Ok((binder, positions))
         }
         Ok(positions) => {
             txn.commit().await?;
-            positions
+            Ok((binder, positions))
         }
         Err(error) => {
             txn.rollback().await?;
-            return Err(error);
+            Err(error)
         }
-    };
-    let handle = crate::auth::username::handle_of(&user);
-    let binder = binder_detail(&state.db, &binder, handle, BinderViewer::Owner).await?;
-    Ok(Json(FillBinderReservationsResponse {
-        filled: i64::try_from(positions.len()).unwrap_or(i64::MAX),
-        remaining: binder.summary.reserved_count.unwrap_or(0),
-        positions,
-        binder,
-    }))
+    }
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ pub const HOLDINGS_ANALYSIS: Budget = Budget {
 };
 
 /// `get_buy_list`: the REST shopping lists' (`wishlist/{game}/buy-list`,
-/// `decks/{game}/needed/buy-list`) Analytics class.
+/// `decks/{game}/needed/buy-list`, a precon's and a binder's gaps' buy lists) Analytics class.
 pub const BUY_LIST: Budget = Budget {
     class: StricterClass::Analytics,
     work: "building a buy list",
@@ -106,6 +106,24 @@ pub const HOLDINGS_EXPORT: Budget = Budget {
     work: "exporting the collection or wish list",
     shared_with: "the collection analytics and exports in the TCGLense app",
     untouched: "nothing was exported",
+};
+
+/// `fill_binder_gaps`: the REST fill route's (`binders/{game}/{id}/reservations/fill`) Import
+/// class.
+pub const BINDER_FILL: Budget = Budget {
+    class: StricterClass::Import,
+    work: "filling binder gaps",
+    shared_with: "imports in the TCGLense app",
+    untouched: "nothing was placed",
+};
+
+/// `add_binder_gaps_to_wish_list`: the REST route's (`binders/{game}/{id}/reservations/wishlist`)
+/// Import class.
+pub const BINDER_WISHLIST: Budget = Budget {
+    class: StricterClass::Import,
+    work: "adding binder gaps to the wish list",
+    shared_with: "imports in the TCGLense app",
+    untouched: "nothing was added",
 };
 
 /// `print_card`: the REST card print route's (`printers/{id}/print`) Import class — a

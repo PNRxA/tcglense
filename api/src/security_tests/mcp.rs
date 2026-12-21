@@ -59,6 +59,8 @@ pub(super) const WRITE_TOOLS: &[&str] = &[
     "delete_deck_folder",
     "move_deck_to_folder",
     "add_deck_to_collection",
+    "fill_binder_gaps",
+    "add_binder_gaps_to_wish_list",
     "set_sharing",
     "start_life_game",
     "change_life",
@@ -555,6 +557,11 @@ async fn tools_list_names_every_tool_with_schemas_and_annotations() {
             "delete_deck_folder",
             "move_deck_to_folder",
             "add_deck_to_collection",
+            "list_binders",
+            "get_binder",
+            "find_binders_with_card",
+            "fill_binder_gaps",
+            "add_binder_gaps_to_wish_list",
             "get_account",
             "get_sharing",
             "set_sharing",
@@ -1581,6 +1588,18 @@ async fn read_only_credentials_can_read_but_never_write() {
     .await;
     assert_eq!(status, StatusCode::OK, "{deck:?}");
     let deck_id = deck["id"].as_i64().expect("deck id");
+    let (status, _, binder) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/binders/mtg",
+            &session,
+            json!({ "name": "Read-only binder", "linked": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{binder:?}");
+    let binder_id = binder["id"].as_i64().expect("binder id");
 
     for (credential, hint) in [(&key, "read_write API key"), (&token, "reconnect")] {
         let result = call(
@@ -1652,6 +1671,12 @@ async fn read_only_credentials_can_read_but_never_write() {
             ("get_buy_list", json!({ "source": "wishlist" })),
             ("find_decks_with_card", json!({ "card_id": WHITE_SENTINEL })),
             ("get_shared_cards", json!({})),
+            ("list_binders", json!({})),
+            ("get_binder", json!({ "binder_id": binder_id })),
+            (
+                "find_binders_with_card",
+                json!({ "card_id": WHITE_SENTINEL }),
+            ),
             ("get_buildable_precons", json!({})),
             ("get_sharing", json!({})),
             ("list_life_games", json!({})),

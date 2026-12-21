@@ -6,4 +6,11 @@ import type { PlaceBinderCardItem } from "./PlaceBinderCardItem";
  * `add_to_collection` (linked binders only) adds to the collection exactly the copies it
  * can't already cover, instead of refusing with `not_in_collection`.
  */
-export type PlaceBinderCardsRequest = { items: Array<PlaceBinderCardItem>, add_to_collection?: boolean, };
+export type PlaceBinderCardsRequest = { items: Array<PlaceBinderCardItem>, add_to_collection?: boolean, 
+/**
+ * `true`: fill reserved gaps only — each copy lands on the first still-unclaimed slot
+ * reserved for its printing (a foil-★ for its base's), never on a free slot. Items may not
+ * carry a `position` (`422`), and an item no reserved slot waits for refuses the whole
+ * request (`422`, code `no_reserved_gap`). Default `false`.
+ */
+reserved_only?: boolean, };

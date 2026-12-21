@@ -2,7 +2,7 @@
 //! write tool's call carrying an argument its input schema does not declare — `preview: true`
 //! on one of the forty-one write tools that have no preview (the four play-table writes
 //! among them), a misspelled flag on one of
-//! the fourteen that have — or a `preview` that is not a boolean (`null`), is refused whole
+//! the sixteen that have — or a `preview` that is not a boolean (`null`), is refused whole
 //! as a readable tool error, and **nothing is written**. Without it serde would drop the key
 //! and the call would run as the real write the assistant meant to dry-run. Driven through the
 //! real router over the seeded dummy catalog; `preview: false`, an absent flag and

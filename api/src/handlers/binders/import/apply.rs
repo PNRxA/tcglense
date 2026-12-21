@@ -19,7 +19,7 @@ use super::super::allocation::{
     FinishKey, NOT_IN_COLLECTION, allocated_counts, allocated_rows, lock_collection_rows,
     owned_counts,
 };
-use super::super::cards::place_in;
+use super::super::cards::{PlaceMode, place_in};
 use super::super::now;
 use super::plan::{Entry, Fill, Inventory, Plan, Want, plan, start_position};
 use super::source::Source;
@@ -281,9 +281,11 @@ pub(crate) async fn import_in(
     let added = if placements.is_empty() {
         0
     } else {
-        place_in(txn, binder, &placements, options.add_to_collection)
-            .await?
-            .1
+        let mode = PlaceMode {
+            add_to_collection: options.add_to_collection,
+            reserved_only: false,
+        };
+        place_in(txn, binder, &placements, mode).await?.1
     };
 
     let created = now();

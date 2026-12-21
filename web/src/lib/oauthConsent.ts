@@ -95,16 +95,18 @@ export type OAuthAccessDescriptions = {
  * informed consent, so it must cover everything the grant can do** (docs/invariants.md §
  * OAuth authorization server):
  *
- * - `mcp`: the MCP server's one hundred tools (`api/src/mcp/server.rs` `tool_list()`), of
- *   which `is_write_tool` flags fifty-five — plus, on a deployment with printers on, the two
+ * - `mcp`: the MCP server's one hundred and five tools (`api/src/mcp/server.rs` `tool_list()`),
+ *   of which `is_write_tool` flags fifty-seven — plus, on a deployment with printers on, the two
  *   printer tools (`list_printers`, `print_card` — a write), worded by {@link PRINTER_ACCESS}
- *   (one hundred and two, fifty-six writes). Read, by item:
+ *   (one hundred and seven, fifty-eight writes). Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
  *      `get_product_holdings` / `list_product_holdings` (sealed copies, value summary),
  *      `get_buildable_precons` (precons ranked by how much of each the collection holds;
- *      one precon's missing cards are `get_needed_cards` / `get_buy_list` with `precon`);
+ *      one precon's missing cards are `get_needed_cards` / `get_buy_list` with `precon`),
+ *      and binders — `list_binders` / `get_binder` (pages, reserved gaps),
+ *      `find_binders_with_card`, `get_buy_list` with a binder (its gaps to buy);
  *   2. exports and imports — `export_holdings` / `export_deck` (text / CSV),
  *      `get_import_job`;
  *   3. decks — `list_decks` / `get_deck` (with legality), `list_deck_folders`,
@@ -141,9 +143,12 @@ export type OAuthAccessDescriptions = {
  *      `list_releases`, `get_catalog_info` (formats, product / precon types, data freshness).
  *   Write, by item:
  *   1. `add_cards` / `remove_cards` / `add_products` / `remove_products` (deltas, either
- *      list), `change_card_printings` (held copies to another printing, either list) and
+ *      list), `change_card_printings` (held copies to another printing, either list),
  *      `add_deck_to_collection` (one of the user's decks, a precon, or another player's
- *      public deck by handle);
+ *      public deck by handle), `add_binder_gaps_to_wish_list` (a binder's gaps to buy onto
+ *      the wish list) and `fill_binder_gaps` (a linked binder's reserved gaps filled from the
+ *      collection's free copies — moves copies into the binder, adds nothing to the
+ *      collection; the only binder write — no tool creates, edits or deletes a binder);
  *   2. `import_collection` (merge, overwrite, or **replace** — deletes every owned card the
  *      import does not hold);
  *   3. `create_deck` (incl. from a precon, or from a simulated sealed opening — a pool of
@@ -187,8 +192,9 @@ export type OAuthAccessDescriptions = {
  *   and deck snapshots — taking, restoring [overwriting a deck's cards], deleting), binders
  *   (create / edit / delete, placing and moving cards, importing a set or a sealed product —
  *   also on create — reserving and clearing slots or filling them from the collection's free
- *   copies (which adds nothing to it), binder visibility, and placing or importing
- *   cards into a linked binder with `add_to_collection`, which adds them to the collection), the
+ *   copies (which adds nothing to it), binder visibility, placing or importing
+ *   cards into a linked binder with `add_to_collection`, which adds them to the collection,
+ *   the reserved gaps' shopping list (read), and adding those gaps to the wish list), the
  *   life counter and leagues (rosters, rounds, matches — starting a match records a
  *   life-counter game), and catalog search / photo scan. With printers on, the printer
  *   routes an API key reaches ({@link PRINTER_ACCESS}): the printer and job lists (read);
@@ -199,11 +205,12 @@ export type OAuthAccessDescriptions = {
 export const OAUTH_ACCESS_DESCRIPTIONS = {
   mcp: {
     read: {
-      lead: 'View your cards, decks, games and price alerts, and browse the catalog:',
+      lead: 'View your cards, decks, binders, games and price alerts, and browse the catalog:',
       items: [
         'Your collection and wish list (cards and sealed products), with their value, set ' +
           'completion, value history and price movers, and how much of each preconstructed ' +
-          'deck you already own',
+          'deck you already own; and your binders — their pages, the gaps left for cards and ' +
+          'a buy list of those gaps',
         'Your decks and deck folders, with their analysis, comparisons, saved versions, the ' +
           'cards they still need or share between them, and buy lists',
         'Exports of your collection, wish list and decks, and the progress of your imports',
@@ -219,10 +226,11 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       ],
     },
     write: {
-      lead: 'Change your cards, decks, games, sharing and price alerts:',
+      lead: 'Change your cards, decks, binders, games, sharing and price alerts:',
       items: [
         'Add, change and remove cards and sealed products in your collection and wish list, ' +
-          'including every card of a deck or preconstructed deck',
+          'including every card of a deck or preconstructed deck and a binder’s gaps (added ' +
+          'to your wish list), and fill a binder’s gaps with cards from your collection',
         'Import into your collection — or replace it, removing every card not in the import',
         'Create, import, copy, edit and delete decks and deck folders, including copies of ' +
           'other players’ public decks and decks saved from a simulated pack opening, and ' +
@@ -248,7 +256,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       items: [
         'Your email address, username and display settings',
         'Your collection, wish list and sealed products, with value history and sharing settings',
-        'Your decks and deck folders, with their analysis and saved versions, and your binders',
+        'Your decks and deck folders, with their analysis and saved versions, and your ' +
+          'binders, with a buy list of their gaps',
         'Your life-counter games and leagues',
       ],
     },
@@ -256,7 +265,8 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
       lead: 'Make changes to your account, including:',
       items: [
         'Add, change and remove cards and sealed products in your collection and wish list — ' +
-          'including adding cards to your collection when placing or importing them in a binder',
+          'including adding cards to your collection when placing or importing them in a ' +
+          'binder, and a binder’s reserved gaps to your wish list',
         'Import into your collection, or replace it entirely',
         'Create, edit, copy and delete decks and deck folders, and save, restore and delete ' +
           'saved versions of a deck — restoring one replaces the deck’s cards — and create, ' +

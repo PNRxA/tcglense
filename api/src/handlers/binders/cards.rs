@@ -46,7 +46,10 @@ use super::{
 /// already in the caller's linked binders count against it) — else `422` with code
 /// `not_in_collection`, unless `add_to_collection: true`, which adds exactly the uncovered
 /// copies to the collection in the same transaction (`added_to_collection`). A standalone
-/// binder takes any card of the game and never touches the collection.
+/// binder takes any card of the game and never touches the collection. `reserved_only: true`
+/// lands every copy on a slot reserved for its printing (its grid row) or places nothing:
+/// every item must be position-less (`422` otherwise), and an item with no still-unclaimed
+/// reserved slot for it is a `422` with code `no_reserved_gap` — never the lowest free slot.
 #[utoipa::path(
     post,
     path = "/api/binders/{game}/{binder_id}/cards",
@@ -63,7 +66,7 @@ use super::{
         (status = 403, description = "API key is read-only."),
         (status = 404, description = "Unknown game, the binder is not the caller's, or an unknown card."),
         (status = 409, description = "A requested position is already filled."),
-        (status = 422, description = "An empty or oversized batch, a position out of range (a cover pocket the binder doesn't have included) or repeated, the binder's page slots full, `add_to_collection` on a standalone binder, or (code `not_in_collection`) a linked placement the collection doesn't cover."),
+        (status = 422, description = "An empty or oversized batch, a position out of range (a cover pocket the binder doesn't have included) or repeated, the binder's page slots full, `add_to_collection` on a standalone binder, a `position` with `reserved_only`, (code `no_reserved_gap`) a `reserved_only` item with no reserved slot waiting for it, or (code `not_in_collection`) a linked placement the collection doesn't cover."),
     ),
 )]
 pub async fn place_binder_cards(
@@ -73,9 +76,13 @@ pub async fn place_binder_cards(
     JsonBody(payload): JsonBody<PlaceBinderCardsRequest>,
 ) -> Result<Json<PlaceBinderCardsResponse>, AppError> {
     require_game(&game)?;
-    let add_to_collection = payload.add_to_collection.unwrap_or(false);
+    let mode = PlaceMode {
+        add_to_collection: payload.add_to_collection.unwrap_or(false),
+        reserved_only: payload.reserved_only.unwrap_or(false),
+    };
     let items = payload.items;
     check_batch(items.iter().map(|i| i.position), "place", "cards")?;
+    check_reserved_only(mode, items.iter().map(|i| i.position))?;
     let resolved =
         resolve_cards(&state.db, &game, items.iter().map(|i| i.card_id.as_str())).await?;
     let mut placements: Vec<(Option<i32>, FinishKey)> = Vec::with_capacity(items.len());
@@ -85,7 +92,7 @@ pub async fn place_binder_cards(
     }
 
     let (txn, binder) = begin_binder_write(&state.db, user.id, &game, binder_id, now()).await?;
-    let outcome = place_in(&txn, &binder, &placements, add_to_collection).await;
+    let outcome = place_in(&txn, &binder, &placements, mode).await;
     let (positions, added) = match outcome {
         Ok(done) => done,
         Err(error) => {
@@ -174,6 +181,37 @@ pub(super) fn resolved_card(
         .ok_or_else(|| AppError::NotFound(format!("card '{external_id}' not found")))
 }
 
+/// The stable `code` of a `reserved_only` placement with an item no reserved slot waits for
+/// (the `422` body's `code`, a wire contract the SPA's "scan into the gaps" mode branches on).
+pub(crate) const NO_RESERVED_GAP: &str = "no_reserved_gap";
+
+/// How a placement assigns and covers its copies (both off = the plain placement).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlaceMode {
+    /// Linked binders only: add the copies the collection can't cover instead of refusing
+    /// with [`NOT_IN_COLLECTION`].
+    pub add_to_collection: bool,
+    /// Every copy must land on a slot reserved for its grid identity — no explicit position,
+    /// no fallback to the lowest free page slot ([`NO_RESERVED_GAP`]).
+    pub reserved_only: bool,
+}
+
+/// The shape check of a `reserved_only` placement, before anything is read: every item is
+/// position-less (the reserved slot *is* the position). A no-op without the flag.
+pub(crate) fn check_reserved_only(
+    mode: PlaceMode,
+    mut positions: impl Iterator<Item = Option<i32>>,
+) -> Result<(), AppError> {
+    if mode.reserved_only && positions.any(|position| position.is_some()) {
+        return Err(AppError::Validation(
+            "reserved_only places each copy on a slot reserved for it, so no item may carry a \
+             position"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// The filled positions of `binder_id`, read under the binder lock.
 pub(super) async fn filled_positions(
     txn: &DatabaseTransaction,
@@ -217,12 +255,18 @@ pub(super) fn binder_full() -> AppError {
 /// included, cover pockets first — else the lowest **page** slot neither filled nor reserved
 /// (a binder whose free page slots are all reserved is full for it). A position-less item
 /// never lands on an unreserved cover pocket: that scan starts at `0` and only counts up.
+///
+/// With `mode.reserved_only` there is no fallback: every item must be position-less
+/// ([`check_reserved_only`], re-checked here) and claim a reserved slot, else nothing is placed
+/// and the answer is the `422` [`NO_RESERVED_GAP`] (counting every item left without one).
 pub(super) async fn place_in(
     txn: &DatabaseTransaction,
     binder: &binder::Model,
     placements: &[(Option<i32>, FinishKey)],
-    add_to_collection: bool,
+    mode: PlaceMode,
 ) -> Result<(Vec<i32>, i64), AppError> {
+    let add_to_collection = mode.add_to_collection;
+    check_reserved_only(mode, placements.iter().map(|(position, _)| *position))?;
     if add_to_collection && !binder.linked {
         return Err(AppError::Validation(
             "add_to_collection applies only to a binder linked to your collection".to_string(),
@@ -272,6 +316,7 @@ pub(super) async fn place_in(
     }
 
     let mut next_free = 0;
+    let mut ungapped = 0usize;
     let mut positions = Vec::with_capacity(placements.len());
     for (position, (card_id, _)) in placements {
         let position = match position {
@@ -291,6 +336,11 @@ pub(super) async fn place_in(
                 }
                 match claimed {
                     Some(slot) => slot,
+                    // No gap waits for it: refused below, once every item has been tried.
+                    None if mode.reserved_only => {
+                        ungapped += 1;
+                        continue;
+                    }
                     None => {
                         while taken.contains(&next_free) || reserved.contains_key(&next_free) {
                             next_free += 1;
@@ -305,6 +355,18 @@ pub(super) async fn place_in(
         };
         taken.insert(position);
         positions.push(position);
+    }
+    if ungapped > 0 {
+        return Err(AppError::CodedValidation {
+            code: NO_RESERVED_GAP,
+            message: if ungapped == 1 {
+                "1 of these copies has no reserved slot waiting for it in this binder".to_string()
+            } else {
+                format!(
+                    "{ungapped} of these copies have no reserved slot waiting for them in this binder"
+                )
+            },
+        });
     }
 
     let added = if binder.linked {
@@ -344,7 +406,7 @@ pub(super) async fn place_in(
 
 /// The sort key putting slots in the order a reader meets them: the cover's pockets first, in
 /// cover order (`-1`, `-2`, …), then the page slots ascending.
-pub(super) fn display_order(position: i32) -> (bool, i32) {
+pub(crate) fn display_order(position: i32) -> (bool, i32) {
     (position >= 0, position.saturating_abs())
 }
 
