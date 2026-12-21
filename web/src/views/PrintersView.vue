@@ -8,6 +8,7 @@ import StaleNotice from '@/components/cards/StaleNotice.vue'
 import PairingHelp from '@/components/printers/PairingHelp.vue'
 import PrinterCard from '@/components/printers/PrinterCard.vue'
 import PrintersDisabledNotice from '@/components/printers/PrintersDisabledNotice.vue'
+import SlipPicker from '@/components/printers/SlipPicker.vue'
 import { usePrinters } from '@/composables/printerQueries'
 import { usePublicConfigQuery } from '@/composables/usePublicConfig'
 import { MAX_PRINTERS } from '@/lib/api'
@@ -29,8 +30,8 @@ const atLimit = computed(() => printers.value.length >= MAX_PRINTERS)
           <Printer class="size-7" /> Printers
         </h1>
         <p class="text-muted-foreground mt-2">
-          Print cards and tokens on a paired 58 mm thermal printer, from the Print button on any
-          card page.
+          Print on a paired 58 mm thermal printer: any card from the Print button on its page, or a
+          tabletop helper or token of your own from here.
         </p>
       </div>
       <RouterLink
@@ -72,6 +73,7 @@ const atLimit = computed(() => printers.value.length >= MAX_PRINTERS)
       </div>
 
       <template v-else>
+        <SlipPicker />
         <PrinterCard v-for="printer in printers" :key="printer.id" :printer="printer" />
         <p v-if="atLimit" class="text-muted-foreground text-sm">
           You've paired the most printers an account can have ({{ MAX_PRINTERS }}). Unpair one to

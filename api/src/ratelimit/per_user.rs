@@ -153,12 +153,18 @@ impl UserRoute {
         // Thermal printers: a card print renders the card server-side — an art fetch through
         // the image cache plus a few milliseconds of CPU — and queues paper, so it takes the
         // expensive-write bucket the imports use; its preview is the same render as a read
-        // (memoised per card), so the analytics bucket. The printer id is a path segment.
+        // (memoised per card), so the analytics bucket. A slip print (`{id}/slips`) queues
+        // paper too, so the same Import bucket; the slip preview (`slips/preview`) and the
+        // slip catalog stay General on purpose — no art, no DB, a few milliseconds under the
+        // render limit, and the SPA re-previews as a custom token is typed. The printer id is
+        // a path segment.
         if let Some(rest) = path.strip_prefix("/api/printers/") {
             if rest == "preview" {
                 return Self::Analytics;
             }
-            if let Some((_id, "print")) = rest.split_once('/') {
+            if let Some((id, "print" | "slips")) = rest.split_once('/')
+                && id != "slips"
+            {
                 return Self::Import;
             }
         }
@@ -659,11 +665,21 @@ mod tests {
             UserRoute::from_path("/api/printers/preview"),
             UserRoute::Analytics
         );
+        // A slip print queues paper like a card print; the slip preview and catalog are
+        // deliberately General (no art, no DB — re-previewed while a custom token is typed).
+        assert_eq!(
+            UserRoute::from_path("/api/printers/3/slips"),
+            UserRoute::Import
+        );
         for general in [
             "/api/printers",
             "/api/printers/3/jobs",
             "/api/printers/3/test-print",
             "/api/printers/3/print/x",
+            "/api/printers/3/slips/x",
+            "/api/printers/slips",
+            "/api/printers/slips/preview",
+            "/api/printers/slips/slips",
         ] {
             assert_eq!(
                 UserRoute::from_path(general),

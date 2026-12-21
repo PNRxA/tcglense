@@ -1,0 +1,416 @@
+//! Text-only slips (`printers::slips`, `printers::print`'s slip core): the catalog, the
+//! preview and the print route — the flag, the credentials (read-only key reads and
+//! previews, never prints; a `tcgp_` device token is 401), ownership, every validation
+//! refusal, the queue cap, the body cap, the rate classes, and that the device streams the
+//! very raster the preview drew.
+
+use base64::Engine;
+
+use super::harness::*;
+use super::printers::{PW, paired_printer, printer_app};
+
+async fn key_of(app: &TestApp, session: &str, scope: &str) -> String {
+    let (status, _, body) = send(
+        app,
+        json_with_bearer(
+            "POST",
+            "/api/auth/api-keys",
+            session,
+            json!({ "name": "slips", "scope": scope }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+    body["key"].as_str().expect("key").to_string()
+}
+
+async fn preview(app: &TestApp, credential: &str, body: Value) -> (StatusCode, Value) {
+    let (status, _, body) = send(
+        app,
+        json_with_bearer("POST", "/api/printers/slips/preview", credential, body),
+    )
+    .await;
+    (status, body)
+}
+
+async fn print(
+    app: &TestApp,
+    credential: &str,
+    printer_id: i64,
+    body: Value,
+) -> (StatusCode, Value) {
+    let (status, _, body) = send(
+        app,
+        json_with_bearer(
+            "POST",
+            &format!("/api/printers/{printer_id}/slips"),
+            credential,
+            body,
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+fn raster_of(body: &Value) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD
+        .decode(body["raster"].as_str().expect("raster"))
+        .expect("base64")
+}
+
+#[tokio::test]
+async fn the_catalog_lists_every_helper_and_the_custom_limits_and_is_not_swallowed_by_id() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-catalog@example.com", PW).await;
+    let read = key_of(&app, &session, "read").await;
+    for credential in [&session, &read] {
+        let (status, headers, body) =
+            send(&app, get_with_bearer("/api/printers/slips", credential)).await;
+        // A `{id}` match would be a 405 (no GET on `/api/printers/{id}`) or a path error.
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        assert_eq!(cache_control(&headers), Some("no-store"));
+        let ids: Vec<&str> = body["helpers"]
+            .as_array()
+            .expect("helpers")
+            .iter()
+            .filter_map(|h| h["id"].as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "monarch",
+                "initiative",
+                "day_night",
+                "citys_blessing",
+                "ring"
+            ]
+        );
+        assert_eq!(body["helpers"][0]["name"], "The Monarch");
+        assert!(body["helpers"][0]["summary"].is_string());
+        assert_eq!(
+            body["custom"],
+            json!({ "name_max": 60, "type_line_max": 60, "text_max": 500, "pt_max": 4 })
+        );
+    }
+    let (status, _, _) = send(&app, get("/api/printers/slips")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_key_previews_and_prints_a_helper_and_a_custom_token_the_device_streams_the_preview() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-print@example.com", PW).await;
+    let key = key_of(&app, &session, "read_write").await;
+    let (printer_id, token) = paired_printer(&app, &session, "198.51.100.80").await;
+
+    // A helper: preview, then print — the job carries no card and the helper's name.
+    let (status, shown) = preview(&app, &key, json!({ "helper": "monarch" })).await;
+    assert_eq!(status, StatusCode::OK, "{shown:?}");
+    assert_eq!(shown["title"], "The Monarch");
+    assert_eq!(shown["width"], json!(384));
+    let height = shown["height"].as_u64().expect("height") as usize;
+    let previewed = raster_of(&shown);
+    assert_eq!(previewed.len(), 48 * height);
+    assert_eq!(shown["render"]["layout"], "regular");
+    assert_eq!(shown["render"]["art_slots"], json!(0));
+    assert_eq!(shown["render"]["missing_art"], json!(0));
+
+    let (status, printed) = print(
+        &app,
+        &key,
+        printer_id,
+        json!({ "helper": "monarch", "copies": 3 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{printed:?}");
+    assert_eq!(printed["job"]["status"], "queued");
+    assert_eq!(printed["job"]["card_id"], Value::Null);
+    assert_eq!(printed["job"]["title"], "The Monarch");
+    assert_eq!(printed["job"]["copies"], json!(3));
+    assert_eq!(printed["job"]["height"], json!(height));
+    assert_eq!(printed["render"]["art_slots"], json!(0));
+
+    let (status, _, body) = send(
+        &app,
+        get_with_bearer("/api/printers/device/jobs/next", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    assert_eq!(body["job"]["copies"], json!(3));
+    let uri = format!("/api/printers/device/jobs/{}/raster", body["job"]["id"]);
+    let (status, _, bytes) = send_bytes(&app, get_with_bearer(&uri, &token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes.to_vec(), previewed);
+
+    // Day / Night prints both sides: taller than one.
+    let (_, both) = preview(&app, &key, json!({ "helper": "day_night" })).await;
+    assert!(both["height"].as_u64() > shown["height"].as_u64());
+
+    // A custom token, from a session too; copies default to 1; the P/T box adds height.
+    let beast = json!({
+        "custom": {
+            "name": "Beast",
+            "type_line": "Token Creature — Beast",
+            "text": "Trample",
+            "power": "3",
+            "toughness": "3",
+        }
+    });
+    let (status, custom) = preview(&app, &session, beast.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{custom:?}");
+    assert_eq!(custom["title"], "Beast");
+    let (status, printed) = print(&app, &session, printer_id, beast).await;
+    assert_eq!(status, StatusCode::CREATED, "{printed:?}");
+    assert_eq!(printed["job"]["title"], "Beast");
+    assert_eq!(printed["job"]["copies"], json!(1));
+    assert_eq!(printed["job"]["card_id"], Value::Null);
+    assert_eq!(printed["job"]["height"], custom["height"]);
+    let (_, plain) = preview(
+        &app,
+        &session,
+        json!({ "custom": { "name": "Beast", "type_line": "Token Creature — Beast",
+                            "text": "Trample" } }),
+    )
+    .await;
+    assert!(custom["height"].as_u64() > plain["height"].as_u64());
+}
+
+#[tokio::test]
+async fn a_read_only_key_reads_and_previews_but_printing_is_403() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-ro@example.com", PW).await;
+    let key = key_of(&app, &session, "read").await;
+    let (printer_id, _) = paired_printer(&app, &session, "198.51.100.81").await;
+    assert_eq!(
+        send(&app, get_with_bearer("/api/printers/slips", &key))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        preview(&app, &key, json!({ "helper": "ring" })).await.0,
+        StatusCode::OK
+    );
+    let (status, body) = print(&app, &key, printer_id, json!({ "helper": "ring" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "read_only_credential");
+    let (_, _, jobs) = send(
+        &app,
+        get_with_bearer(&format!("/api/printers/{printer_id}/jobs"), &session),
+    )
+    .await;
+    assert_eq!(jobs["jobs"], json!([]));
+}
+
+#[tokio::test]
+async fn no_credential_and_a_printer_token_are_401() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-401@example.com", PW).await;
+    let (printer_id, token) = paired_printer(&app, &session, "198.51.100.82").await;
+    let body = json!({ "helper": "monarch" });
+    let print_path = format!("/api/printers/{printer_id}/slips");
+    assert_eq!(
+        send(&app, get("/api/printers/slips")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for path in ["/api/printers/slips/preview", print_path.as_str()] {
+        let (status, _, _) = send(&app, json_post(path, body.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        let (status, _, _) = send(&app, json_with_bearer("POST", path, &token, body.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let (status, _, _) = send(&app, get_with_bearer("/api/printers/slips", &token)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn every_bad_slip_is_422_and_a_foreign_printer_404_before_anything_queues() {
+    let app = printer_app().await;
+    let (alice, _) = register(&app, "slips-alice@example.com", PW).await;
+    let (mallory, _) = register(&app, "slips-mallory@example.com", PW).await;
+    let (printer_id, _) = paired_printer(&app, &alice, "198.51.100.83").await;
+
+    let bad = [
+        json!({}),
+        json!({ "helper": "monarch", "custom": { "name": "Beast" } }),
+        json!({ "helper": "dungeon" }),
+        json!({ "helper": "" }),
+        json!({ "custom": { "name": "" } }),
+        json!({ "custom": { "name": "  \u{202E} " } }),
+        json!({ "custom": { "name": "n".repeat(61) } }),
+        json!({ "custom": { "name": "Beast", "type_line": "t".repeat(61) } }),
+        json!({ "custom": { "name": "Beast", "text": "x".repeat(501) } }),
+        json!({ "custom": { "name": "Beast", "power": "3" } }),
+        json!({ "custom": { "name": "Beast", "toughness": "3" } }),
+        json!({ "custom": { "name": "Beast", "power": "12345", "toughness": "1" } }),
+        json!({ "custom": { "name": "Beast", "power": "1 2", "toughness": "1" } }),
+        // Within every bound, but hundreds of paragraphs: too long for one strip.
+        json!({ "custom": { "name": "Tall", "text": "a\n".repeat(250) } }),
+        // A brace body longer than 5 characters (would print as a label wider than the strip).
+        json!({ "custom": { "name": "Beast", "text": format!("{{{}}}", "W".repeat(40)) } }),
+        // A character the printer's font can't draw (would print as a box).
+        json!({ "custom": { "name": "Cat 猫" } }),
+        json!({ "custom": { "name": "Beast", "power": "1\t2", "toughness": "1" } }),
+    ];
+    // Every refusal through the preview (General class); a sample through the print, which
+    // shares the core's validation — kept under its Import class's 10 a minute.
+    for (index, body) in bad.iter().enumerate() {
+        let (status, answer) = preview(&app, &alice, body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body} {answer:?}"
+        );
+        if [0, 1, 2, 9, 13].contains(&index) {
+            let (status, answer) = print(&app, &alice, printer_id, body.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{body} {answer:?}"
+            );
+        }
+    }
+    let (_, answer) = preview(&app, &alice, json!({ "helper": "dungeon" })).await;
+    assert!(
+        answer.to_string().contains("citys_blessing"),
+        "the valid ids are listed: {answer:?}"
+    );
+    let (_, answer) = preview(
+        &app,
+        &alice,
+        json!({ "custom": { "name": "T", "text": "a\n".repeat(250) } }),
+    )
+    .await;
+    assert!(answer.to_string().contains("too long"), "{answer:?}");
+    for copies in [0, 11] {
+        let (status, _) = print(
+            &app,
+            &alice,
+            printer_id,
+            json!({ "helper": "monarch", "copies": copies }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "copies {copies}");
+    }
+    // Another account's printer and an unknown one are 404 (a valid slip).
+    for printer in [printer_id, 999_999] {
+        let (status, body) = print(&app, &mallory, printer, json!({ "helper": "monarch" })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body:?}");
+        assert!(body.to_string().contains("printer not found"));
+    }
+    // A foreign printer is 404 before any render: a slip that passes the shape checks but is
+    // too long to render is still the printer's 404, never the render's 422.
+    let (status, body) = print(
+        &app,
+        &mallory,
+        printer_id,
+        json!({ "custom": { "name": "Tall", "text": "a\n".repeat(250) } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body:?}");
+    assert!(body.to_string().contains("printer not found"), "{body:?}");
+    let (_, answer) = preview(&app, &alice, json!({ "custom": { "name": "Cat 猫" } })).await;
+    assert!(answer.to_string().contains("U+732B"), "{answer:?}");
+    let (_, answer) = preview(
+        &app,
+        &alice,
+        json!({ "custom": { "name": "B", "text": "Pay {twelve}." } }),
+    )
+    .await;
+    assert!(
+        answer.to_string().contains("unsupported symbol {twelve}"),
+        "{answer:?}"
+    );
+    // The order is pinned: the body's shape first (a bad slip on a foreign printer is 422),
+    // then the printer.
+    let (status, _) = print(&app, &mallory, printer_id, json!({})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (_, _, jobs) = send(
+        &app,
+        get_with_bearer(&format!("/api/printers/{printer_id}/jobs"), &alice),
+    )
+    .await;
+    assert_eq!(jobs["jobs"], json!([]));
+}
+
+#[tokio::test]
+async fn the_body_cap_and_the_queue_cap_hold() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-caps@example.com", PW).await;
+    let (printer_id, _) = paired_printer(&app, &session, "198.51.100.84").await;
+    // Past the 4 KiB small-body cap: refused before the JSON is read.
+    let huge = json!({ "custom": { "name": "Beast", "text": "x".repeat(5000) } });
+    let (status, _) = preview(&app, &session, huge.clone()).await;
+    assert!(
+        status.is_client_error() && status != StatusCode::UNPROCESSABLE_ENTITY,
+        "{status}"
+    );
+    let (status, _) = print(&app, &session, printer_id, huge).await;
+    assert!(
+        status.is_client_error() && status != StatusCode::UNPROCESSABLE_ENTITY,
+        "{status}"
+    );
+
+    // The shared 20-job cap: queued through the raw route (the print route's own Import
+    // bucket is 10 a minute), then the slip print is the 21st.
+    for _ in 0..20 {
+        let (status, _, _) = send(
+            &app,
+            json_with_bearer(
+                "POST",
+                &format!("/api/printers/{printer_id}/jobs"),
+                &session,
+                super::printer_jobs::job_body(1),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let (status, body) = print(&app, &session, printer_id, json!({ "helper": "ring" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
+    assert!(body.to_string().contains("20 jobs"), "{body:?}");
+}
+
+#[tokio::test]
+async fn the_print_is_the_import_class_and_the_preview_is_not() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-rl@example.com", PW).await;
+    // Unknown printer: each call spends a unit and stops at the 404 — until the Import class
+    // (10 a minute) refuses.
+    let mut refused = None;
+    for sent in 0..20 {
+        let (status, _) = print(&app, &session, 999_999, json!({ "helper": "monarch" })).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            refused = Some(sent);
+            break;
+        }
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let sent = refused.expect("the import class never limited the slip print");
+    assert!((10..14).contains(&sent), "refused after {sent}");
+    // The preview rides General (not the emptied Import bucket, nor Analytics' 30 a minute).
+    for _ in 0..35 {
+        let (status, body) = preview(&app, &session, json!({ "helper": "initiative" })).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+    }
+}
+
+#[tokio::test]
+async fn with_the_flag_off_the_slip_routes_do_not_exist() {
+    let app = test_app().await;
+    let (session, _) = register(&app, "slips-off@example.com", PW).await;
+    for (method, path) in [
+        ("GET", "/api/printers/slips"),
+        ("POST", "/api/printers/slips/preview"),
+        ("POST", "/api/printers/1/slips"),
+    ] {
+        let (status, _, body) = send(
+            &app,
+            json_with_bearer(method, path, &session, json!({ "helper": "monarch" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+        assert!(!body.to_string().contains("printer"), "{body:?}");
+    }
+}

@@ -8,6 +8,9 @@ import type {
   PrinterList,
   PrintJobInfo,
   PrintJobList,
+  PrintSlipRequest,
+  SlipCatalog,
+  SlipRequest,
 } from './generated'
 
 // ---------- Thermal printers (per-user) ----------
@@ -28,6 +31,12 @@ export type {
   PrintJobStatus,
   PrintPreview,
   PrintRenderInfo,
+  CustomSlipLimits,
+  CustomSlipRequest,
+  HelperSlipInfo,
+  PrintSlipRequest,
+  SlipCatalog,
+  SlipRequest,
 } from './generated'
 
 // The SPA's names for the generated DTOs: a printer, one print job. (The raw-raster enqueue,
@@ -87,6 +96,30 @@ export function printCard(
 export function previewPrint(token: string, game: string, cardId: string): Promise<PrintPreview> {
   const params = new URLSearchParams({ game, card_id: cardId })
   return request<PrintPreview>(`/api/printers/preview?${params}`, { token })
+}
+
+/** The printable slips: the tabletop helpers and the custom token's field limits. */
+export function listSlips(token: string): Promise<SlipCatalog> {
+  return request<SlipCatalog>('/api/printers/slips', { token })
+}
+
+/** Exactly the raster printing this slip would queue (a POST: a custom token's text does not
+ *  belong in a URL; it writes nothing). 422 for a bad field or a slip too long for one strip. */
+export function previewSlip(token: string, body: SlipRequest): Promise<PrintPreview> {
+  return request<PrintPreview>('/api/printers/slips/preview', { method: 'POST', token, body })
+}
+
+/** Print a helper slip or a custom token (the server renders it; the job has no card). */
+export function printSlip(
+  token: string,
+  printerId: number,
+  body: PrintSlipRequest,
+): Promise<PrintCardResponse> {
+  return request<PrintCardResponse>(`/api/printers/${printerId}/slips`, {
+    method: 'POST',
+    token,
+    body,
+  })
 }
 
 /** Queue the calibration test print (rendered by the server). */

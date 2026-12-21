@@ -197,9 +197,10 @@ export type OAuthAccessDescriptions = {
  *   the reserved gaps' shopping list (read), and adding those gaps to the wish list), the
  *   life counter and leagues (rosters, rounds, matches — starting a match records a
  *   life-counter game), and catalog search / photo scan. With printers on, the printer
- *   routes an API key reaches ({@link PRINTER_ACCESS}): the printer and job lists (read);
- *   printing a card, a test print or a raw image, and cancelling a queued job (write) —
- *   never pairing, renaming or unpairing (session only).
+ *   routes an API key reaches ({@link PRINTER_ACCESS}): the printer and job lists, a card's
+ *   print preview, and the slip catalog and slip preview (read); printing a card, a tabletop
+ *   helper slip or a custom token slip, a test print or a raw image, and cancelling a queued
+ *   job (write) — never pairing, renaming or unpairing (session only).
  *   A new delegated-credential route means revisiting these lists.
  */
 export const OAUTH_ACCESS_DESCRIPTIONS = {
@@ -295,8 +296,8 @@ export const PRINTER_ACCESS = {
   api: {
     read: 'Your paired thermal printers and their print queues',
     write:
-      'Print cards and images on your paired thermal printers and cancel waiting prints — ' +
-      'never pair or unpair a printer',
+      'Print cards, tabletop helpers, tokens and images on your paired thermal printers and ' +
+      'cancel waiting prints — never pair or unpair a printer',
   },
 } as const satisfies Record<OAuthResourceKind, { read: string; write: string }>
 

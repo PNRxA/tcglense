@@ -1,6 +1,7 @@
 //! Printing a catalog card — the one core behind every door: the SPA's print dialog (and its
 //! preview), `POST /api/printers/{id}/print` for API keys and OAuth apps, and the MCP
-//! `print_card` tool. The server renders the card ([`super::render`]) and queues the raster
+//! `print_card` tool — and a text-only slip ([`super::slips`]: a tabletop helper or a custom
+//! token, `POST /api/printers/{id}/slips` and its preview), through the same renderer. The server renders the card ([`super::render`]) and queues the raster
 //! through the same queue engine a raw upload uses ([`super::jobs::enqueue`]: the same
 //! 20-job cap, TTL and long-poll wake).
 //!
@@ -20,6 +21,7 @@ use super::{
     MAX_QUEUED_JOBS_PER_PRINTER,
     jobs::{self, Enqueue, JobRow, NewJob},
     render::{self, RenderedPrint, art::ArtImage, content::card_print_plan, layout::TooLong},
+    slips::SlipSpec,
 };
 use crate::{
     devices::DeviceKind,
@@ -215,6 +217,57 @@ pub async fn print_card_for(
     };
     let job = queue(state, printer_id, user_id, job).await?;
     Ok(PrintedCard { job, card, print })
+}
+
+fn slip_too_long(TooLong(rows): TooLong) -> AppError {
+    AppError::Validation(format!(
+        "this slip is too long to print on one strip ({rows} rows at the smallest text size; \
+         the printer takes at most {}); shorten its text",
+        super::raster::MAX_HEIGHT_DOTS
+    ))
+}
+
+/// A slip rendered for printing.
+pub struct SlipRender {
+    pub title: String,
+    pub print: RenderedPrint,
+}
+
+/// Render a validated slip exactly as it would print — no DB, no art: the text-only plan
+/// through the one renderer on the blocking pool. `422` for a slip too long for one strip
+/// (never truncated). Not memoised: a few milliseconds of CPU, nothing fetched.
+pub async fn render_slip_for(spec: &SlipSpec) -> Result<SlipRender, AppError> {
+    let plan = spec.plan();
+    let title = plan.title.clone();
+    let print = on_render_pool(move || render::render_card(&plan, &[]))
+        .await?
+        .map_err(slip_too_long)?;
+    Ok(SlipRender { title, print })
+}
+
+/// Print a validated slip on `printer_id`, `copies` times. The body's shape (`copies`, and
+/// the slip itself, validated by the caller) is checked first, then the printer (a foreign
+/// printer is `404` before any rendering), then the slip is rendered and queued
+/// (`card_id: None`).
+pub async fn print_slip_for(
+    state: &AppState,
+    user_id: i32,
+    printer_id: i32,
+    spec: &SlipSpec,
+    copies: Option<i32>,
+) -> Result<(JobRow, RenderedPrint), AppError> {
+    let copies = check_copies(copies)?;
+    require_printer(state, printer_id, user_id).await?;
+    let SlipRender { title, print } = render_slip_for(spec).await?;
+    let job = NewJob {
+        title,
+        card_id: None,
+        copies,
+        height: i32::try_from(print.height).unwrap_or(i32::MAX),
+        raster: print.raster.clone(),
+    };
+    let job = queue(state, printer_id, user_id, job).await?;
+    Ok((job, print))
 }
 
 /// Queue the calibration test print on `printer_id`.

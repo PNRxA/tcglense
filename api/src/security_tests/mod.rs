@@ -112,6 +112,7 @@ mod precon_stats;
 mod precons;
 mod printer_jobs;
 mod printer_print;
+mod printer_slips;
 mod printers;
 mod products;
 mod public_collection;
