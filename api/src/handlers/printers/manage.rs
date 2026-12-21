@@ -5,15 +5,13 @@
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::Utc;
 
-use super::{
-    dto::{PrinterInfo, PrinterList, RenamePrinterRequest},
-    pairing::MAX_PRINTER_NAME_CHARS,
-};
+use super::dto::{PrinterInfo, PrinterList, RenamePrinterRequest};
 use crate::{
     auth::extractor::{AuthUser, SessionUser},
+    devices::{self, DeviceKind, MAX_DEVICE_NAME_CHARS, store},
     error::AppError,
     extract::{JsonBody, Path},
-    printers::{self, devices, print::printer_not_found},
+    printers::print::printer_not_found,
     state::AppState,
 };
 
@@ -38,7 +36,7 @@ pub async fn list_printers(
     AuthUser(user): AuthUser,
 ) -> Result<Json<PrinterList>, AppError> {
     let now = Utc::now();
-    let printers = devices::list_for_user(&state.db, user.id)
+    let printers = store::list_for_user(&state.db, DeviceKind::Printer, user.id)
         .await?
         .into_iter()
         .map(|printer| PrinterInfo::from_model(printer, now))
@@ -53,8 +51,8 @@ pub async fn rename_printer(
     Path(id): Path<i32>,
     JsonBody(body): JsonBody<RenamePrinterRequest>,
 ) -> Result<Json<PrinterInfo>, AppError> {
-    let name = printers::clean_required(&body.name, "name", MAX_PRINTER_NAME_CHARS)?;
-    let printer = devices::rename(&state.db, id, user.id, &name)
+    let name = devices::clean_required(&body.name, "name", MAX_DEVICE_NAME_CHARS)?;
+    let printer = store::rename(&state.db, DeviceKind::Printer, id, user.id, &name)
         .await?
         .ok_or_else(printer_not_found)?;
     Ok(Json(PrinterInfo::from_model(printer, Utc::now())))
@@ -67,9 +65,9 @@ pub async fn unpair_printer(
     SessionUser(user): SessionUser,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, AppError> {
-    if !devices::unpair(&state.db, id, user.id).await? {
+    if !store::unpair(&state.db, DeviceKind::Printer, id, user.id).await? {
         return Err(printer_not_found());
     }
-    state.printer_signals.wake(id);
+    state.device_signals.wake(id);
     Ok(StatusCode::NO_CONTENT)
 }

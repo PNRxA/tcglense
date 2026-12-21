@@ -18,10 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{JOB_TTL, MAX_QUEUED_JOBS_PER_PRINTER, raster::BYTES_PER_ROW};
 use crate::{
-    entities::{
-        prelude::{PrintJob, Printer},
-        print_job, printer,
-    },
+    devices::{DeviceKind, store},
+    entities::{prelude::PrintJob, print_job},
     error::AppError,
 };
 
@@ -168,16 +166,7 @@ pub async fn enqueue(
     job: NewJob,
 ) -> Result<Enqueue, AppError> {
     let txn = db.begin().await?;
-    let locked = Printer::update_many()
-        .col_expr(
-            printer::Column::Name,
-            Expr::col(printer::Column::Name).into(),
-        )
-        .filter(printer::Column::Id.eq(printer_id))
-        .filter(printer::Column::UserId.eq(user_id))
-        .exec(&txn)
-        .await?;
-    if locked.rows_affected != 1 {
+    if !store::lock_for_write(&txn, DeviceKind::Printer, printer_id, user_id).await? {
         txn.rollback().await?;
         return Ok(Enqueue::NotFound);
     }

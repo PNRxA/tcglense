@@ -10,7 +10,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
 use super::harness::*;
 use crate::{
     config::Config,
-    entities::{prelude::PrinterPairing, printer_pairing},
+    entities::{device_pairing as printer_pairing, prelude::DevicePairing as PrinterPairing},
     state::AppState,
 };
 

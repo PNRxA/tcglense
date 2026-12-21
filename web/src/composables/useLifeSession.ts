@@ -1,4 +1,5 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, watchEffect, type Ref } from 'vue'
+import { useQueryClient } from '@tanstack/vue-query'
 import type { LifeCounter, LifeEvent, LifeSeat } from '@/lib/api'
 import type { LifeRotation } from '@/lib/api/life'
 import {
@@ -19,6 +20,8 @@ import {
   useUndoLifeEventMutation,
 } from '@/composables/useLifeCounter'
 import { useLifeTaps } from '@/composables/useLifeTaps'
+import { useLifeDevicesEnabled } from '@/composables/usePublicConfig'
+import { liveRefreshInterval } from '@/lib/lifeLiveRefresh'
 import { useWakeLock } from '@/composables/useWakeLock'
 
 /**
@@ -77,7 +80,11 @@ export interface LifeSeatView {
 }
 
 export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
-  const query = useLifeSessionQuery(game, sessionId)
+  const queryClient = useQueryClient()
+  const devicesEnabled = useLifeDevicesEnabled()
+  // Declared before the taps it reads (assigned below), so the query can take it up front.
+  const liveInterval = ref<number | false>(false)
+  const query = useLifeSessionQuery(game, sessionId, undefined, liveInterval)
   const detail = computed(() => query.data.value)
   const session = computed(() => detail.value?.session)
   const seats = computed<LifeSeat[]>(() => session.value?.players ?? [])
@@ -96,21 +103,53 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
   const finish = useFinishLifeSessionMutation()
   const undo = useUndoLifeEventMutation()
 
+  /**
+   * Live-game writes in flight. Every write on the open game — a tap commit, a correction, an
+   * undo, a finish — goes through {@link guarded}: the background refresh stays off while any
+   * runs, and a read already in flight is cancelled first, so a read answered before the write
+   * can never land after its response and resurrect the old state (`lib/lifeLiveRefresh.ts`).
+   */
+  const writing = ref(0)
+  async function guarded<T>(write: () => Promise<T>): Promise<T> {
+    writing.value++
+    try {
+      await queryClient.cancelQueries({
+        queryKey: ['life-session', game.value, sessionId.value],
+      })
+      return await write()
+    } finally {
+      writing.value--
+    }
+  }
+
   const taps = useLifeTaps<TapTarget>({
     key: tapKey,
     commit: (target, delta) =>
-      adjust.mutateAsync({
-        game: game.value,
-        sessionId: sessionId.value,
-        playerId: target.playerId,
-        change: {
-          delta,
-          ...(target.counter ? { counter: target.counter } : {}),
-          ...(target.sourcePlayerId !== undefined
-            ? { source_player_id: target.sourcePlayerId }
-            : {}),
-        },
-      }),
+      guarded(() =>
+        adjust.mutateAsync({
+          game: game.value,
+          sessionId: sessionId.value,
+          playerId: target.playerId,
+          change: {
+            delta,
+            ...(target.counter ? { counter: target.counter } : {}),
+            ...(target.sourcePlayerId !== undefined
+              ? { source_player_id: target.sourcePlayerId }
+              : {}),
+          },
+        }),
+      ),
+  })
+
+  // A paired life-counter device can change this game, so the open game re-reads itself —
+  // only while nothing of ours is pending or committing (`lib/lifeLiveRefresh.ts`).
+  watchEffect(() => {
+    liveInterval.value = liveRefreshInterval({
+      devicesEnabled: devicesEnabled.value,
+      active: isActive.value,
+      pending: taps.hasPending.value,
+      committing: taps.isCommitting.value || writing.value > 0,
+    })
   })
 
   // Only hold the screen awake for a game being played — and only once it has actually loaded,
@@ -198,12 +237,14 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
     // A delta already sent for this seat is applied relative to the server's total, so letting it
     // land after the absolute correction would move the number the user just set.
     await taps.commit(target)
-    await adjust.mutateAsync({
-      game: game.value,
-      sessionId: sessionId.value,
-      playerId,
-      change: { life },
-    })
+    await guarded(() =>
+      adjust.mutateAsync({
+        game: game.value,
+        sessionId: sessionId.value,
+        playerId,
+        change: { life },
+      }),
+    )
   }
 
   /**
@@ -213,11 +254,13 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
    */
   async function finishGame(winnerPlayerId: number | null) {
     await taps.flush()
-    await finish.mutateAsync({ game: game.value, sessionId: sessionId.value, winnerPlayerId })
+    await guarded(() =>
+      finish.mutateAsync({ game: game.value, sessionId: sessionId.value, winnerPlayerId }),
+    )
   }
 
   async function undoEvent(eventId: number) {
-    await undo.mutateAsync({ game: game.value, sessionId: sessionId.value, eventId })
+    await guarded(() => undo.mutateAsync({ game: game.value, sessionId: sessionId.value, eventId }))
   }
 
   /** The newest recorded change, which is the one an "Undo" button should offer. */

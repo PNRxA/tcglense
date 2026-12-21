@@ -783,6 +783,46 @@ mod coverage_drift {
             "/api/printers/device/jobs/{job_id}/ack",
             "printer firmware protocol: acknowledge a job; device-only, opt-in",
         ),
+        // --- Life-counter devices (`LIFE_DEVICES_ENABLED`, opt-in). Listing, pairing, rename
+        //     and unpair are `SessionUser` (SPA session flow — a delegated credential never
+        //     sees or manages a device); the device routes are the life-counter firmware's own
+        //     protocol (`tcgd_` tokens only), specified in docs/api-contracts.md. ---
+        (
+            "/api/life-devices",
+            "the SPA's life-counter device list; SPA session flow, opt-in",
+        ),
+        (
+            "/api/life-devices/pairing/preview",
+            "the SPA's life-counter pairing code preview; SPA session flow, opt-in",
+        ),
+        (
+            "/api/life-devices/pairing/approve",
+            "the SPA's life-counter pairing approval; SPA session flow, opt-in",
+        ),
+        (
+            "/api/life-devices/{id}",
+            "rename / unpair a life counter; SPA session flow, opt-in",
+        ),
+        (
+            "/api/life-devices/device/pair",
+            "life-counter firmware protocol: open a pairing; device-only, opt-in",
+        ),
+        (
+            "/api/life-devices/device/token",
+            "life-counter firmware protocol: collect the device token; device-only, opt-in",
+        ),
+        (
+            "/api/life-devices/device/games",
+            "life-counter firmware protocol: list / start games; device-only, opt-in",
+        ),
+        (
+            "/api/life-devices/device/games/{game_id}",
+            "life-counter firmware protocol: read / long-poll a game; device-only, opt-in",
+        ),
+        (
+            "/api/life-devices/device/games/{game_id}/players/{player_id}/life",
+            "life-counter firmware protocol: change a seat's life; device-only, opt-in",
+        ),
         // --- The WEB_ROOT catch-all turning an unmatched `/api/*` into a JSON 404. ---
         (
             "/api/{*rest}",

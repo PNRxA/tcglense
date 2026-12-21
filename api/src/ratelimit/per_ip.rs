@@ -102,6 +102,20 @@ pub(super) enum IpRoute {
     /// limited (session-only), this class bounds code guessing across accounts from one
     /// address.
     PrinterClaim,
+    /// A life counter opening a pairing (`/api/life-devices/device/pair`,
+    /// `LIFE_DEVICES_ENABLED`): the printer's [`Self::PrinterPair`] twin, a row per call.
+    LifeDevicePair,
+    /// A life counter polling for its token (`/api/life-devices/device/token`): the
+    /// printer's [`Self::PrinterToken`] twin.
+    LifeDeviceToken,
+    /// A paired life counter's game routes (`/api/life-devices/device/games…`: list, start,
+    /// the long poll, a life delta). Write-heavier than a printer — a busy seat coalesces to
+    /// a few deltas a second beside its poll — so sized for several devices at one table
+    /// behind one NAT while still capping a junk-token flood.
+    LifeDevice,
+    /// The signed-in life-counter pairing preview/approve (`/api/life-devices/pairing/…`):
+    /// the printer's [`Self::PrinterClaim`] twin.
+    LifeDeviceClaim,
 }
 
 impl IpRoute {
@@ -127,11 +141,20 @@ impl IpRoute {
             "/api/printers/pairing/preview" | "/api/printers/pairing/approve" => {
                 return Some(Self::PrinterClaim);
             }
+            "/api/life-devices/device/pair" => return Some(Self::LifeDevicePair),
+            "/api/life-devices/device/token" => return Some(Self::LifeDeviceToken),
+            "/api/life-devices/pairing/preview" | "/api/life-devices/pairing/approve" => {
+                return Some(Self::LifeDeviceClaim);
+            }
             _ => {}
         }
         // Every other device route (the job long poll, raster, ack): one class.
         if path.starts_with("/api/printers/device/") {
             return Some(Self::PrinterDevice);
+        }
+        // Every life-counter game route (list, start, read/poll, life delta): one class.
+        if path.starts_with("/api/life-devices/device/") {
+            return Some(Self::LifeDevice);
         }
 
         if let Some(rest) = path.strip_prefix("/api/games/") {
@@ -225,6 +248,13 @@ impl IpRoute {
             Self::PrinterDevice => Quota::per_minute(nonzero!(300u32)),
             // ~30/min: a person types a code a few times at most.
             Self::PrinterClaim => Quota::per_minute(nonzero!(30u32)),
+            // The printer's pairing quotas, for the same reasons.
+            Self::LifeDevicePair => Quota::per_minute(nonzero!(10u32)),
+            Self::LifeDeviceToken => Quota::per_minute(nonzero!(120u32)),
+            // ~600/min: a device at a busy table sends up to ~4 coalesced deltas a second in
+            // a burst beside its long poll; room for several devices behind one NAT.
+            Self::LifeDevice => Quota::per_minute(nonzero!(600u32)),
+            Self::LifeDeviceClaim => Quota::per_minute(nonzero!(30u32)),
         }
     }
 
@@ -247,6 +277,10 @@ impl IpRoute {
             Self::PrinterToken => "printer_token",
             Self::PrinterDevice => "printer_device",
             Self::PrinterClaim => "printer_claim",
+            Self::LifeDevicePair => "life_device_pair",
+            Self::LifeDeviceToken => "life_device_token",
+            Self::LifeDevice => "life_device",
+            Self::LifeDeviceClaim => "life_device_claim",
         }
     }
 }
@@ -270,6 +304,10 @@ pub struct RateLimiters {
     printer_token: KeyedLimiter,
     printer_device: KeyedLimiter,
     printer_claim: KeyedLimiter,
+    life_device_pair: KeyedLimiter,
+    life_device_token: KeyedLimiter,
+    life_device: KeyedLimiter,
+    life_device_claim: KeyedLimiter,
     clock: DefaultClock,
 }
 
@@ -294,6 +332,10 @@ impl Default for RateLimiters {
             printer_token: RateLimiter::keyed(IpRoute::PrinterToken.quota()),
             printer_device: RateLimiter::keyed(IpRoute::PrinterDevice.quota()),
             printer_claim: RateLimiter::keyed(IpRoute::PrinterClaim.quota()),
+            life_device_pair: RateLimiter::keyed(IpRoute::LifeDevicePair.quota()),
+            life_device_token: RateLimiter::keyed(IpRoute::LifeDeviceToken.quota()),
+            life_device: RateLimiter::keyed(IpRoute::LifeDevice.quota()),
+            life_device_claim: RateLimiter::keyed(IpRoute::LifeDeviceClaim.quota()),
             clock: DefaultClock::default(),
         }
     }
@@ -317,6 +359,10 @@ impl RateLimiters {
             IpRoute::PrinterToken => &self.printer_token,
             IpRoute::PrinterDevice => &self.printer_device,
             IpRoute::PrinterClaim => &self.printer_claim,
+            IpRoute::LifeDevicePair => &self.life_device_pair,
+            IpRoute::LifeDeviceToken => &self.life_device_token,
+            IpRoute::LifeDevice => &self.life_device,
+            IpRoute::LifeDeviceClaim => &self.life_device_claim,
         }
     }
 
@@ -350,6 +396,10 @@ impl RateLimiters {
         self.printer_token.retain_recent();
         self.printer_device.retain_recent();
         self.printer_claim.retain_recent();
+        self.life_device_pair.retain_recent();
+        self.life_device_token.retain_recent();
+        self.life_device.retain_recent();
+        self.life_device_claim.retain_recent();
     }
 }
 
@@ -523,6 +573,52 @@ mod tests {
         for per_user_only in ["/api/printers", "/api/printers/3", "/api/printers/3/jobs"] {
             assert_eq!(IpRoute::from_path(per_user_only), None, "{per_user_only}");
         }
+
+        // The life-counter devices mirror the printer's classes.
+        assert_eq!(
+            IpRoute::from_path("/api/life-devices/device/pair"),
+            Some(IpRoute::LifeDevicePair)
+        );
+        assert_eq!(
+            IpRoute::from_path("/api/life-devices/device/token"),
+            Some(IpRoute::LifeDeviceToken)
+        );
+        for device in [
+            "/api/life-devices/device/games",
+            "/api/life-devices/device/games/42",
+            "/api/life-devices/device/games/42/players/7/life",
+        ] {
+            assert_eq!(
+                IpRoute::from_path(device),
+                Some(IpRoute::LifeDevice),
+                "{device}"
+            );
+        }
+        for claim in [
+            "/api/life-devices/pairing/preview",
+            "/api/life-devices/pairing/approve",
+        ] {
+            assert_eq!(IpRoute::from_path(claim), Some(IpRoute::LifeDeviceClaim));
+        }
+        for per_user_only in ["/api/life-devices", "/api/life-devices/3"] {
+            assert_eq!(IpRoute::from_path(per_user_only), None, "{per_user_only}");
+        }
+        // Distinct Redis key classes.
+        let classes = [
+            IpRoute::LifeDevicePair.class(),
+            IpRoute::LifeDeviceToken.class(),
+            IpRoute::LifeDevice.class(),
+            IpRoute::LifeDeviceClaim.class(),
+        ];
+        assert_eq!(
+            classes,
+            [
+                "life_device_pair",
+                "life_device_token",
+                "life_device",
+                "life_device_claim"
+            ]
+        );
 
         // Session ops we deliberately don't per-IP limit fall through to `None`.
         assert_eq!(IpRoute::from_path("/api/auth/refresh"), None);

@@ -660,6 +660,18 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   tools exist and a `tcgp_` bearer is a plain 401. Wire contract:
   `docs/api-contracts.md` § *Thermal printers API contract*; rules: `docs/invariants.md`
   § Thermal printers),
+  `LIFE_DEVICES_ENABLED` (`false`; turn on **life-counter devices** — a small table device with
+  a knob, such as the Guition JC3636K718C knob display (round touch screen, turn-only knob)
+  running the `PNRxA/tcglense-life-counter-firmware` firmware, paired to an account with a code it shows, which then lists, starts, reads
+  (long poll) and changes the life totals of that account's life-counter games. Adds the
+  `/api/life-devices…` routes (pairing and device management session-only, all out of the
+  OpenAPI spec) and the device protocol under `/api/life-devices/device/…` (the device's
+  `tcgd_` token is accepted there and nowhere else); the pairing link the device shows is
+  `PUBLIC_SITE_URL/life-devices/pair?code=…`, so set that to the real public origin. With it on,
+  the SPA's open live game also re-reads itself every 5 s so a device's changes appear. Off =
+  none of those routes exist and a `tcgd_` bearer is a plain 401. Wire contract:
+  `docs/api-contracts.md` § *Life-counter devices API contract*; rules: `docs/invariants.md`
+  § Life-counter devices),
   `FINGERPRINT_IMPORT_ENABLED` (`true`; a self-host imports the prebuilt fingerprint index
   from the mirror at `DATASET_MIRROR_URL` (which must have `MIRROR_ENABLED=true`) so its
   scanner works with **zero** image fetches. On by default; ignored when

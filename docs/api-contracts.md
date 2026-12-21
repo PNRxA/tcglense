@@ -13,7 +13,9 @@ errors in the RFC `{ "error": code, "error_description": string }` shape (see
 [OAuth authorization server](#oauth-authorization-server) — a `429` from their rate
 limiter and an internal `500` are still `{ "error": string }`), and a delegated
 credential's `403` refusal adds a stable `code` beside `error` (`read_only_credential` /
-`session_required` — see [machine-readable refusals](#public-api--api-keys-issue-284)).
+`session_required` — see [machine-readable refusals](#public-api--api-keys-issue-284)), as do
+a few branchable `409`/`422`s (e.g. the life-counter device protocol's `game_finished` /
+`change_id_reused` — see [life-counter devices](#life-counter-devices-api-contract)).
 A malformed JSON body is `400`,
 a missing/wrong `Content-Type` is `415`, and a schema/validation failure is `422` (the
 `JsonBody` extractor maps each kind to its correct status; the client message is fixed and
@@ -86,7 +88,7 @@ email bypass is active.
 | `POST /api/auth/cli/token` | `{ code, code_verifier }` | `200 { access_token, user }` + refresh cookie — exchanges the one-time code + its PKCE verifier for a session, identical to `login` (so the CLI holds a refreshable session) | unauthenticated (the code + verifier **are** the credential) · `401 "invalid or expired code"` for an unknown/expired/already-spent code or a verifier that doesn't match the challenge (generic — no oracle); a wrong verifier does **not** burn the code · a password reset landing after the code was minted invalidates it (session-generation check) |
 | `GET /api/health` | — | `200 { status: "ok" }` (including maintenance mode) | — |
 | `GET /api/ready` | — | `200 { status: "ready" }` after a database round-trip | `503 { status: "unavailable" }` without internal details when storage is unavailable · `503 { status: "maintenance" }` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running (the listener binds first so `/api/health` stays 200; the site presents as maintenance until the schema is ready) |
-| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `no-store` | — |
+| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null, printers_enabled: bool, life_devices_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `printers_enabled` mirrors `PRINTERS_ENABLED` and `life_devices_enabled` mirrors `LIFE_DEVICES_ENABLED` (display-only: the device pages, menu links and print buttons, and the live life game's refresh; their routes' 404 when off stays the source of truth); `no-store` | — |
 | `GET /api/currencies` | — | `200 { base: "USD", as_of: "YYYY-MM-DD", rates: Record<string, number> }` — daily display rates; `rates.USD` is `1`; after 12h the last-good snapshot is returned immediately while one background refresh runs, with a hard seven-day stale limit | `502` when no snapshot exists or the last-good snapshot is over seven days old and refresh is unavailable |
 
 With `MAINTENANCE_MODE=true`, startup still applies database migrations but does not
@@ -1324,7 +1326,7 @@ applies; email also needs `ALERTS_EMAIL_ENABLED` and a provider), `checked_every
 | `create_price_alert` | not read-only, not destructive, not idempotent | exactly one of `card_id` (from `search_cards` / `list_printings`) or `product_id` (from `search_products`), each ≤ 200 (blank = absent); `direction: "below" \| "above"`; `threshold_usd` (a decimal string — a leading `$` dropped — or a JSON number); `finish?: "nonfoil" \| "foil" \| "etched"` (default `nonfoil`; etched cards only) | `{ alert: AlertSummary, delivery: Delivery }` — `handlers::alerts::create_alert_for` (the `POST /api/alerts` core: the field validators, a threshold above 0 and at most 1,000,000 USD, the target by external id — unknown = "card not found" / "product not found" — and the per-user cap of 500). A repeat makes a second alert |
 | `update_price_alert` | not read-only, **destructive**, not idempotent | `alert_id`, at least one of `threshold_usd?`, `direction?`, `finish?`, `enabled?: bool` (none = `isError` before any read) | `{ alert: AlertSummary, previous: { finish, direction, threshold_usd, enabled }, rearmed }` — `load_alert` first (someone else's, another game's or unknown = the one "alert not found"), then `handlers::alerts::update_alert_for` (the `PUT /api/alerts/{id}` core): a new finish, direction or threshold re-arms the alert (`rearmed`), `enabled` alone does not. The target cannot be changed (delete and create) |
 | `delete_price_alert` | not read-only, **destructive**, not idempotent | `alert_id` | `{ deleted: AlertSummary }` (dressed before the delete) — `load_alert`, then `handlers::alerts::delete_alert_for`. Cannot be undone |
-| `list_printers` | read-only (only with `PRINTERS_ENABLED`) | — | `{ printers: [{ printer_id, name, model, online, last_seen_at, queued_jobs }], note? }` — `printers::devices::list_for_user` + `jobs::queued_count`; never a token; `note` (with the app's `/printers` link) when none is paired |
+| `list_printers` | read-only (only with `PRINTERS_ENABLED`) | — | `{ printers: [{ printer_id, name, model, online, last_seen_at, queued_jobs }], note? }` — `devices::store::list_for_user(…, DeviceKind::Printer, …)` (kind-filtered, so a life counter never appears) + `jobs::queued_count`; never a token; `note` (with the app's `/printers` link) when none is paired |
 | `print_card` | not read-only, not destructive, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id` (from `list_printers`), `card_id` (≤ 64), `copies?: 1–10`, `game?` — no `preview` | `{ job_id, status, printer_id, copies, card { card_id, name, set_code, collector_number, url }, layout, length_mm, missing_art }` — shape checks, then the Import charge (`tools::rate::PRINT`, shared with `POST /api/printers/{id}/print`), then `printers::print::print_card_for` (the REST print's core: render server-side, queue). Ends with `PRINT_CONFIRMATION` (card, printer, copies; a print cannot be undone) |
 
 ## Card catalog API contract
@@ -3276,6 +3278,10 @@ these routes exist (`404`), the MCP printer tools are not listed, and `/api/conf
 (`api/src/printers/render/` — the SPA, the REST API and MCP print a card identically; the SPA
 only paints the raster it is sent). Rules and rationale:
 [`invariants.md`](./invariants.md#thermal-printers), [`tradeoffs.md`](./tradeoffs.md#thermal-printers).
+Its pairing machinery (the code flow, the device token, the long-poll wake-ups, the prune) is
+shared with every paired-device kind (`api/src/devices/`; see the
+[life-counter devices](#life-counter-devices-api-contract)) — no change to anything below: a
+code, secret, token or id of another kind is simply this contract's own `404`/`401`.
 
 ### Session-only routes (pairing and device management)
 
@@ -3417,6 +3423,276 @@ leftmost pixel, `1` = black (burn), `0` = white. `width` is always 384, so a row
 **48 bytes**; `1 ≤ height ≤ 1600`; `size == 48 × height`. This is byte for byte the payload
 of ESC/POS `GS v 0` (`1D 76 30 00 30 00 <height lo> <height hi>` followed by the bytes),
 which the device may stream straight to the print head; print it `copies` times.
+
+## Life-counter devices API contract
+
+Pairing a **physical life counter** — a small table device driving the life counter (the
+reference device is the Guition JC3636K718C knob display: an ESP32-S3, a round 360 × 360 touch
+screen and a knob that only turns — two direction switches, no press; firmware in its own
+repository, `PNRxA/tcglense-life-counter-firmware`) — to an account, and the protocol it uses
+to list, start, read and change the account's tracked games.
+It is the second **paired-device kind**: pairing, the device credential, the long-poll
+wake-ups and the prune are the printer's machinery, shared (`api/src/devices/`), so the
+pairing steps below are the printer's word for word but for the paths, the token prefix and
+the id field. Opt-in: with `LIFE_DEVICES_ENABLED` unset (the default) **none** of these
+routes exist (`404`) and `/api/config`'s `life_devices_enabled` is `false`. Every route is
+`no-store`. Rules and rationale:
+[`invariants.md`](./invariants.md#life-counter-devices),
+[`tradeoffs.md`](./tradeoffs.md#life-counter-devices).
+
+**Scope (v1).** A device reaches only its owner's **life-counter games for `mtg`** (the game
+slug is fixed server-side; a later `?game=` is reserved) and moves only the **life** total —
+no commander damage, poison or other counters, no undo, no finishing a game (all done in the
+app, which the device then picks up). Every life change goes through the life counter's own
+core (`adjust_life_for`), so it is recorded exactly like a change made in the app: history,
+undo, play stats, deck records and league standings see no difference.
+
+### Session-only routes (pairing and device management)
+
+Out of the OpenAPI spec (SPA session flow): an API key or OAuth token is `403`
+`session_required` — a delegated credential never pairs, lists, renames or unpairs a device.
+A foreign or unknown device is `404`. Per-user General bucket; the two pairing routes also
+have a per-IP class (`life_device_claim`, 30/min). Codes are per kind: a printer's code typed
+here (or a life counter's typed on `/printers/pair`) is the generic `404`.
+
+| Method & path | Body | Returns |
+|---------------|------|---------|
+| `GET /api/life-devices` | — | `LifeDeviceList { devices: LifeDeviceInfo[] }`, oldest first. `LifeDeviceInfo = { id, name, model, firmware, created_at, last_seen_at, online }` — exactly `PrinterInfo`'s fields: `model`/`firmware` as the device reported them (nullable), `last_seen_at` its last games list or game read/poll (`null` before the first), `online` = seen in the last 60 s. Never a token or hash |
+| `POST /api/life-devices/pairing/preview` | `PairingPreviewRequest { code }` | `PairingPreview { model, firmware, created_at, expires_at }` (the printer's DTOs). The code matches case-insensitively, ignoring `-` and whitespace. Unknown, expired, already approved, malformed, or another kind's code → one generic `404` |
+| `POST /api/life-devices/pairing/approve` | `ApprovePairingRequest { code, name }` | `201 LifeDeviceInfo` (`online: false` until the device first lists or reads a game). `name` 1–40 characters after control/bidi characters are dropped (`422`, checked **before** the code, so a bad name never spends it). Same lookup and `404` as the preview; single use. `422` when the account already has **12** life counters |
+| `PATCH /api/life-devices/{id}` | `RenameLifeDeviceRequest { name }` | `LifeDeviceInfo` — rename (same name rule) |
+| `DELETE /api/life-devices/{id}` | — | `204` — unpair: the token stops working at once, its remembered `change_id`s go with it, a waiting long poll ends (`401`). The account's games are untouched |
+
+A password reset unpairs every device of every kind (and spends any pairing approved but not
+yet collected); deleting the account cascades.
+
+### Life-counter device protocol
+
+The contract the life-counter firmware implements. Base: `{server}/api/life-devices/device`.
+JSON bodies need `Content-Type: application/json` and are at most 4 KiB. Errors are
+`{ "error": "<message>" }`, plus a stable `"code"` where noted (`game_finished`,
+`change_id_reused`) — branch on the status and the `code`, never on the message. A `429`
+(per-IP limit) carries `Retry-After` (whole seconds). Nothing here is cacheable
+(`Cache-Control: no-store`). Every response object may gain fields: **ignore unknown
+fields**.
+
+**Credentials.** Two, never mixed:
+
+- During pairing, the device's `device_secret` (64 hex characters) in the body of `/token`.
+- After pairing, the device token `tcgd_<64 hex>` (69 characters) as
+  `Authorization: Bearer tcgd_…` on the game routes (steps 3–6). It is the device's whole
+  authority — it reaches only its owner's life-counter games — and is accepted by no other
+  route (a plain `401` there, including the printer's device routes and `/api/mcp`). The game
+  routes accept nothing but it: a session, an API key, an OAuth token or a printer's `tcgp_`
+  token is a `401`. **A `401` on any game route means the token is dead** (the user unpaired
+  the device, or reset their password): wipe it and start pairing again.
+
+**1. `POST /pair`** — open a pairing. Unauthenticated; per-IP class `life_device_pair`,
+10/min.
+
+```json
+{ "model": "jc3636k718c", "firmware": "0.1.0" }
+```
+
+Both optional (`{}` is fine); each ≤ 40 characters after control characters are dropped
+(longer → `422`). `200`:
+
+```json
+{
+  "device_secret": "<64 hex>",
+  "user_code": "ABCD-EFGH",
+  "verification_url": "https://tcglense.example/life-devices/pair?code=ABCD-EFGH",
+  "expires_in": 600,
+  "interval": 5
+}
+```
+
+Show `user_code` on the screen and `verification_url` as a QR code (it is exactly
+`{PUBLIC_SITE_URL}/life-devices/pair?code=<user_code>`); keep `device_secret` in RAM. The code
+is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` shown as `XXXX-XXXX`; the user types
+it (or the QR opens it pre-filled) on the signed-in `/life-devices/pair` page. `expires_in`
+is seconds (the code lives 10 minutes); `interval` the poll period for step 2, in seconds.
+
+**2. `POST /token`** — poll every `interval` seconds until approved. Unauthenticated; per-IP
+class `life_device_token`, 120/min.
+
+```json
+{ "device_secret": "<64 hex>" }
+```
+
+- `200 { "status": "pending" }` — not approved yet; poll again.
+- `200 { "status": "approved", "token": "tcgd_…", "device_id": 12, "name": "Kitchen table" }`
+  — **exactly once**. The pairing is spent by this response and the token is never shown
+  again: persist it (NVS, together with the server URL it belongs to) before anything else.
+  `name` is what the user called the device. If this response is lost, the device cannot
+  recover the token; the user unpairs the stranded device and pairs again.
+- `401` — unknown, expired (10 minutes after `/pair`, or 10 minutes after approval), already
+  exchanged, or another kind's secret: start over at step 1. Keep polling past your own
+  countdown until this `401` — approval re-arms the expiry server-side.
+
+**The game routes (3–6)** — Bearer `tcgd_…`; per-IP class `life_device`, 600/min shared by
+all four. Each answers in terms of two shapes:
+
+```json
+// DeviceGame
+{
+  "id": 42,
+  "version": "3f9a1c0b7d2e4a61",
+  "name": "Friday pod",
+  "format": "commander",
+  "status": "active",
+  "starting_life": 40,
+  "started_at": "2026-12-21T19:04:11.512Z",
+  "finished_at": null,
+  "players": [
+    { "id": 101, "position": 0, "name": "Player 1", "life": 37, "starting_life": 40,
+      "rotation": 0, "result": "none" }
+  ]
+}
+```
+
+- `id` — the game (a life-counter session) id; `name`/`format` nullable free text (≤ 200 /
+  ≤ 50 characters, control/bidi characters already removed); `status` `active` or
+  `finished`; `starting_life` the game's default; `started_at`/`finished_at` RFC 3339 UTC
+  (`finished_at` null while active).
+- `players` — **every** seat (1–12), in `position` order (0-based, gap-free, the order the
+  app shows them). `DevicePlayer = { id, position, name, life, starting_life, rotation,
+  result }`: `name` 1–60 characters (an unnamed seat is `Player {n}`), `life` the current
+  total (`-9999..=9999`), `rotation` the seat's screen rotation in degrees (`0`/`90`/`180`/
+  `270`; ignore it if you show one seat at a time), `result` `none` while active, then
+  `win`/`loss`/`draw`.
+- `version` — an **opaque** string (≤ 64 characters; today 16 lowercase hex): a digest of
+  every other field of this `DeviceGame`. Two answers carry the same `version` exactly when
+  their content is the same, whichever server instance computed them; versions are **not
+  ordered** (never compare them other than for equality). Anything the app, an MCP client or
+  another device changes that this shape shows — a life total, a seat added, removed,
+  renamed or reordered, the game renamed or finished — changes it; a change to something the
+  shape doesn't show (commander damage, poison, a seat's deck link) does not.
+
+**3. `GET /games?limit=<1..20>`** — the owner's **active** games, newest-started first
+(`limit` default 10, clamped to 1–20). `200 { "games": DeviceGame[] }` (`[]` when none).
+Stamps the device's `last_seen_at`. A finished game is never listed.
+
+**4. `POST /games`** — start a game. Body, exactly one of `player_count` / `from_game_id`
+(neither or both → `422`):
+
+```json
+{ "player_count": 4, "starting_life": 40, "format": "Commander" }
+{ "from_game_id": 42 }
+```
+
+- `player_count` 1–12: that many unnamed seats (`Player 1` … `Player n`), each on
+  `starting_life`, in the app's default arrangement for that count.
+- `from_game_id` — a **rematch** of one of the owner's games (active or finished): its seats,
+  names, deck links, starting life, layout and format are copied and every seat starts on its
+  full total (the app's rematch, `from_session_id`). `404` when it isn't the owner's.
+- `starting_life` optional, 1–9999 (default 20, or the rematched game's); `format` optional,
+  ≤ 50 characters (a Commander-family format also switches on the app's commander-damage
+  matrix — invisible to the device, useful in the app).
+
+`201 { "game": DeviceGame }`. `422` for any bound above, or when the account already tracks
+2000 games. **Not idempotent**: if the response is lost, do not resend — re-list (step 3);
+the new game is the newest. Does not stamp `last_seen_at`.
+
+**5. `GET /games/{game_id}?since=<version>&wait=<0..25>`** — read one game, optionally
+waiting for it to change (the long poll). Stamps `last_seen_at`.
+
+- No `since`, or a `since` different from the game's current `version`:
+  `200 { "changed": true, "game": DeviceGame }` at once.
+- `since` equal to the current `version`: wait up to `wait` seconds (default `0`, values
+  above 25 clamped) for the game to change, then answer as above the moment it does; if it
+  doesn't, `200 { "changed": false, "game": null }` when the wait is up.
+- The server holds no database connection while waiting; a change made through this server
+  instance ends the wait at once, and the game is re-read at least every 5 s (so a change made
+  through another instance of a multi-instance deploy arrives within ~5 s).
+- A game finishing is a change: the answer carries `status: "finished"` and the results.
+  A finished game's results and life totals never change again; its name and format can still
+  be edited in the app, which moves `version`. A device that only cares about the result may
+  stop polling it (or poll rarely).
+- `404` — not the owner's game, or deleted (also while waiting). `401` — the token died
+  (also while waiting: an unpair or a password reset ends the wait with `401`).
+
+**6. `POST /games/{game_id}/players/{player_id}/life`** — change one seat's life by a delta.
+
+```json
+{ "delta": -3, "change_id": "9f2c41d07a3be815-42" }
+```
+
+- `delta` — an integer, **non-zero**, `-1000..=1000` (`422` otherwise). It is applied
+  relative to the seat's total **when it commits**, so changes from the app, an assistant or
+  another device in the meantime compose with it instead of being overwritten. The total is
+  clamped to `-9999..=9999` and the history records the movement that actually happened. One
+  history row per call (`kind: "adjust"`, `counter: "life"`) — the same row the app's own tap
+  commit writes — so coalesce a run of knob turns into one delta per seat before sending.
+- `change_id` — required, 8–64 characters of `A–Z a–z 0–9 _ -` (`422` otherwise), unique per
+  device: this change's identity, so a retry can never apply it twice. Generate it once when
+  the change is frozen for sending (e.g. 16 random hex digits + `-` + a counter) and resend
+  the **identical** body on every retry. The server remembers each device's `change_id`s for
+  **24 hours**.
+- `200 { "duplicate": false, "event_id": 555, "game": DeviceGame }` — applied; `event_id` the
+  history row it wrote; `game` the whole game after it (adopt it, and its `version`).
+- `200 { "duplicate": true, "event_id": 555, "game": DeviceGame }` — this `change_id` was
+  already applied to this seat (a retry after a lost response): **nothing** was applied
+  again; `event_id` is the original row's (it may since have been undone in the app);
+  `game` is the game now.
+- `422` with `"code": "change_id_reused"` — this device already used this `change_id` for a
+  different game or seat in the last 24 h; nothing applied. A firmware bug — drop the change.
+- `409` with `"code": "game_finished"` — the game was finished (in the app) before this change
+  committed; nothing applied (a retry of a change that did apply before the finish also gets
+  this). Drop every change buffered for the game and re-read it (step 5) to show the result.
+- `404` — the game isn't the owner's (or was deleted), or `player_id` isn't one of its seats
+  (removed in the app): nothing applied; drop the change and re-read the game.
+- `422` without a `code` — a bad `delta`, or the game's 5000-change history is full: nothing
+  applied; drop the change.
+
+Checks run in this order: credential (`401`); body shape and field bounds — `delta`,
+`change_id` (`400`/`415`/`422`); game (`404`); finished (`409`); seat (`404`); then, under the
+game's write lock, `change_id` (duplicate / `change_id_reused`), the history cap (`422`),
+apply. A duplicate is recognised only while the game is active.
+
+### What the firmware must do
+
+- **Pairing.** Steps 1–2 exactly like the printer firmware: show the code and the QR, poll
+  `/token` every `interval` s past the local countdown until `approved` or `401`, and only on
+  `401` open a fresh pairing (the user may ask for one sooner). Store the token with the
+  server URL it belongs to; a different server means pairing again.
+- **`401` on any game route** → wipe the token, drop every buffered change, go back to
+  pairing. (Never on a `404`/`409`.)
+- **Choosing a game.** List active games (step 3) and let the user pick, or start one
+  (step 4: a player count + starting-life preset, or a rematch of the game just finished).
+  With exactly one active game the firmware may open it directly.
+- **Showing a game.** Display `life + pending` for each seat, where *pending* is the sum of
+  that seat's unsent and in-flight deltas, so the number moves the instant the knob does.
+- **Coalescing and retries (per seat).** Each seat has an **accumulating** delta (knob turns
+  not yet sent) and at most one **in-flight** change (`delta` + `change_id`, frozen). After
+  ~700 ms without a turn on that seat — or when the accumulating delta would leave
+  `-1000..=1000` — freeze it into the in-flight slot with a fresh `change_id` if the slot is
+  empty; turns meanwhile keep accumulating separately. Never merge new turns into a frozen
+  change. Send it (step 6); on `200` (either `duplicate` value) clear the slot and adopt
+  `game`; on `404`/`409`/`422` drop it (and, for `404`/`409`, everything buffered for that
+  game) and re-read the game; on a network error, a timeout, `5xx` or `429` **keep it and
+  resend the identical body** after the backoff. Seats are independent; send at most one
+  request per seat at a time and no more than ~4 writes a second in all.
+- **Offline.** Turns keep accumulating while the server is unreachable (the delta stays
+  bounded per seat as above); everything is replayed as deltas on reconnect, so changes made
+  elsewhere meanwhile are kept, never overwritten. Buffers live in RAM only (lost on power
+  loss). A frozen change whose first send is more than **12 hours** old is dropped unsent
+  (past 24 h the server no longer remembers its `change_id`, so a resend could apply twice);
+  tell the user.
+- **Staying in sync.** Loop step 5 with `wait=25` and `since` = the `version` you hold; adopt
+  every `changed: true` game and keep the new `version`. A poll answer is stale if a write
+  answer was adopted after that poll was sent — discard it and poll again at once (the server
+  answers immediately when your `since` is out of date). Use one connection for the long poll
+  and a second for writes, so a knob turn never waits behind a 25 s poll. Poll at least every
+  ~30 s while a game is open (the app's "online" is a call in the last 60 s).
+- **Game ended underneath you.** `status: "finished"` (from a poll or a write's `game`) → show
+  the results and stop polling; `409 game_finished` → same, after a re-read. `404` on the
+  game → it was deleted: return to the list.
+- **Backoff.** Network errors and `5xx`: exponential with jitter, 2 s doubling to a 5-minute
+  cap, reset by any success; `429`: wait `Retry-After`. The HTTPS connection may be kept alive
+  between requests. Verify TLS (no insecure mode; plain `http://` only for a LAN self-host).
+- **Clock.** The device needs none; for "time since the game started" use the response's
+  `Date` header against `started_at`.
 
 ## Tools API contract — life counter
 

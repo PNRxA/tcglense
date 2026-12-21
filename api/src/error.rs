@@ -34,6 +34,13 @@ pub enum AppError {
     #[error("{0}")]
     Conflict(String),
 
+    /// A conflict a client is expected to branch on -> 409 with a stable machine-readable
+    /// `code` beside the message (the [`AppError::CodedValidation`] body shape). The `code`
+    /// strings are a wire contract — e.g. `game_finished`, a life-counter device's change to
+    /// a game the app finished first (`handlers::life_devices::device`).
+    #[error("{message}")]
+    CodedConflict { code: &'static str, message: String },
+
     /// Login credentials did not match -> 401. Deliberately generic so it never
     /// reveals whether the email or the password was wrong.
     #[error("invalid email or password")]
@@ -125,6 +132,13 @@ impl IntoResponse for AppError {
             )
                 .into_response();
         }
+        if let AppError::CodedConflict { code, message } = &self {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": message, "code": code })),
+            )
+                .into_response();
+        }
         let (status, message) = match &self {
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             AppError::UnsupportedMediaType(msg) => {
@@ -133,7 +147,9 @@ impl IntoResponse for AppError {
             AppError::Validation(msg) | AppError::CodedValidation { message: msg, .. } => {
                 (StatusCode::UNPROCESSABLE_ENTITY, msg.clone())
             }
-            AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
+            AppError::Conflict(msg) | AppError::CodedConflict { message: msg, .. } => {
+                (StatusCode::CONFLICT, msg.clone())
+            }
             AppError::InvalidCredentials => (
                 StatusCode::UNAUTHORIZED,
                 "invalid email or password".to_string(),

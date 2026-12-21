@@ -17,11 +17,12 @@ use chrono::{DateTime, Utc};
 use tokio::sync::Semaphore;
 
 use super::{
-    MAX_QUEUED_JOBS_PER_PRINTER, devices,
+    MAX_QUEUED_JOBS_PER_PRINTER,
     jobs::{self, Enqueue, JobRow, NewJob},
     render::{self, RenderedPrint, art::ArtImage, content::card_print_plan, layout::TooLong},
 };
 use crate::{
+    devices::DeviceKind,
     entities::card,
     error::AppError,
     handlers::{
@@ -75,7 +76,7 @@ pub async fn queue(
 ) -> Result<JobRow, AppError> {
     match jobs::enqueue(&state.db, printer_id, user_id, job).await? {
         Enqueue::Queued(row) => {
-            state.printer_signals.wake(printer_id);
+            state.device_signals.wake(printer_id);
             Ok(row)
         }
         Enqueue::NotFound => Err(printer_not_found()),
@@ -91,8 +92,8 @@ pub async fn require_printer(
     state: &AppState,
     printer_id: i32,
     user_id: i32,
-) -> Result<crate::entities::printer::Model, AppError> {
-    devices::find_for_user(&state.db, printer_id, user_id)
+) -> Result<crate::entities::paired_device::Model, AppError> {
+    crate::devices::store::find_for_user(&state.db, DeviceKind::Printer, printer_id, user_id)
         .await?
         .ok_or_else(printer_not_found)
 }

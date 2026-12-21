@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
-import { ChartColumn, HeartPulse, Repeat2, Swords, Trophy, Zap } from '@lucide/vue'
+import { ChartColumn, Dices, HeartPulse, Repeat2, Swords, Trophy, Zap } from '@lucide/vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
@@ -10,6 +10,7 @@ import LifeSignInPrompt from '@/components/life/LifeSignInPrompt.vue'
 import NewGameDialog from '@/components/life/NewGameDialog.vue'
 import SessionRow from '@/components/life/SessionRow.vue'
 import { useGameName } from '@/composables/useCatalog'
+import { useLifeDevicesEnabled } from '@/composables/usePublicConfig'
 import { useLifeSessionsQuery, useStartLifeSessionMutation } from '@/composables/useLifeCounter'
 import type { StartLifeSessionBody } from '@/lib/api/life'
 import {
@@ -37,6 +38,9 @@ const auth = useAuthStore()
 const router = useRouter()
 const gameName = useGameName(game)
 const setup = useLifeSetupStore()
+// A paired table device drives `mtg` games only (its v1 contract), so the link shows there.
+const lifeDevicesEnabled = useLifeDevicesEnabled()
+const showDevices = computed(() => lifeDevicesEnabled.value && game.value === 'mtg')
 
 // `isLoadingError`/`isRefetchError` rather than bare `isError`: query-core keeps cached `data`
 // when a background refetch fails, so gating the list on `isError` would swap a loaded list for
@@ -163,6 +167,13 @@ usePageMeta({
                 class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
               >
                 <ChartColumn class="size-4" aria-hidden="true" /> Play stats
+              </RouterLink>
+              <RouterLink
+                v-if="showDevices"
+                to="/life-devices"
+                class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 text-sm hover:underline"
+              >
+                <Dices class="size-4" aria-hidden="true" /> Use a table device
               </RouterLink>
             </div>
           </div>

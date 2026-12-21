@@ -2702,28 +2702,39 @@ Pairing a 58 mm thermal token printer (an ESP32 board; the reference device is t
 ATOM Printer, 384 dots) to an account and the print queue it polls (`PRINTERS_ENABLED`, off
 by default; domain `api/src/printers/`, handlers `api/src/handlers/printers/`, the device
 protocol in [`api-contracts.md`](./api-contracts.md#thermal-printer-device-protocol), the
-why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
+why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)). The printer is the first
+**paired-device kind**: pairing, the device credential, the long-poll wake-ups and the prune
+are the shared seam `api/src/devices/` (+ `api/src/handlers/devices/`) over
+`devices::DeviceKind::Printer`, whose rules — every device-table query names its kind, codes,
+secrets, tokens and ids never cross kinds — are in [Life-counter devices](#life-counter-devices),
+the second kind. The printer's wire contract did not change with the move.
 
 - **Off means absent.** `Config::printers_enabled` gates every `/api/printers…` route
-  (none registered → 404, the OAuth/mirror precedent), the short-period prune and the two MCP
+  (none registered → 404, the OAuth/mirror precedent) and the two MCP
   printer tools (`mcp::server::tool_list_for` drops them: neither listed nor callable — an
   unknown tool). The delegated-credential routes (list, print, preview, test print, raw
   raster, the job list, cancel) are in OpenAPI under "Printers" (documented as opt-in, 404
   when off); the session-only routes (pairing preview/approve, rename/unpair) and the device
   routes keep their `INTENTIONALLY_UNDOCUMENTED` rows. `/api/config`'s `printers_enabled` is
-  display-only.
+  display-only. The short-period device prune (`devices::prune::run`, the print-queue pass
+  included) is **not** printer-only: it runs while `PRINTERS_ENABLED` **or**
+  `LIFE_DEVICES_ENABLED` is on (see [Life-counter devices](#life-counter-devices)).
 - **The `tcgp_` token is the device routes' only credential, and they accept nothing else.**
-  `printers::extractor::PrinterDevice` resolves `Authorization: Bearer tcgp_…` (through the
-  one `auth::bearer::bearer_token` parse) to its printer row by SHA-256; a session JWT, a
+  `printers::extractor::PrinterDevice` (a wrapper over `devices::extractor::authenticate`
+  with kind `printer`) resolves `Authorization: Bearer tcgp_…` (through the one
+  `auth::bearer::bearer_token` parse) to its device row by SHA-256 **and kind**; a session JWT, a
   `tcgl_` key, a `tcgo_` token, a missing header or an unknown/unpaired token are the same
   **401** (the firmware wipes its token and re-pairs on it). Everywhere else a `tcgp_`
-  bearer is a plain **401**: `resolve_principal` refuses the label before any JWT decode or
-  lookup (so `AuthUser`, `WritableUser`, `SessionUser` and `MaybeUser` all 401 it, flag on
+  bearer is a plain **401**: `resolve_principal` refuses every device kind's label
+  (`devices::is_device_token`) before any JWT decode or lookup (so `AuthUser`, `WritableUser`, `SessionUser` and `MaybeUser` all 401 it, flag on
   or off), the MCP auth treats it as an unknown credential, and the per-user limiter never
   resolves it (it is neither a JWT nor a delegated label — no bucket, no lookup; the device
   routes sit outside that limiter anyway). A printer token reaches its own printer's jobs
   and nothing else: every job query filters on the token's `printer_id`, and a foreign or
-  unknown job is the generic **404**. The prefix must never start with `tcgl_`/`tcgo_`.
+  unknown job is the generic **404**. A life counter's `tcgd_` token is a 401 on the printer's
+  device routes, as `tcgp_` is on the life counter's. The prefix
+  (`DeviceKind::Printer.token_prefix()`) must never start with `tcgl_`/`tcgo_`/`tcgc_`/`tcgr_`
+  or another kind's (pinned by test).
 - **A delegated credential prints; only a session pairs.** Pairing preview/approve, rename
   and unpair are `SessionUser` (an API key or OAuth token is the usual **403**
   `session_required` — a delegated credential never pairs, renames or unpairs a device). The
@@ -2755,14 +2766,17 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   Inter (500/600/700/800, italic 500) and a subset of the Mana symbol font from
   `api/assets/fonts/`, each beside its SIL OFL 1.1 text; a font change rebuilds those files
   (their headers say how) and bumps `RENDER_VERSION`.
-- **Pairing is a device code flow; the token is delivered exactly once.** The device opens a
-  pairing (`/device/pair`: a 256-bit `device_secret` + an 8-character, 40-bit `user_code`
-  from `printers::codes::ALPHABET`, both SHA-256 at rest, 10-minute TTL). Preview and
-  approve share **one** lookup (`pairing::find_live`); unknown, expired, already approved
-  and malformed codes are one generic **404**. Approval (`pairing::approve`) takes the
+- **Pairing is a device code flow; the token is delivered exactly once** (the shared
+  `devices::pairing`, kind `printer`; handler cores `handlers::devices::pairing`). The device
+  opens a pairing (`/device/pair`: a 256-bit `device_secret` + an 8-character, 40-bit
+  `user_code` from `devices::codes::ALPHABET`, both SHA-256 at rest, 10-minute TTL). Preview
+  and approve share **one** lookup (`pairing::find_live`, filtered on the kind); unknown,
+  expired, already approved, malformed and other-kind codes are one generic **404**.
+  Approval (`pairing::approve`) takes the
   password reset's per-user lock (`auth::refresh::lock_user_session_state`) and re-checks
-  the session generation under it (the API-key creation pattern), counts the cap
-  (`MAX_PRINTERS_PER_USER` = 5, the sixth → **422**) and claims the code by a conditional
+  the session generation under it (the API-key creation pattern), counts the per-kind cap
+  (`DeviceKind::Printer.max_per_user()` = 5, the sixth → **422**; other kinds' devices don't
+  count) and claims the code by a conditional
   `UPDATE … approved_at IS NULL` in the same transaction, creating the printer row
   token-less and re-arming the pairing's expiry as the device's exchange window. The name
   is validated (1–40 characters after `text::is_stripped_from_display`) **before** the
@@ -2772,10 +2786,11 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   (`token_hash IS NULL`) — a second poll, an expired pairing or an unpaired printer is the
   generic **401**. The plaintext exists only in that response; a lost response leaves a
   paired printer nobody holds a token for, which the user unpairs (`tradeoffs.md`).
-- **Password reset unpairs every printer.** `printers::devices::revoke_all_for_user` runs in
-  the reset transaction beside the refresh-token, API-key and OAuth-grant sweeps: it deletes
-  the account's jobs, printers (killing their tokens) and every pairing it approved —
-  including one approved but not yet collected, so the device's next poll is a 401.
+- **Password reset unpairs every device of every kind.** `devices::store::revoke_all_for_user`
+  runs in the reset transaction beside the refresh-token, API-key and OAuth-grant sweeps: it
+  deletes the account's jobs, its life counters' remembered `change_id`s, its devices of every
+  kind (killing their tokens) and every pairing it approved — including one approved but not
+  yet collected, so the device's next poll is a 401.
   Unpairing one printer (`DELETE /api/printers/{id}`) is the same delete scoped to it; both
   wake a waiting long poll (the sweep returns the removed printer ids, which the reset
   handler wakes once its transaction commits), which re-checks the printer and answers
@@ -2801,7 +2816,8 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   every other printer route is capped at 4 KiB. ≤ 20 live queued jobs per printer (the
   21st → **422**), counted under a lock on the printer row.
 - **The long poll holds no DB connection and is bounded.** `jobs/next?wait=` is clamped to
-  25 s; it arms the per-printer `Notify` (`printers::signals`) **before** each claim
+  25 s; it arms the per-device `Notify` (`devices::signals`, `AppState::device_signals`,
+  keyed by device id) **before** each claim
   attempt, then sleeps on it or a 5 s re-check (the re-check is what makes a job queued on
   another instance of a multi-instance deploy arrive), each check its own pooled query. An
   enqueue, unpair or password reset on this instance wakes it at once.
@@ -2826,6 +2842,102 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   printer (its name) and the copies, then the user's explicit confirmation. It calls
   `print_card_for` (the REST print's core) after its shape checks and the Import charge.
   Pairing, renaming and unpairing are never tools.
+
+## Life-counter devices
+
+Pairing a physical **life counter** (a table device with a knob; the reference device is the
+Guition JC3636K718C knob display — a round 360 × 360 touch screen, a knob that turns but
+doesn't press) to an account, and the protocol it uses to list, start, read and change the
+account's life-counter games (`LIFE_DEVICES_ENABLED`, off by default; the shared device seam
+`api/src/devices/`, domain `api/src/life_devices/`, handlers `api/src/handlers/life_devices/`
+and `api/src/handlers/devices/`; the wire contract in
+[`api-contracts.md`](./api-contracts.md#life-counter-devices-api-contract), the why in
+[`tradeoffs.md`](./tradeoffs.md#life-counter-devices)). The second paired-device kind.
+
+- **Off means absent.** `Config::life_devices_enabled` gates every `/api/life-devices…` route
+  (none registered → 404); `/api/config`'s `life_devices_enabled` is display-only (the SPA's
+  pages, its menu link and the live game's refresh). Every route is out of OpenAPI
+  (`INTENTIONALLY_UNDOCUMENTED`: the session flow and the device protocol). No MCP tool, no
+  `AuthUser`/`WritableUser` route — so `oauthConsent.ts` is untouched; a new delegated-credential
+  route here would mean revisiting it.
+- **One paired-device seam, every query names its kind.** `paired_devices` /
+  `device_pairings` (the printer's tables renamed in place by `m…103`, ids kept, a `kind`
+  column) are read and written only in `devices/` (`store.rs`, `pairing.rs`, `prune.rs`), and
+  every lookup there that resolves or lists a device, pairing or code — by user, token, secret,
+  code or id — carries `kind` — a printer list never shows a life counter, a code, device
+  secret, token or id of one kind is the generic 404/401 on the other's routes. The deliberate
+  exceptions carry no `kind`: the every-kind sweeps (`store::revoke_all_for_user` — a password
+  reset unpairs **every** kind — and `prune::run`'s dead-pairing and token-less-device passes)
+  and the deletes keyed by a device id `store::unpair` has already kind-checked; never "fix"
+  them with a kind filter. A source
+  scan (`devices::tests::the_device_tables_are_queried_only_from_this_module`) fails on a
+  `PairedDevice::`/`DevicePairing::` query anywhere else (security tests and the migration
+  excepted). Each kind has its own token prefix (`DeviceKind::token_prefix`, `tcgp_` / `tcgd_`,
+  pinned distinct and clear of `tcgl_`/`tcgo_`/`tcgc_`/`tcgr_`), its own cap (12 life
+  counters, counted per kind), its own pairing page, its own per-IP classes. A third kind is a
+  `DeviceKind` variant and its routes, never a migration.
+- **The `tcgd_` token reaches its owner's `mtg` life-counter games and nothing else.**
+  `life_devices::extractor::LifeCounterDevice` (over `devices::extractor::authenticate`, kind
+  `life_counter`) is the four game routes' only credential: a session JWT, a `tcgl_` key, a
+  `tcgo_` token, a printer's `tcgp_`, a missing header or an unknown/unpaired token are the same
+  **401**. Everywhere else a `tcgd_` bearer is a plain **401** (`devices::is_device_token` in
+  `resolve_principal`, flag on or off; MCP and the per-user limiter treat it as an unknown
+  credential). The games are read through the life counter's own `load_session` (owner + game
+  slug `mtg`, fixed server-side): a foreign, other-game or deleted session is **404**.
+- **Session-only management.** List, pairing preview/approve, rename and unpair are
+  `SessionUser` (an API key or OAuth token is **403** `session_required`); a foreign/unknown/
+  other-kind id is **404**. Pairing is the shared device code flow (see § Thermal printers'
+  pairing bullet — same lock, generation re-check, single-use claim, exactly-once token), with
+  the life counter's own `verification_url` (`{PUBLIC_SITE_URL}/life-devices/pair?code=…`).
+  Unpair and the password reset (`devices::store::revoke_all_for_user`, every kind) drop the
+  device's remembered `change_id`s with it and wake its waiting poll, which answers **401**.
+- **Writes only through the life counter's adjust core.** A device's life change is
+  `handlers::tools::life::adjust_life_with` with a `DeviceChangeKey` — the same body as REST's
+  and MCP's `adjust_life_for`, so it writes the same `adjust`/`life` history row, under the same
+  session lock, finished-game gate, seat check and 5000-event cap; `life` is still written in
+  exactly the two places of § Tools: the life counter, and no life table gained a column. The
+  device sends a delta (`delta ≠ 0`, `|delta| ≤ 1000`), never an absolute, so changes made
+  elsewhere compose. Order: field bounds (`delta`, `change_id`) → game 404 → finished **409**
+  → seat 404 → under the lock the `change_id`, the cap, the apply. The device handler maps the
+  core's only `Conflict` (its finished gate) to `409 { code: "game_finished" }`; REST's 409 body
+  is untouched.
+- **Idempotency is a table, atomic with the event.** `life_device_changes` remembers
+  `(device_id, change_id)` → `(session_id, player_id, event_id)` for 24 h
+  (`life_devices::changes`, unique index, FK-less links, device FK cascading). It is looked up
+  and inserted **inside the adjust core's transaction, under the session lock** — a known id on
+  the same seat is `duplicate: true` with the original `event_id` and nothing written, on another
+  seat or game **422** `change_id_reused`; a row past 24 h is forgotten in the lookup itself
+  (deleted on the same transaction) whatever the prune has done. A duplicate is only recognised
+  while the game is active (the finished gate runs first).
+- **The version is a content digest.** `life_devices::view::DeviceGame` is the contract's shape
+  field for field; its `version` is SHA-256 over its own canonical JSON with `version` empty
+  (first 16 hex) — no map, no float, struct order — so it moves exactly when something the
+  shape shows moves (life, a seat added/removed/renamed/reordered, the game renamed or
+  finished), never for commander damage, poison, a deck link or `updated_at`, and is the same on
+  every instance. The list path (`from_response`) and the row path (`from_session`) are pinned
+  equal. No writer needs to bump anything.
+- **The long poll holds no DB connection and is bounded.** `games/{id}?since=&wait=` (≤ 25 s,
+  clamped) arms **both** `AppState::life_signals` (keyed by session id) and
+  `device_signals` (keyed by device id) **before** each read, re-reads at least every 5 s
+  (another instance's change), each read its own pooled query; a changed version answers at
+  once, an unpair/reset **401**, a delete **404**. Every life core that changes what the shape
+  shows calls `life::notify_changed` **after its commit** — `adjust_life_with`,
+  `undo_life_event_for`, `add_player_for`, `update_player_for`, `remove_player_for`,
+  `reorder_players_for`, `update_session_for`, `finish_session_for`, `delete_session_for`. A
+  missed wake is latency, not a bug (the re-check and the digest), but a new such core should
+  join the list.
+- **Rate limiting.** Four per-IP classes (failing open): `LifeDevicePair` (`/device/pair`,
+  10/min), `LifeDeviceToken` (`/device/token`, 120/min), `LifeDevice` (the four game routes,
+  600/min) and `LifeDeviceClaim` (`/api/life-devices/pairing/{preview,approve}`, 30/min) on top
+  of the per-user General bucket the session routes ride. The device routes are their own
+  `no-store` group outside the per-user limiter; a `429` carries `Retry-After`. Bodies ≤ 4 KiB.
+- **The SPA** (`/life-devices`, `/life-devices/pair`, a `ROUTES` row each) pairs and manages
+  through `lib/api/lifeDevices.ts` (pairing calls from the shared `lib/api/devicePairing.ts`,
+  the engine `useDevicePairing`, the page body `components/devices/DevicePairPanel.vue` — both
+  shared with the printer). With the flag on, the open live game re-reads itself every 5 s
+  (`lib/lifeLiveRefresh.ts`): only while active, visible, and with no tap pending or committing,
+  and each tap commit cancels a read in flight first — so a background read never lands after
+  a commit's authoritative answer.
 
 ## Tools: the life counter
 
@@ -2889,6 +3001,10 @@ why in [`tradeoffs.md`](./tradeoffs.md#thermal-printers)).
   is written only by those two cores, and a seat is a deck xor a commander. No MCP tool takes a
   layout or a rotation: `update_life_player` patches over the seat `PUT`'s full replace and
   always resends the stored rotation. Extend a core, never a tool, when the rules change.
+  **A paired life-counter device** ([Life-counter devices](#life-counter-devices)) is the third
+  caller of the adjust core — `adjust_life_with`, `adjust_life_for`'s body with an optional
+  device `change_id` remembered on the same transaction — and every core above that changes
+  what a device shows wakes its waiting poll after the commit (`life::notify_changed`).
   **Play stats** (`life/play_stats/`, `GET …/life/stats`) keep two scopes apart: *games you
   tracked* (every finished session, no seat attribution) and *seats playing your decks* — exactly
   the per-deck record's seat set (finished, a result, a `deck_id` ownership-scoped to the caller's

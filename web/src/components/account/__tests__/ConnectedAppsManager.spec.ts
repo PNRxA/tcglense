@@ -22,6 +22,7 @@ function config(mcpEnabled: boolean, over: Partial<PublicConfig> = {}): PublicCo
     mcp_enabled: mcpEnabled,
     mcp_url: mcpEnabled ? 'https://cards.example/api/mcp' : null,
     printers_enabled: false,
+    life_devices_enabled: false,
     ...over,
   }
 }

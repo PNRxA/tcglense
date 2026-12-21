@@ -75,4 +75,11 @@ mcp_url: string | null,
  * printers page and the "print" actions; the `/api/printers…` routes themselves (404
  * when off) are the source of truth.
  */
-printers_enabled: boolean, };
+printers_enabled: boolean, 
+/**
+ * Whether this deployment supports pairing life-counter devices
+ * (`LIFE_DEVICES_ENABLED`). Display only — to show or hide the life-devices page and
+ * the life counter's live refresh; the `/api/life-devices…` routes themselves (404 when
+ * off) are the source of truth.
+ */
+life_devices_enabled: boolean, };

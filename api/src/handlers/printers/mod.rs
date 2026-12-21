@@ -5,7 +5,8 @@
 //!   contract, `docs/api-contracts.md#thermal-printer-device-protocol`): open a pairing, poll
 //!   for the token, long-poll for a job, fetch its raster, acknowledge it. Unauthenticated
 //!   (pairing) or [`crate::printers::extractor::PrinterDevice`] only; per-IP limited.
-//! * [`pairing`] — the signed-in user's side of pairing: preview and approve a code.
+//! * [`pairing`] — the signed-in user's side of pairing: preview and approve a code (the
+//!   shared device pairing cores, `handlers::devices::pairing`).
 //! * [`manage`] — the user's printers: list, rename, unpair.
 //! * [`jobs`] — the user's print queue: list, enqueue a raw raster, cancel.
 //! * [`print`] — server-rendered prints: a card, its preview, the test print.
@@ -28,8 +29,8 @@ pub use manage::__path_list_printers;
 pub use print::{__path_preview_print, __path_print_card, __path_test_print};
 
 /// Body cap of every small printer JSON route (pairing, token poll, ack, preview, approve,
-/// rename): a few fields of short text.
-pub const MAX_PRINTER_REQUEST_BYTES: usize = 4 * 1024;
+/// rename): a few fields of short text — the shared device cap.
+pub const MAX_PRINTER_REQUEST_BYTES: usize = crate::devices::MAX_DEVICE_REQUEST_BYTES;
 
 /// Body cap of the enqueue route: the largest raster ([`crate::printers::raster::MAX_RASTER_BYTES`],
 /// 76,800 bytes) is 102,400 characters of base64, plus a title and a few numbers.

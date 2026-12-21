@@ -1,15 +1,18 @@
-//! Pairing a printer to an account — a device authorization flow (RFC 8628 in spirit).
+//! Pairing a device to an account — a device authorization flow (RFC 8628 in spirit),
+//! the same for every [`DeviceKind`], each kind's codes and secrets matching only on its
+//! own routes.
 //!
 //! 1. The device opens a pairing ([`open`]): it keeps a high-entropy `device_secret` and
 //!    shows a short `user_code`; both are stored as SHA-256 only, live [`PAIRING_TTL`].
 //! 2. The signed-in user types the code; [`find_live`] backs the preview and [`approve`]
-//!    claims it — one validation core, single use — creating the printer row (no token
+//!    claims it — one validation core, single use — creating the device row (no token
 //!    yet) under the password reset's per-user lock with the session generation
-//!    re-checked, exactly like API-key creation, and the per-account cap checked inside it.
+//!    re-checked, exactly like API-key creation, and the per-account, per-kind cap checked
+//!    inside it.
 //! 3. The device, polling with its secret, gets `pending` until then, and the token
 //!    **exactly once** after ([`exchange`]): the exchange atomically spends the pairing and
-//!    stamps the token's hash on the printer row; the plaintext exists only in that
-//!    response. A lost response leaves a paired printer row whose token nobody holds — the
+//!    stamps the token's hash on the device row; the plaintext exists only in that
+//!    response. A lost response leaves a paired device row whose token nobody holds — the
 //!    user unpairs it and pairs again.
 
 use chrono::{DateTime, Utc};
@@ -18,12 +21,12 @@ use sea_orm::{
     Set, TransactionTrait, sea_query::Expr,
 };
 
-use super::{MAX_PRINTERS_PER_USER, PAIRING_TTL, PRINTER_TOKEN_PREFIX, codes};
+use super::{DeviceKind, PAIRING_TTL, codes};
 use crate::{
     auth::secret::{generate_secret, sha256_hex},
     entities::{
-        prelude::{Printer, PrinterPairing, User},
-        printer, printer_pairing,
+        device_pairing, paired_device,
+        prelude::{DevicePairing, PairedDevice, User},
     },
     error::AppError,
 };
@@ -35,9 +38,11 @@ pub struct OpenedPairing {
     pub user_code: String,
 }
 
-/// Open a pairing for a device that reported `model` / `firmware` (already cleaned).
+/// Open a pairing of `kind` for a device that reported `model` / `firmware` (already
+/// cleaned).
 pub async fn open(
     db: &DatabaseConnection,
+    kind: DeviceKind,
     model: Option<String>,
     firmware: Option<String>,
 ) -> Result<OpenedPairing, AppError> {
@@ -48,7 +53,7 @@ pub async fn open(
         let device_secret = generate_secret();
         let user_code = codes::generate();
         let now = Utc::now();
-        let inserted = printer_pairing::ActiveModel {
+        let inserted = device_pairing::ActiveModel {
             device_secret_hash: Set(sha256_hex(&device_secret)),
             user_code_hash: Set(codes::hash(&user_code)),
             model: Set(model.clone()),
@@ -56,9 +61,10 @@ pub async fn open(
             created_at: Set(now),
             expires_at: Set(now + PAIRING_TTL),
             user_id: Set(None),
-            printer_id: Set(None),
+            device_id: Set(None),
             approved_at: Set(None),
             exchanged_at: Set(None),
+            kind: Set(kind.slug().to_string()),
             ..Default::default()
         }
         .insert(db)
@@ -79,47 +85,53 @@ pub async fn open(
     ))
 }
 
-/// The one "unknown, expired, already used or malformed" answer of preview and approve.
+/// The one "unknown, expired, already used, malformed or another kind's" answer of preview
+/// and approve.
 pub fn not_found() -> AppError {
     AppError::NotFound("pairing code not found or expired".to_string())
 }
 
-/// The live, still-unapproved pairing a typed code names — the preview, and the approval's
-/// own lookup. `None` for a malformed, unknown, expired or already approved code.
+/// The live, still-unapproved pairing of `kind` a typed code names — the preview, and the
+/// approval's own lookup. `None` for a malformed, unknown, expired, already approved or
+/// another kind's code.
 pub async fn find_live<C: sea_orm::ConnectionTrait>(
     db: &C,
+    kind: DeviceKind,
     typed_code: &str,
-) -> Result<Option<printer_pairing::Model>, AppError> {
+) -> Result<Option<device_pairing::Model>, AppError> {
     let Some(code) = codes::normalise(typed_code) else {
         return Ok(None);
     };
-    Ok(PrinterPairing::find()
-        .filter(printer_pairing::Column::UserCodeHash.eq(codes::hash(&code)))
-        .filter(printer_pairing::Column::ApprovedAt.is_null())
-        .filter(printer_pairing::Column::ExpiresAt.gt(Utc::now()))
+    Ok(DevicePairing::find()
+        .filter(device_pairing::Column::UserCodeHash.eq(codes::hash(&code)))
+        .filter(device_pairing::Column::Kind.eq(kind.slug()))
+        .filter(device_pairing::Column::ApprovedAt.is_null())
+        .filter(device_pairing::Column::ExpiresAt.gt(Utc::now()))
         .one(db)
         .await?)
 }
 
 /// How an approval ended.
 pub enum Approval {
-    Approved(printer::Model),
-    /// Unknown / expired / already approved / malformed — the generic 404.
+    Approved(paired_device::Model),
+    /// Unknown / expired / already approved / malformed / another kind's — the generic 404.
     NotFound,
-    /// The account already has [`MAX_PRINTERS_PER_USER`] printers; nothing written.
+    /// The account already has [`DeviceKind::max_per_user`] devices of this kind; nothing
+    /// written.
     AtCap,
 }
 
-/// Approve the pairing `typed_code` names for the signed-in session
-/// `(user_id, session_version)`, naming the printer `name` (already validated).
+/// Approve the pairing of `kind` that `typed_code` names for the signed-in session
+/// `(user_id, session_version)`, naming the device `name` (already validated).
 ///
 /// One transaction under the password reset's per-user lock
 /// (`auth::refresh::lock_user_session_state`), the generation re-read under it — so an
 /// approval racing a reset either lands before the reset's sweep (which then removes it) or
-/// is refused — and the cap count + insert atomic. The claim itself is a conditional
-/// `UPDATE … WHERE approved_at IS NULL`, so a code is approved once.
+/// is refused — and the per-kind cap count + insert atomic. The claim itself is a
+/// conditional `UPDATE … WHERE approved_at IS NULL`, so a code is approved once.
 pub async fn approve(
     db: &DatabaseConnection,
+    kind: DeviceKind,
     user_id: i32,
     session_version: i64,
     typed_code: &str,
@@ -138,20 +150,21 @@ pub async fn approve(
         txn.rollback().await?;
         return Err(AppError::Unauthorized("session has expired".to_string()));
     }
-    let Some(pairing) = find_live(&txn, typed_code).await? else {
+    let Some(pairing) = find_live(&txn, kind, typed_code).await? else {
         txn.rollback().await?;
         return Ok(Approval::NotFound);
     };
-    let owned = Printer::find()
-        .filter(printer::Column::UserId.eq(user_id))
+    let owned = PairedDevice::find()
+        .filter(paired_device::Column::UserId.eq(user_id))
+        .filter(paired_device::Column::Kind.eq(kind.slug()))
         .count(&txn)
         .await?;
-    if owned >= MAX_PRINTERS_PER_USER {
+    if owned >= kind.max_per_user() {
         txn.rollback().await?;
         return Ok(Approval::AtCap);
     }
     let now = Utc::now();
-    let created = printer::ActiveModel {
+    let created = paired_device::ActiveModel {
         user_id: Set(user_id),
         name: Set(name.to_string()),
         model: Set(pairing.model.clone()),
@@ -159,21 +172,23 @@ pub async fn approve(
         token_hash: Set(None),
         created_at: Set(now),
         last_seen_at: Set(None),
+        kind: Set(kind.slug().to_string()),
         ..Default::default()
     }
     .insert(&txn)
     .await?;
-    let claimed = PrinterPairing::update_many()
-        .col_expr(printer_pairing::Column::ApprovedAt, Expr::value(now))
-        .col_expr(printer_pairing::Column::UserId, Expr::value(user_id))
-        .col_expr(printer_pairing::Column::PrinterId, Expr::value(created.id))
+    let claimed = DevicePairing::update_many()
+        .col_expr(device_pairing::Column::ApprovedAt, Expr::value(now))
+        .col_expr(device_pairing::Column::UserId, Expr::value(user_id))
+        .col_expr(device_pairing::Column::DeviceId, Expr::value(created.id))
         // The device's exchange window starts now.
         .col_expr(
-            printer_pairing::Column::ExpiresAt,
+            device_pairing::Column::ExpiresAt,
             Expr::value(now + PAIRING_TTL),
         )
-        .filter(printer_pairing::Column::Id.eq(pairing.id))
-        .filter(printer_pairing::Column::ApprovedAt.is_null())
+        .filter(device_pairing::Column::Id.eq(pairing.id))
+        .filter(device_pairing::Column::Kind.eq(kind.slug()))
+        .filter(device_pairing::Column::ApprovedAt.is_null())
         .exec(&txn)
         .await?;
     if claimed.rows_affected != 1 {
@@ -191,18 +206,24 @@ pub enum Exchange {
     /// Approved: the token's one appearance.
     Approved {
         token: String,
-        printer: printer::Model,
+        device: paired_device::Model,
     },
-    /// Unknown, expired, or already exchanged — the device starts over.
+    /// Unknown, expired, already exchanged, or another kind's secret — the device starts
+    /// over.
     Invalid,
 }
 
-/// The device's poll with its `device_secret`. See the module docs for the exactly-once
-/// guarantee.
-pub async fn exchange(db: &DatabaseConnection, device_secret: &str) -> Result<Exchange, AppError> {
+/// The device's poll with its `device_secret`, on `kind`'s token route. See the module docs
+/// for the exactly-once guarantee.
+pub async fn exchange(
+    db: &DatabaseConnection,
+    kind: DeviceKind,
+    device_secret: &str,
+) -> Result<Exchange, AppError> {
     let now = Utc::now();
-    let Some(pairing) = PrinterPairing::find()
-        .filter(printer_pairing::Column::DeviceSecretHash.eq(sha256_hex(device_secret)))
+    let Some(pairing) = DevicePairing::find()
+        .filter(device_pairing::Column::DeviceSecretHash.eq(sha256_hex(device_secret)))
+        .filter(device_pairing::Column::Kind.eq(kind.slug()))
         .one(db)
         .await?
     else {
@@ -211,44 +232,49 @@ pub async fn exchange(db: &DatabaseConnection, device_secret: &str) -> Result<Ex
     if pairing.exchanged_at.is_some() || !is_live(pairing.expires_at, now) {
         return Ok(Exchange::Invalid);
     }
-    let (Some(_), Some(printer_id)) = (pairing.approved_at, pairing.printer_id) else {
+    let (Some(_), Some(device_id)) = (pairing.approved_at, pairing.device_id) else {
         return Ok(Exchange::Pending);
     };
 
-    let token = format!("{PRINTER_TOKEN_PREFIX}{}", generate_secret());
+    let token = format!("{}{}", kind.token_prefix(), generate_secret());
     let txn = db.begin().await?;
     // Spend the pairing first: only one concurrent poll can match `exchanged_at IS NULL`.
-    let spent = PrinterPairing::update_many()
-        .col_expr(printer_pairing::Column::ExchangedAt, Expr::value(now))
-        .filter(printer_pairing::Column::Id.eq(pairing.id))
-        .filter(printer_pairing::Column::ExchangedAt.is_null())
-        .filter(printer_pairing::Column::ExpiresAt.gt(now))
+    let spent = DevicePairing::update_many()
+        .col_expr(device_pairing::Column::ExchangedAt, Expr::value(now))
+        .filter(device_pairing::Column::Id.eq(pairing.id))
+        .filter(device_pairing::Column::Kind.eq(kind.slug()))
+        .filter(device_pairing::Column::ExchangedAt.is_null())
+        .filter(device_pairing::Column::ExpiresAt.gt(now))
         .exec(&txn)
         .await?;
-    // …then stamp the token on the printer — still there (not unpaired or swept by a
-    // password reset in between) and never given a token before.
+    // …then stamp the token on the device — still there (not unpaired or swept by a
+    // password reset in between), of this kind, and never given a token before.
     let stamped = if spent.rows_affected == 1 {
-        Printer::update_many()
-            .col_expr(printer::Column::TokenHash, Expr::value(sha256_hex(&token)))
-            .filter(printer::Column::Id.eq(printer_id))
-            .filter(printer::Column::TokenHash.is_null())
+        PairedDevice::update_many()
+            .col_expr(
+                paired_device::Column::TokenHash,
+                Expr::value(sha256_hex(&token)),
+            )
+            .filter(paired_device::Column::Id.eq(device_id))
+            .filter(paired_device::Column::Kind.eq(kind.slug()))
+            .filter(paired_device::Column::TokenHash.is_null())
             .exec(&txn)
             .await?
             .rows_affected
     } else {
         0
     };
-    let printer = if stamped == 1 {
-        Printer::find_by_id(printer_id).one(&txn).await?
+    let device = if stamped == 1 {
+        PairedDevice::find_by_id(device_id).one(&txn).await?
     } else {
         None
     };
-    let Some(printer) = printer else {
+    let Some(device) = device else {
         txn.rollback().await?;
         return Ok(Exchange::Invalid);
     };
     txn.commit().await?;
-    Ok(Exchange::Approved { token, printer })
+    Ok(Exchange::Approved { token, device })
 }
 
 fn is_live(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {

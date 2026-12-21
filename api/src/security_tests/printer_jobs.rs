@@ -288,7 +288,7 @@ async fn an_expired_job_is_never_delivered_and_a_queued_one_can_be_canceled() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // The prune rewrites it and drops the bytes.
-    crate::printers::prune::run(&app.state.db).await.unwrap();
+    crate::devices::prune::run(&app.state.db).await.unwrap();
     let row = PrintJob::find_by_id(stale_id)
         .one(&app.state.db)
         .await

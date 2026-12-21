@@ -23,7 +23,7 @@ function makeRouter() {
 }
 
 // The public config the menu reads `printers_enabled` from, seeded so no request is made.
-function publicConfig(printersEnabled: boolean) {
+function publicConfig(printersEnabled: boolean, lifeDevicesEnabled = false) {
   return {
     maintenance_mode: false,
     turnstile_site_key: null,
@@ -34,17 +34,21 @@ function publicConfig(printersEnabled: boolean) {
     mcp_enabled: false,
     mcp_url: null,
     printers_enabled: printersEnabled,
+    life_devices_enabled: lifeDevicesEnabled,
   }
 }
 
-async function mountMenu(opts: { printersEnabled?: boolean } = {}) {
+async function mountMenu(opts: { printersEnabled?: boolean; lifeDevicesEnabled?: boolean } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const router = makeRouter()
   router.push('/')
   await router.isReady()
   const queryClient = new QueryClient()
-  queryClient.setQueryData(['public-config'], publicConfig(opts.printersEnabled ?? false))
+  queryClient.setQueryData(
+    ['public-config'],
+    publicConfig(opts.printersEnabled ?? false, opts.lifeDevicesEnabled ?? false),
+  )
   const wrapper = mount(UserMenu, {
     global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
   })
@@ -144,6 +148,24 @@ describe('UserMenu', () => {
       ['/integrations', 'API & apps'],
       ['/alerts', 'Alerts'],
       ['/printers', 'Printers'],
+      ['/settings', 'Settings'],
+    ])
+  })
+
+  it('links the life-counter devices page only when the server has them enabled', async () => {
+    const { wrapper, store } = await mountMenu({ lifeDevicesEnabled: true })
+    store.accessToken = 'token'
+    store.user = { ...SIGNED_IN_USER }
+    await wrapper.vm.$nextTick()
+    await wrapper.find('button').trigger('click')
+    await wrapper.vm.$nextTick()
+
+    const links = wrapper.findAll('a').map((a) => [a.attributes('href'), a.text()])
+    expect(links).toEqual([
+      ['/profile', 'Profile'],
+      ['/integrations', 'API & apps'],
+      ['/alerts', 'Alerts'],
+      ['/life-devices', 'Life counters'],
       ['/settings', 'Settings'],
     ])
   })

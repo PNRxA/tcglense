@@ -5,6 +5,11 @@
 //! created, not the whole game. The client accumulates a run of taps and commits **one**
 //! delta, which is why the history reads as "lost 5" rather than five "lost 1" rows.
 //!
+//! [`adjust_life_with`] is that same hot path with an optional life-counter device key — the
+//! third caller of the one apply (REST, MCP `change_life`, a paired device), so a device's
+//! change is the same history row a tap writes, its `change_id` remembered on the same
+//! transaction. Every write here wakes the devices waiting on the game after its commit.
+//!
 //! [`undo_life_event`] is the cold path and does the careful thing instead: it removes the row
 //! and re-folds the seat's remaining chains through
 //! [`replay_seat`](super::replay::replay_seat), so undoing a change from the middle of a game
@@ -32,6 +37,7 @@ use crate::entities::{life_event, life_session_player};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::require_game;
+use crate::life_devices;
 use crate::state::AppState;
 
 use super::counters::{
@@ -42,7 +48,8 @@ use super::replay::{clamp_value, replay_event, replay_seat};
 use super::{
     AdjustLifeRequest, KIND_ADJUST, KIND_SET, LifeChange, LifeCounterResponse, LifeEventResponse,
     LifeSessionDetail, MAX_EVENTS_PER_SESSION, load_seat, load_seat_on, load_session,
-    load_session_on, require_active, seat_response, session_detail, touch_session, validate_delta,
+    load_session_on, notify_changed, require_active, seat_response, session_detail, touch_session,
+    validate_delta,
 };
 
 /// Which of the two forms the request asked for, once validated — resolved before the write
@@ -187,6 +194,47 @@ pub(crate) async fn adjust_life_for(
     player_id: i32,
     payload: AdjustLifeRequest,
 ) -> Result<LifeChange, AppError> {
+    match adjust_life_with(state, user_id, game, session_id, player_id, payload, None).await? {
+        Adjusted::Applied(change) => Ok(*change),
+        // Only a device key can recognise a change it already applied.
+        Adjusted::Duplicate { .. } => Err(AppError::Internal(
+            "a keyless life change was reported as a duplicate".to_string(),
+        )),
+    }
+}
+
+/// A paired life counter's identity for one change (`crate::life_devices::changes`): the
+/// device and the `change_id` it sent, remembered with the event so a retry is recognised.
+pub(crate) struct DeviceChangeKey<'a> {
+    pub device_id: i32,
+    pub change_id: &'a str,
+}
+
+/// How [`adjust_life_with`] ended.
+pub(crate) enum Adjusted {
+    Applied(Box<LifeChange>),
+    /// The device already applied this `change_id` to this seat: nothing was written;
+    /// `event_id` is the original history row's (it may since have been undone).
+    Duplicate {
+        event_id: i32,
+    },
+}
+
+/// [`adjust_life_for`]'s body, also the life-counter device's write
+/// (`handlers::life_devices::device`) — still the one place a change is applied, so a
+/// device's change is recorded exactly like a tap. With a `device` key, the key is looked up
+/// under the session lock after the finished-game gate and the seat check (a known key on the
+/// same seat = [`Adjusted::Duplicate`], on another seat or game = `422 change_id_reused`)
+/// and remembered on the same transaction as the event, so apply + remember are atomic.
+pub(crate) async fn adjust_life_with(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    session_id: i32,
+    player_id: i32,
+    payload: AdjustLifeRequest,
+    device: Option<DeviceChangeKey<'_>>,
+) -> Result<Adjusted, AppError> {
     require_game(game)?;
     let session = load_session(state, user_id, game, session_id).await?;
     require_active(&session)?;
@@ -217,6 +265,18 @@ pub(crate) async fn adjust_life_for(
     let session = load_session_on(&txn, user_id, game, session_id).await?;
     require_active(&session)?;
     let seat = load_seat_on(&txn, session.id, player_id).await?;
+    if let Some(key) = &device
+        && let Some(known) =
+            life_devices::changes::find_on(&txn, key.device_id, key.change_id, now).await?
+    {
+        txn.rollback().await?;
+        if known.session_id == session.id && known.player_id == seat.id {
+            return Ok(Adjusted::Duplicate {
+                event_id: known.event_id,
+            });
+        }
+        return Err(life_devices::changes::change_id_reused());
+    }
     let before = current_value(&txn, &seat, counter, source_player_id).await?;
 
     let (life_after, kind) = match change {
@@ -262,9 +322,24 @@ pub(crate) async fn adjust_life_for(
     }
     active.updated_at = Set(now);
     let seat = active.update(&txn).await?;
+    if let Some(key) = &device {
+        life_devices::changes::insert_on(
+            &txn,
+            life_devices::changes::NewChange {
+                device_id: key.device_id,
+                change_id: key.change_id,
+                session_id: session.id,
+                player_id: seat.id,
+                event_id: event.id,
+            },
+            now,
+        )
+        .await?;
+    }
     txn.commit().await?;
+    notify_changed(state, session.id);
 
-    Ok(LifeChange {
+    Ok(Adjusted::Applied(Box::new(LifeChange {
         player: seat_response(state, user_id, game, seat).await?,
         // Non-life counters live nowhere but the history, so the hot-path response carries the
         // new value: a client can patch its state from this alone, the way it already swaps in
@@ -276,7 +351,7 @@ pub(crate) async fn adjust_life_for(
             value: life_after,
         }),
         event: LifeEventResponse::from(event),
-    })
+    })))
 }
 
 /// Undo a change
@@ -387,6 +462,7 @@ pub(crate) async fn undo_life_event_for(
     active.updated_at = Set(now);
     active.update(&txn).await?;
     txn.commit().await?;
+    notify_changed(state, session.id);
 
     session_detail(state, user_id, &session).await
 }

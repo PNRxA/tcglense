@@ -55,3 +55,14 @@ export function usePrintersEnabled() {
   const query = usePublicConfigQuery()
   return computed(() => query.data.value?.printers_enabled === true)
 }
+
+/**
+ * Whether this deployment serves the life-counter device routes (`life_devices_enabled`). Same
+ * semantics as `usePrintersEnabled`: `false` until the config answers, and on a failed or older
+ * (field-less) config — so no device query fires and no device link shows, and the life
+ * counter's live refresh (which only matters when a device can change a game) stays off.
+ */
+export function useLifeDevicesEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.life_devices_enabled === true)
+}
