@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, toRef, useTemplateRef } from 'vue'
 import { Printer as PrinterIcon } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import CustomSlipFields from '@/components/printers/CustomSlipFields.vue'
@@ -28,12 +28,28 @@ const emptyHint = computed(() => {
   if (form.issues.value.name) return `${form.issues.value.name} The preview appears here.`
   return 'Fix the field marked above to see the preview.'
 })
+
+// The custom token opens on its name (a helper keeps the dialog's default, its first control).
+// On a touch screen the panel itself takes focus instead, so the keyboard doesn't cover the
+// preview before the user has looked at it.
+const fields = useTemplateRef<{ focusName: () => void }>('fields')
+function focusOnOpen(event: Event) {
+  if (!slip.isCustom.value || !fields.value) return
+  event.preventDefault()
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false
+  if (coarse) (event.currentTarget as HTMLElement | null)?.focus()
+  else fields.value.focusName()
+}
 </script>
 
 <template>
   <Dialog v-model:open="open">
+    <!-- The custom token's panel grows as its preview arrives and changes; pinned at the top,
+         it grows downward instead of re-centring the fields under the user's cursor. -->
     <DialogContent
+      :anchor="slip.isCustom.value ? 'top' : 'center'"
       class="bg-background max-h-[90vh] w-[min(92vw,30rem)] overflow-y-auto rounded-xl border p-6 shadow-xl"
+      @open-auto-focus="focusOnOpen"
     >
       <DialogTitle class="flex items-center gap-2 text-lg font-semibold">
         <PrinterIcon class="size-5" /> Print {{ title }}
@@ -65,10 +81,12 @@ const emptyHint = computed(() => {
       >
         <CustomSlipFields
           v-if="slip.isCustom.value"
+          ref="fields"
           v-model:draft="form.draft.value"
           v-model:mode="form.mode.value"
           :limits="limits"
           :issues="form.issues.value"
+          :disabled="slip.locked.value"
         />
       </PrintJobForm>
     </DialogContent>

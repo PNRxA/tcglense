@@ -13,15 +13,17 @@ name: string,
  */
 type_line?: string, 
 /**
- * Rules text, ≤ 500 characters; a newline starts a paragraph. `{T}`-style symbols and
- * parenthesised reminder text print as on a card.
+ * Rules text, ≤ 500 characters; a newline starts a paragraph (tabs and other whitespace
+ * become one space). `{T}`-style symbols (a brace body of 1–5 characters, no whitespace)
+ * and parenthesised reminder text print as on a card. Every field takes only characters
+ * the printer's font has (Latin letters and common punctuation).
  */
 text?: string, 
 /**
- * ≤ 4 characters, no spaces; send both power and toughness, or neither.
+ * ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
  */
 power?: string, 
 /**
- * ≤ 4 characters, no spaces; send both power and toughness, or neither.
+ * ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
  */
 toughness?: string, };

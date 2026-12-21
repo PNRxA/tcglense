@@ -246,6 +246,11 @@ async fn every_bad_slip_is_422_and_a_foreign_printer_404_before_anything_queues(
         json!({ "custom": { "name": "Beast", "power": "1 2", "toughness": "1" } }),
         // Within every bound, but hundreds of paragraphs: too long for one strip.
         json!({ "custom": { "name": "Tall", "text": "a\n".repeat(250) } }),
+        // A brace body longer than 5 characters (would print as a label wider than the strip).
+        json!({ "custom": { "name": "Beast", "text": format!("{{{}}}", "W".repeat(40)) } }),
+        // A character the printer's font can't draw (would print as a box).
+        json!({ "custom": { "name": "Cat 猫" } }),
+        json!({ "custom": { "name": "Beast", "power": "1\t2", "toughness": "1" } }),
     ];
     // Every refusal through the preview (General class); a sample through the print, which
     // shares the core's validation — kept under its Import class's 10 a minute.
@@ -293,6 +298,29 @@ async fn every_bad_slip_is_422_and_a_foreign_printer_404_before_anything_queues(
         assert_eq!(status, StatusCode::NOT_FOUND, "{body:?}");
         assert!(body.to_string().contains("printer not found"));
     }
+    // A foreign printer is 404 before any render: a slip that passes the shape checks but is
+    // too long to render is still the printer's 404, never the render's 422.
+    let (status, body) = print(
+        &app,
+        &mallory,
+        printer_id,
+        json!({ "custom": { "name": "Tall", "text": "a\n".repeat(250) } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body:?}");
+    assert!(body.to_string().contains("printer not found"), "{body:?}");
+    let (_, answer) = preview(&app, &alice, json!({ "custom": { "name": "Cat 猫" } })).await;
+    assert!(answer.to_string().contains("U+732B"), "{answer:?}");
+    let (_, answer) = preview(
+        &app,
+        &alice,
+        json!({ "custom": { "name": "B", "text": "Pay {twelve}." } }),
+    )
+    .await;
+    assert!(
+        answer.to_string().contains("unsupported symbol {twelve}"),
+        "{answer:?}"
+    );
     // The order is pinned: the body's shape first (a bad slip on a foreign printer is 422),
     // then the printer.
     let (status, _) = print(&app, &mallory, printer_id, json!({})).await;

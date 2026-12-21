@@ -117,6 +117,30 @@ impl Fonts {
         &self.mana
     }
 
+    /// Whether `c` prints as itself in **every** text face (each regular weight and the
+    /// italic) — after [`glyph_for`]'s look-alike fallback — rather than as the `.notdef` box.
+    /// Whitespace always prints (as space). The embedded Inter instances cover Latin (Latin-1
+    /// and Extended-A) and common punctuation (`—`, `’`, `•`, `½`, `€`, `…`, …), not Greek,
+    /// Cyrillic, CJK, Arabic, emoji or arrows; a user-typed slip is refused for anything else
+    /// rather than printed as boxes. Catalog cards are never checked (their text is set as is).
+    pub fn can_print(&self, c: char) -> bool {
+        c.is_whitespace()
+            || self
+                .regular
+                .iter()
+                .chain([&self.italic])
+                .all(|face| glyph_for(face, c).0 != 0)
+    }
+
+    /// Whether a `{body}` symbol prints: a Mana glyph the subset has, or a text label (the
+    /// pill) whose every character [`Self::can_print`].
+    pub fn can_print_symbol(&self, body: &str) -> bool {
+        match symbol_glyph(body) {
+            Some(glyph) => self.mana.glyph_id(glyph).0 != 0,
+            None => body.chars().all(|c| self.can_print(c)),
+        }
+    }
+
     /// Advance width of `text` in `face` at an em of `size`.
     pub fn advance(face: &FontRef<'static>, text: &str, size: f32) -> f32 {
         let scale = em_scale(face, size);
@@ -209,6 +233,23 @@ mod tests {
         assert_eq!(symbol_glyph("2/W"), None);
         assert_eq!(symbol_glyph("H"), None);
         assert_eq!(symbol_glyph("G/P"), Some('\u{E618}'));
+    }
+
+    /// What a typed slip may carry, measured on the embedded fonts (not guessed).
+    #[test]
+    fn printable_characters_are_latin_and_common_punctuation() {
+        let fonts = &*FONTS;
+        for c in "Aa0 \t—–−’‘“”•½¼¾×€£¥©®™°±…·«»éñçÆßŁœ{}/+*".chars()
+        {
+            assert!(fonts.can_print(c), "{c}");
+        }
+        for c in "∞→№αΩЖя猫😀ا".chars() {
+            assert!(!fonts.can_print(c), "{c}");
+        }
+        for body in ["T", "2/W", "W/U", "∞", "H", "15", "PW"] {
+            assert!(fonts.can_print_symbol(body), "{body}");
+        }
+        assert!(!fonts.can_print_symbol("猫"));
     }
 
     #[test]

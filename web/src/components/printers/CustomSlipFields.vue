@@ -7,6 +7,8 @@ import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import type { CustomSlipLimits } from '@/lib/api'
 import {
   COPY_PREFIX,
+  charCount,
+  cleanText,
   copyOfMax,
   type SlipDraft,
   type SlipDraftIssues,
@@ -15,8 +17,14 @@ import {
 
 // The custom token's fields: a quick start (a P/T token or a copy of a card — one wire shape),
 // the name (or the copied card's), type line, power / toughness and rules text. Presentational:
-// the rules live in `lib/printerSlips.ts`, the engine in `usePrintSlip`.
-const props = defineProps<{ limits: CustomSlipLimits; issues: SlipDraftIssues }>()
+// the rules live in `lib/printerSlips.ts`, the engine in `usePrintSlip`. `disabled` locks every
+// field (the quick start included) while a print is being sent, so the token can't change
+// under a job already on its way.
+const props = defineProps<{
+  limits: CustomSlipLimits
+  issues: SlipDraftIssues
+  disabled?: boolean
+}>()
 const draft = defineModel<SlipDraft>('draft', { required: true })
 const mode = defineModel<SlipDraftMode>('mode', { required: true })
 
@@ -27,22 +35,41 @@ const MODES = [
 
 const id = useId()
 const nameInput = ref<InstanceType<typeof Input> | null>(null)
-const textLength = computed(() => [...draft.value.text].length)
+// The counter counts what prints (the cleaned text, in characters) — what the server bounds.
+const textLength = computed(() => charCount(cleanText(draft.value.text)))
+const textOver = computed(() => textLength.value > props.limits.text_max)
+// A missing name is only an error once something was typed there and cleared again.
+const nameTouched = ref(false)
+const nameError = computed(() => (nameTouched.value ? (props.issues.name ?? null) : null))
 
 function update<K extends keyof SlipDraft>(key: K, value: SlipDraft[K]) {
   draft.value = { ...draft.value, [key]: value }
 }
 
-// A quick start puts the cursor where that kind of token starts.
-watch(mode, async () => {
-  await nextTick()
+function updateName(key: 'name' | 'copyOf', value: string) {
+  if (value) nameTouched.value = true
+  update(key, value)
+}
+
+function focusName() {
   const el = (nameInput.value?.$el ?? null) as HTMLInputElement | null
   el?.focus()
+}
+
+// A quick start puts the cursor where that kind of token starts.
+watch(mode, async () => {
+  nameTouched.value = false
+  await nextTick()
+  focusName()
 })
+
+defineExpose({ focusName })
 </script>
 
 <template>
-  <div class="space-y-4">
+  <!-- A native fieldset: disabling it disables every control inside, the toggle's buttons too. -->
+  <fieldset class="m-0 min-w-0 space-y-4 border-0 p-0" :disabled="disabled">
+    <legend class="sr-only">Token</legend>
     <SegmentedToggle v-model="mode" :options="MODES" label="Kind of token" />
 
     <div class="space-y-1.5">
@@ -59,7 +86,9 @@ watch(mode, async () => {
             :maxlength="copyOfMax(props.limits)"
             placeholder="Sol Ring"
             autocomplete="off"
-            @update:model-value="update('copyOf', String($event))"
+            :aria-invalid="nameError ? true : undefined"
+            :aria-describedby="`${id}-name-hint`"
+            @update:model-value="updateName('copyOf', String($event))"
           />
         </div>
       </template>
@@ -72,9 +101,23 @@ watch(mode, async () => {
           :maxlength="limits.name_max"
           placeholder="Beast"
           autocomplete="off"
-          @update:model-value="update('name', String($event))"
+          :aria-invalid="nameError ? true : undefined"
+          :aria-describedby="`${id}-name-hint`"
+          @update:model-value="updateName('name', String($event))"
         />
       </template>
+      <p
+        :id="`${id}-name-hint`"
+        class="text-xs"
+        :class="nameError ? 'text-destructive' : 'text-muted-foreground'"
+        :role="nameError ? 'alert' : undefined"
+      >
+        <template v-if="nameError">{{ nameError }}</template>
+        <template v-else-if="mode === 'copy'">
+          Required. Prints as “{{ COPY_PREFIX }}…” across the top.
+        </template>
+        <template v-else>Required. Prints across the top of the slip.</template>
+      </p>
     </div>
 
     <div class="grid grid-cols-[1fr_auto] items-start gap-3">
@@ -130,17 +173,19 @@ watch(mode, async () => {
       <div class="flex items-baseline justify-between gap-2">
         <Label :for="`${id}-text`">Rules text</Label>
         <span
+          :id="`${id}-text-count`"
           class="text-xs tabular-nums"
-          :class="textLength > limits.text_max ? 'text-destructive' : 'text-muted-foreground'"
-          aria-live="polite"
+          :class="textOver ? 'text-destructive font-medium' : 'text-muted-foreground'"
         >
-          {{ textLength }} / {{ limits.text_max }}
+          {{ textLength }} / {{ limits.text_max }}<span class="sr-only"> characters</span>
         </span>
       </div>
+      <!-- No hard cap at the server's limit: it bounds the *cleaned* text in characters, which
+           the browser's UTF-16 maxlength can't measure; twice the limit only guards a paste. -->
       <Textarea
         :id="`${id}-text`"
         :model-value="draft.text"
-        :maxlength="limits.text_max"
+        :maxlength="limits.text_max * 2"
         rows="3"
         class="max-h-48"
         :placeholder="
@@ -148,7 +193,11 @@ watch(mode, async () => {
             ? '{T}: Add {C}{C}.'
             : 'Trample (This creature can deal excess combat damage.)'
         "
-        :aria-describedby="`${id}-text-hint`"
+        :aria-describedby="
+          [`${id}-text-count`, `${id}-text-hint`, issues.text ? `${id}-text-issue` : '']
+            .filter(Boolean)
+            .join(' ')
+        "
         :aria-invalid="issues.text ? true : undefined"
         @update:model-value="update('text', String($event ?? ''))"
       />
@@ -156,7 +205,9 @@ watch(mode, async () => {
         Symbols like {T}, {W} or {2} and (reminder text) print as they do on a card. A new line
         starts a new paragraph.
       </p>
-      <p v-if="issues.text" class="text-destructive text-xs" role="alert">{{ issues.text }}</p>
+      <p v-if="issues.text" :id="`${id}-text-issue`" class="text-destructive text-xs" role="alert">
+        {{ issues.text }}
+      </p>
     </div>
-  </div>
+  </fieldset>
 </template>

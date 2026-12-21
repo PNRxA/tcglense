@@ -2812,10 +2812,19 @@ the second kind. The printer's wire contract did not change with the move.
   `POST /api/printers/slips/preview`, `POST /api/printers/{id}/slips`); no second layout,
   so card output and `RENDER_VERSION` are untouched by slips. The helper wording is fixed in
   `printers::slips` (the official helper cards, checked against the vendored CR) — a wording
-  change is a code change, never data. A custom token's fields are cleaned (control and bidi
-  characters dropped — the newline kept in `text` only — trimmed, blank = absent) and bounded
-  (`CUSTOM_*_MAX`: name 1–60, type line ≤ 60, text ≤ 500, power/toughness ≤ 4 each, no spaces,
-  both or neither) — **422**, never truncated; the request carries exactly one of `helper` /
+  change is a code change, never data. A custom token's fields are cleaned (every whitespace
+  character — a tab included — becomes a space first, then control and bidi characters are
+  dropped — the newline kept in `text` only as a paragraph break — spaces collapsed, trimmed,
+  blank = absent) and bounded (`CUSTOM_*_MAX`: name 1–60, type line ≤ 60, text ≤ 500,
+  power/toughness ≤ 4 each with no whitespace inside — judged on the raw trimmed input — both or
+  neither) — **422**, never truncated. Two more **422**s keep a slip from printing anything but
+  what was typed: a `{…}` in `text` (the name and type line are plain text, never tokenised)
+  must have a body of 1–`SYMBOL_BODY_MAX` (5) characters without whitespace — a longer one
+  would be one unbreakable label wider than the strip, i.e. clipped — and every character of
+  every field must be drawable by the embedded Inter faces (`Fonts::can_print`, after the
+  renderer's own look-alike fallbacks; a symbol body by `can_print_symbol`) — Latin and common
+  punctuation, never Greek, Cyrillic, CJK, Arabic, emoji or arrows, which would print as boxes.
+  Catalog cards are never so checked; the request carries exactly one of `helper` /
   `custom` (both or neither **422**, an unknown helper id **422** naming the valid ids); a slip
   too long for one strip is the render's **422**. Order: the body's shape (slip, then copies)
   → the printer (**404**) → render → queue; a slip job has `card_id: null` and the slip's name

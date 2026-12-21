@@ -81,7 +81,8 @@ const missingArt = computed(
             </SelectItem>
           </SelectContent>
         </Select>
-        <p v-else class="truncate py-1.5 text-sm font-medium">
+        <!-- As tall as the Copies field beside it, so the two labels share a baseline. -->
+        <p v-else class="h-9 truncate text-sm leading-9 font-medium">
           {{ printer?.name }}
           <span v-if="printer && !printer.online" class="text-muted-foreground font-normal">
             (offline)
@@ -112,7 +113,9 @@ const missingArt = computed(
     </p>
 
     <!-- Preview: exactly the raster that will be sent. -->
-    <div aria-live="polite">
+    <!-- Not a live region: it would re-read the raster's label after every typing pause. The
+         refusal below is an alert on its own. -->
+    <div>
       <p v-if="renderError" class="text-destructive flex items-start gap-1.5 text-sm" role="alert">
         <TriangleAlert class="mt-0.5 size-4 shrink-0" /> {{ renderError }}
       </p>

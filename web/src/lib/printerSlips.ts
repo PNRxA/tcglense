@@ -63,23 +63,63 @@ export function copyOfMax(limits: CustomSlipLimits): number {
   return Math.max(1, limits.name_max - COPY_PREFIX.length)
 }
 
+// What the server drops before judging a field (`text::is_stripped_from_display`): every
+// control character (Unicode Cc) and the bidi controls. Before that, every whitespace
+// character (Unicode White_Space, as Rust's `char::is_whitespace` — a tab, a no-break space,
+// …) becomes a space, and runs of spaces collapse to one. Spelled out rather than `\s`, which
+// also matches U+FEFF.
+const WHITESPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
+const WHITESPACE_ALL = new RegExp(WHITESPACE.source, 'g')
+ 
+const STRIPPED = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
+/** Drop every control and bidi-control character (what the server never prints). */
+export function stripDisplay(value: string): string {
+  return value.replace(STRIPPED, '')
+}
+
+/** One line as the server keeps it (`clean_line`): whitespace as single spaces, control and
+ *  bidi characters dropped, the ends trimmed. */
+export function cleanLine(value: string): string {
+  return stripDisplay(value.replace(WHITESPACE_ALL, ' ')).split(' ').filter(Boolean).join(' ')
+}
+
+/** Rules text as the server keeps it: one paragraph per line (`\r\n` and `\r` are one
+ *  newline), each line cleaned, blank lines dropped. */
+export function cleanText(text: string): string {
+  return text.replace(/\r\n?/g, '\n').split('\n').map(cleanLine).filter(Boolean).join('\n')
+}
+
+/** Characters as the server counts them (code points, not UTF-16 units). */
+export function charCount(value: string): number {
+  return [...value].length
+}
+
+/** The longest body a `{…}` symbol may have (`{T}`, `{2/W}`, `{W/U/P}`). */
+export const SYMBOL_MAX = 5
+
+/** Whether every `{…}` in the text is a plausible symbol: a body of 1–5 characters with no
+ *  whitespace (the server refuses anything else — it would be clipped on paper). */
+export function hasOnlyShortSymbols(text: string): boolean {
+  for (const match of text.matchAll(/\{([^{}]*)\}/g)) {
+    const body = match[1] ?? ''
+    if (!body || charCount(body) > SYMBOL_MAX || WHITESPACE.test(body)) return false
+  }
+  return true
+}
+
 /** The name the slip prints: the typed name, or "Copy of <card>" in the copy mode. */
 export function slipDraftName(draft: SlipDraft): string {
   if (draft.mode === 'copy') {
-    const card = draft.copyOf.trim()
+    const card = cleanLine(draft.copyOf)
     return card ? `${COPY_PREFIX}${card}` : ''
   }
-  return draft.name.trim()
+  return cleanLine(draft.name)
 }
 
-/** Rules text as the server keeps it: each line trimmed, blank lines dropped. */
-function cleanText(text: string): string {
-  return text
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join('\n')
+/** Power or toughness as sent: stripped and trimmed (whitespace inside is refused first). */
+function cleanStat(value: string): string {
+  return stripDisplay(value.trim()).trim()
 }
 
 /** What's wrong with a draft, per field (absent = fine). */
@@ -91,34 +131,41 @@ export interface SlipDraftIssues {
   text?: string
 }
 
-/** Mirror the server's custom-token rules (name required, lengths, P/T both-or-neither and
- *  no spaces). Lengths count characters (code points), as the server does. */
+/** Mirror the server's custom-token rules on the cleaned fields: a name, lengths in
+ *  characters, P/T both or neither without whitespace, and short `{…}` symbols. (One server
+ *  rule can't be mirrored — a character the printer's font can't draw — so its 422 is shown
+ *  in place of the preview.) */
 export function slipDraftIssues(draft: SlipDraft, limits: CustomSlipLimits): SlipDraftIssues {
   const issues: SlipDraftIssues = {}
-  const length = (value: string) => [...value].length
   const name = slipDraftName(draft)
   if (!name) {
     issues.name =
       draft.mode === 'copy' ? 'Enter the card this token copies.' : 'Give the token a name.'
-  } else if (length(name) > limits.name_max) {
+  } else if (charCount(name) > limits.name_max) {
     issues.name = `The name can be at most ${limits.name_max} characters.`
   }
-  if (length(draft.typeLine.trim()) > limits.type_line_max) {
+  if (charCount(cleanLine(draft.typeLine)) > limits.type_line_max) {
     issues.typeLine = `The type line can be at most ${limits.type_line_max} characters.`
   }
-  const power = draft.power.trim()
-  const toughness = draft.toughness.trim()
-  if (/\s/.test(power) || /\s/.test(toughness)) {
+  // Whitespace is judged on the raw input (a tab inside "1\t2" is refused, never collapsed).
+  if (WHITESPACE.test(draft.power.trim()) || WHITESPACE.test(draft.toughness.trim())) {
     issues.pt = 'Power and toughness can’t contain spaces.'
-  } else if (Boolean(power) !== Boolean(toughness)) {
-    issues.pt = power
-      ? 'Add a toughness too, or clear the power.'
-      : 'Add a power too, or clear the toughness.'
-  } else if (length(power) > limits.pt_max || length(toughness) > limits.pt_max) {
-    issues.pt = `Power and toughness can be at most ${limits.pt_max} characters each.`
+  } else {
+    const power = cleanStat(draft.power)
+    const toughness = cleanStat(draft.toughness)
+    if (Boolean(power) !== Boolean(toughness)) {
+      issues.pt = power
+        ? 'Add a toughness too, or clear the power.'
+        : 'Add a power too, or clear the toughness.'
+    } else if (charCount(power) > limits.pt_max || charCount(toughness) > limits.pt_max) {
+      issues.pt = `Power and toughness can be at most ${limits.pt_max} characters each.`
+    }
   }
-  if (length(cleanText(draft.text)) > limits.text_max) {
+  const text = cleanText(draft.text)
+  if (charCount(text) > limits.text_max) {
     issues.text = `The rules text can be at most ${limits.text_max} characters.`
+  } else if (!hasOnlyShortSymbols(text)) {
+    issues.text = 'Symbols in braces are short, like {T} or {2/W}.'
   }
   return issues
 }
@@ -136,12 +183,12 @@ export function customSlipFromDraft(
 ): CustomSlipRequest | null {
   if (!isSlipDraftValid(slipDraftIssues(draft, limits))) return null
   const slip: CustomSlipRequest = { name: slipDraftName(draft) }
-  const typeLine = draft.typeLine.trim()
+  const typeLine = cleanLine(draft.typeLine)
   if (typeLine) slip.type_line = typeLine
   const text = cleanText(draft.text)
   if (text) slip.text = text
-  const power = draft.power.trim()
-  const toughness = draft.toughness.trim()
+  const power = cleanStat(draft.power)
+  const toughness = cleanStat(draft.toughness)
   if (power && toughness) {
     slip.power = power
     slip.toughness = toughness

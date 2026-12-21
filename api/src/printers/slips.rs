@@ -7,11 +7,20 @@
 //! The helper wording is fixed here — a change to it is a code change. It follows the
 //! official helper cards, consistent with the vendored Comprehensive Rules (the monarch 726,
 //! the initiative 727, day and night 732 / 502.2, the city's blessing 702.131, the Ring
-//! tempts you 701.54). A custom slip's fields are cleaned (control and bidi characters
-//! dropped, trimmed) and bounded by [`custom_slip`] — a `422`, never truncated.
+//! tempts you 701.54). A custom slip's fields are cleaned (whitespace to single spaces, control
+//! and bidi characters dropped, trimmed) and bounded by [`custom_slip`] — a `422`, never
+//! truncated — as are a `{…}` symbol too long to fit the strip and a character the embedded
+//! fonts can't draw ([`super::render::fonts::Fonts::can_print`]).
 
-use super::render::content::{PrintFace, PrintPlan};
-use crate::{devices::clean_optional, error::AppError, text::is_stripped_from_display};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::render::{
+    content::{PrintFace, PrintPlan},
+    fonts::FONTS,
+};
+use crate::{error::AppError, text::is_stripped_from_display};
 
 /// Longest custom-token name (characters, after cleaning).
 pub const CUSTOM_NAME_MAX: usize = 60;
@@ -220,21 +229,106 @@ pub struct CustomSlipInput<'a> {
     pub toughness: Option<&'a str>,
 }
 
-/// Rules text: control and bidi characters dropped except the newline (a paragraph break;
-/// `\r\n` and `\r` count as one), each line trimmed, blank lines dropped. `None` when
-/// nothing is left; longer than [`CUSTOM_TEXT_MAX`] is a `422`.
+/// One line of display text: every whitespace character (a tab included) becomes a space
+/// first — so pasted `Haste\tTrample` keeps its two words — then the remaining control and
+/// bidi characters are dropped, runs of spaces collapse to one and the ends are trimmed.
+fn clean_line(raw: &str) -> String {
+    let spaced: String = raw
+        .chars()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if is_stripped_from_display(c) {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    spaced
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// An optional one-line field ([`clean_line`]): blank = absent, longer than `max` a `422`.
+fn clean_field(raw: Option<&str>, field: &str, max: usize) -> Result<Option<String>, AppError> {
+    let cleaned = raw.map(clean_line).filter(|line| !line.is_empty());
+    if cleaned
+        .as_ref()
+        .is_some_and(|line| line.chars().count() > max)
+    {
+        return Err(AppError::Validation(format!(
+            "{field} must be at most {max} characters"
+        )));
+    }
+    Ok(cleaned)
+}
+
+/// `{…}` spans as the rules tokenizer sees them (its `SYMBOL_RE`), plus the empty `{}`. A lone
+/// `{` or `}` is plain text.
+static BRACES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{([^{}]*)\}").expect("valid brace regex"));
+
+/// Longest body of a `{…}` symbol in a custom slip's text (`{1000000}` aside, real symbols are
+/// at most `{2/W}`-sized). A longer body would print as one unbreakable label wider than the
+/// strip — clipped, i.e. truncated — so it is refused.
+pub const SYMBOL_BODY_MAX: usize = 5;
+
+/// `422` naming the first character no text face can draw (it would print as a box).
+fn check_printable(field: &str, text: &str) -> Result<(), AppError> {
+    match text.chars().find(|&c| !FONTS.can_print(c)) {
+        Some(c) => Err(unprintable(field, c)),
+        None => Ok(()),
+    }
+}
+
+fn unprintable(field: &str, c: char) -> AppError {
+    AppError::Validation(format!(
+        "{field} has a character the printer can't print: \"{c}\" (U+{:04X}); its font has \
+         Latin letters and common punctuation only",
+        c as u32
+    ))
+}
+
+/// The rules text's symbols: every `{…}` body 1–[`SYMBOL_BODY_MAX`] characters without
+/// whitespace, and printable (a Mana glyph, or a label in printable characters); everything
+/// outside them printable.
+fn check_text(text: &str) -> Result<(), AppError> {
+    let mut last = 0;
+    for m in BRACES.captures_iter(text) {
+        let (whole, body) = (m.get(0).map_or("", |w| w.as_str()), &m[1]);
+        let start = m.get(0).map_or(last, |w| w.start());
+        check_printable("text", &text[last..start])?;
+        let len = body.chars().count();
+        if len == 0 || len > SYMBOL_BODY_MAX || body.chars().any(char::is_whitespace) {
+            return Err(AppError::Validation(format!(
+                "text has an unsupported symbol {whole}: symbols in braces are short, like {{T}} \
+                 or {{2/W}}"
+            )));
+        }
+        if !FONTS.can_print_symbol(body) {
+            let c = body.chars().find(|&c| !FONTS.can_print(c)).unwrap_or('{');
+            return Err(unprintable("text", c));
+        }
+        last = start + whole.len();
+    }
+    check_printable("text", &text[last..])
+}
+
+/// Rules text: `\r\n` / `\r` become a newline (a paragraph break), each line is cleaned as
+/// [`clean_line`] and blank lines dropped. `None` when nothing is left; longer than
+/// [`CUSTOM_TEXT_MAX`] is a `422`, as is a bad `{…}` symbol or an unprintable character
+/// ([`check_text`]).
 fn clean_text(raw: Option<&str>) -> Result<Option<String>, AppError> {
     let Some(raw) = raw else {
         return Ok(None);
     };
     let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let cleaned: String = unified
-        .chars()
-        .filter(|&c| c == '\n' || !is_stripped_from_display(c))
-        .collect();
-    let lines: Vec<&str> = cleaned
+    let lines: Vec<String> = unified
         .split('\n')
-        .map(str::trim)
+        .map(clean_line)
         .filter(|line| !line.is_empty())
         .collect();
     if lines.is_empty() {
@@ -246,29 +340,52 @@ fn clean_text(raw: Option<&str>) -> Result<Option<String>, AppError> {
             "text must be at most {CUSTOM_TEXT_MAX} characters"
         )));
     }
+    check_text(&text)?;
     Ok(Some(text))
 }
 
+/// Power or toughness: whitespace anywhere inside (a tab included) is judged on the raw,
+/// trimmed input — `1\t2` is refused, never glued into `12`; then control and bidi
+/// characters are dropped and the length bounded.
 fn clean_stat(raw: Option<&str>, field: &str) -> Result<Option<String>, AppError> {
-    let stat = clean_optional(raw, field, CUSTOM_PT_MAX)?;
-    if stat
-        .as_deref()
-        .is_some_and(|s| s.chars().any(char::is_whitespace))
-    {
+    let Some(raw) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    if raw.chars().any(char::is_whitespace) {
         return Err(AppError::Validation(format!(
             "{field} must not contain spaces"
         )));
     }
-    Ok(stat)
+    let stat: String = raw
+        .chars()
+        .filter(|&c| !is_stripped_from_display(c))
+        .collect();
+    if stat.is_empty() {
+        return Ok(None);
+    }
+    if stat.chars().count() > CUSTOM_PT_MAX {
+        return Err(AppError::Validation(format!(
+            "{field} must be at most {CUSTOM_PT_MAX} characters"
+        )));
+    }
+    check_printable(field, &stat)?;
+    Ok(Some(stat))
 }
 
 /// Clean and bound a custom token (`422` on any violation, never truncated): `name` 1–60
-/// characters, `type_line` ≤ 60, `text` ≤ 500, `power` / `toughness` ≤ 4 each without
-/// spaces and both or neither. A blank optional field is absent.
+/// characters, `type_line` ≤ 60, `text` ≤ 500 (its `{…}` symbols short), `power` /
+/// `toughness` ≤ 4 each without spaces and both or neither; every character printable by the
+/// embedded fonts. A blank optional field is absent.
 pub fn custom_slip(input: CustomSlipInput<'_>) -> Result<CustomSlip, AppError> {
-    let name = clean_optional(Some(input.name), "name", CUSTOM_NAME_MAX)?
+    let name = clean_field(Some(input.name), "name", CUSTOM_NAME_MAX)?
         .ok_or_else(|| AppError::Validation("name must not be empty".to_string()))?;
-    let type_line = clean_optional(input.type_line, "type_line", CUSTOM_TYPE_LINE_MAX)?;
+    // The name and type line are set as plain text (never tokenised for symbols), so a brace
+    // there prints as itself and only printability is checked.
+    check_printable("name", &name)?;
+    let type_line = clean_field(input.type_line, "type_line", CUSTOM_TYPE_LINE_MAX)?;
+    if let Some(type_line) = &type_line {
+        check_printable("type_line", type_line)?;
+    }
     let text = clean_text(input.text)?;
     let pt = match (
         clean_stat(input.power, "power")?,
@@ -442,6 +559,155 @@ mod tests {
         assert_eq!((bare.text, bare.pt), (None, None));
     }
 
+    fn text_slip(text: &str) -> Result<CustomSlip, AppError> {
+        custom_slip(CustomSlipInput {
+            text: Some(text),
+            ..input("Beast")
+        })
+    }
+
+    #[test]
+    fn tabs_and_other_whitespace_separate_words_and_never_hide_in_a_stat() {
+        let slip = custom_slip(CustomSlipInput {
+            name: "Elf\tWarrior",
+            type_line: Some("Token  Creature\u{a0}—\t\tElf"),
+            text: Some("Haste\tTrample\r\n\u{b}Vigilance\u{c}Reach"),
+            ..Default::default()
+        })
+        .expect("valid");
+        assert_eq!(slip.name, "Elf Warrior");
+        assert_eq!(slip.type_line.as_deref(), Some("Token Creature — Elf"));
+        assert_eq!(slip.text.as_deref(), Some("Haste Trample\nVigilance Reach"));
+        for (power, toughness) in [("1\t2", "1"), ("1", "2\u{a0}3"), ("1\n", "1\r2")] {
+            let err = custom_slip(CustomSlipInput {
+                power: Some(power),
+                toughness: Some(toughness),
+                ..input("Beast")
+            })
+            .expect_err("whitespace inside a stat");
+            assert!(
+                message(err).contains("must not contain spaces"),
+                "{power:?}"
+            );
+        }
+        // Trailing/leading whitespace on a stat is trimmed, not refused.
+        let ok = custom_slip(CustomSlipInput {
+            power: Some("\t2 "),
+            toughness: Some(" *\t"),
+            ..input("Beast")
+        })
+        .expect("valid");
+        assert_eq!(ok.pt, Some(("2".to_string(), "*".to_string())));
+    }
+
+    #[test]
+    fn a_symbol_body_is_short_and_without_spaces_and_lone_braces_are_text() {
+        for ok in ["{T}: Add {C}{C}.", "{2/W}{W/U}{10}{PW}", "{12345}", "{∞}"] {
+            text_slip(ok).unwrap_or_else(|err| panic!("{ok}: {err:?}"));
+        }
+        for bad in [
+            "{}",
+            "{123456}",
+            "{T T}",
+            "Pay {two mana}.",
+            &format!("{{{}}}", "x".repeat(400)),
+        ] {
+            let err = message(text_slip(bad).expect_err(bad));
+            assert!(err.starts_with("text has an unsupported symbol {"), "{err}");
+            assert!(
+                err.ends_with("symbols in braces are short, like {T} or {2/W}"),
+                "{err}"
+            );
+        }
+        assert_eq!(
+            message(text_slip("Tap {twelve} now").expect_err("spaces")),
+            "text has an unsupported symbol {twelve}: symbols in braces are short, like {T} or {2/W}"
+        );
+        // A tab inside braces is a space after cleaning: refused too.
+        assert!(text_slip("{T\tT}").is_err());
+        // An unmatched brace stays literal text; a long unbroken run (braces included) is
+        // split across lines, never run off the strip.
+        for literal in ["Costs { less", "a} b {", &format!("{{{}", "W".repeat(300))] {
+            let slip = SlipSpec::Custom(text_slip(literal).expect(literal));
+            let layout =
+                crate::printers::render::layout::fit_card_layout(&slip.plan(), &*FONTS, &[])
+                    .expect("fits");
+            for op in &layout.ops {
+                if let crate::printers::render::layout::DrawOp::Text { x, text, font, .. } = op {
+                    let width = crate::printers::render::text::Measurer::text(&*FONTS, text, *font);
+                    assert!(*x + width <= 384.5, "{literal}: {text} at {x} +{width}");
+                }
+            }
+        }
+        // Name and type line are plain text (never tokenised): braces there are just text.
+        custom_slip(CustomSlipInput {
+            type_line: Some("{not a symbol at all}"),
+            ..input("{Beast}")
+        })
+        .expect("plain text");
+    }
+
+    #[test]
+    fn characters_the_font_cannot_draw_are_refused_by_name() {
+        let ok = custom_slip(CustomSlipInput {
+            name: "Æther Spirit ½",
+            type_line: Some("Token Creature — Spirit • Elf"),
+            text: Some("It’s “flying” — €1 × 2… ©"),
+            power: Some("½"),
+            toughness: Some("1"),
+        });
+        ok.expect("Latin and common punctuation print");
+        assert_eq!(
+            message(custom_slip(input("Cat 猫")).expect_err("CJK")),
+            "name has a character the printer can't print: \"猫\" (U+732B); its font has \
+             Latin letters and common punctuation only"
+        );
+        for (field, slip) in [
+            (
+                "type_line",
+                CustomSlipInput {
+                    type_line: Some("Token — Ζώο"),
+                    ..input("Beast")
+                },
+            ),
+            (
+                "text",
+                CustomSlipInput {
+                    text: Some("Flying 😀"),
+                    ..input("Beast")
+                },
+            ),
+            (
+                "text",
+                CustomSlipInput {
+                    text: Some("Pay {猫}."),
+                    ..input("Beast")
+                },
+            ),
+            (
+                "text",
+                CustomSlipInput {
+                    text: Some("Draw → discard"),
+                    ..input("Beast")
+                },
+            ),
+            (
+                "power",
+                CustomSlipInput {
+                    power: Some("∞"),
+                    toughness: Some("1"),
+                    ..input("Beast")
+                },
+            ),
+        ] {
+            let err = message(custom_slip(slip).expect_err(field));
+            assert!(
+                err.starts_with(&format!("{field} has a character")),
+                "{err}"
+            );
+        }
+    }
+
     #[test]
     fn a_custom_slip_prints_its_pt_box_and_the_largest_one_fits() {
         let beast = SlipSpec::Custom(
@@ -492,5 +758,51 @@ mod tests {
             .expect("valid"),
         );
         assert!(render_card(&tall.plan(), &[]).is_err());
+    }
+
+    /// A timing probe for the worst custom slips (the slip preview rides the General class on
+    /// the shared render limit — `docs/tradeoffs.md`). Ignored: run with `--ignored
+    /// --nocapture` (in release for the figure the docs quote).
+    #[test]
+    #[ignore = "timing probe"]
+    fn slip_render_timing() {
+        let name = "W".repeat(CUSTOM_NAME_MAX);
+        let type_line = "W".repeat(CUSTOM_TYPE_LINE_MAX);
+        let wide = "Wwww mmmm ".repeat(CUSTOM_TEXT_MAX / 10);
+        let symbols = "{T}{2/W}{W/U} ".repeat(CUSTOM_TEXT_MAX / 14);
+        let lines = "Flying {T}\n".repeat(CUSTOM_TEXT_MAX / 11);
+        let cases: Vec<(&str, PrintPlan)> = vec![
+            ("helper ring", SlipSpec::Helper(HelperSlip::Ring).plan()),
+            ("wide text at cap", wide_slip(&name, &type_line, &wide)),
+            ("symbols at cap", wide_slip(&name, &type_line, &symbols)),
+            ("45 short lines", wide_slip(&name, &type_line, &lines)),
+        ];
+        for (label, plan) in cases {
+            let runs = 20;
+            let start = std::time::Instant::now();
+            let mut outcome = String::new();
+            for _ in 0..runs {
+                outcome = match render_card(&plan, &[]) {
+                    Ok(print) => format!("{} rows {:?}", print.height, print.preset),
+                    Err(too_long) => format!("too long ({} rows)", too_long.0),
+                };
+            }
+            let per = start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+            println!("{label}: {per:.2} ms per render — {outcome}");
+        }
+    }
+
+    fn wide_slip(name: &str, type_line: &str, text: &str) -> PrintPlan {
+        SlipSpec::Custom(
+            custom_slip(CustomSlipInput {
+                name,
+                type_line: Some(type_line),
+                text: Some(text),
+                power: Some("*+*+"),
+                toughness: Some("*+*+"),
+            })
+            .expect("valid"),
+        )
+        .plan()
     }
 }

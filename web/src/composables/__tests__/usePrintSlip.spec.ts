@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, effectScope, nextTick, ref, type Ref } from 'vue'
+import { computed, effectScope, isRef, nextTick, ref, type Ref } from 'vue'
 import type { PrintPreview, Printer, SlipRequest } from '@/lib/api'
-import { DEFAULT_SLIP_LIMITS, type SlipChoice } from '@/lib/printerSlips'
+import { DEFAULT_SLIP_LIMITS, type SlipChoice, type SlipDraft } from '@/lib/printerSlips'
 
 // The slip dialog's engine: a custom token's spec reaches the preview only once typing pauses,
 // never while the form knows it's invalid, and Print is offered only for a render of the spec
@@ -36,8 +36,17 @@ const state = {
   isFetching: ref(false),
   isPlaceholderData: ref(false),
 }
-const submit = vi.fn<(slip: SlipRequest) => Promise<void>>()
+const JOB = { job: { id: 7 } }
+// The queue, as the engine sees it: `submit` resolves to a queued job unless a test holds it.
 const queued = ref<unknown>(null)
+const submitting = ref(false)
+const submitError = ref<string | null>(null)
+const submit = vi.fn<(slip: SlipRequest) => Promise<void>>()
+async function queueJob() {
+  submitting.value = true
+  queued.value = JOB
+  submitting.value = false
+}
 
 vi.mock('@/composables/printerQueries', () => ({
   useSlipPreviewQuery: (spec: Ref<SlipRequest | null>, enabled: Ref<boolean>) => {
@@ -53,21 +62,35 @@ vi.mock('@/composables/usePrintCard', () => ({
     selectedId: ref('1'),
     copies: ref(1),
     queued,
-    submitError: ref(null),
-    submitting: ref(false),
+    submitError,
+    submitting,
     submit,
     reset: () => {
       queued.value = null
+      submitError.value = null
     },
   }),
 }))
 
 const { usePrintSlip, SLIP_PREVIEW_DEBOUNCE_MS } = await import('@/composables/usePrintSlip')
 
-function setup(choice: SlipChoice) {
+function setup(choice: SlipChoice | Ref<SlipChoice | null>, open = ref(true)) {
   const scope = effectScope()
-  const result = scope.run(() => usePrintSlip(ref(choice), ref(true), ref(DEFAULT_SLIP_LIMITS)))!
+  const choiceRef = isRef(choice) ? choice : ref<SlipChoice | null>(choice)
+  const result = scope.run(() => usePrintSlip(choiceRef, open, ref(DEFAULT_SLIP_LIMITS)))!
   return { ...result, stop: () => scope.stop() }
+}
+
+/** Type into the custom form and let the debounce and the render settle. */
+async function typeAndSettle(
+  slip: ReturnType<typeof setup>,
+  fields: Partial<SlipDraft>,
+): Promise<void> {
+  slip.form.draft.value = { ...slip.form.draft.value, ...fields }
+  await nextTick()
+  vi.advanceTimersByTime(SLIP_PREVIEW_DEBOUNCE_MS)
+  state.data.value = RENDER
+  await nextTick()
 }
 
 beforeEach(() => {
@@ -77,7 +100,9 @@ beforeEach(() => {
   state.isFetching.value = false
   state.isPlaceholderData.value = false
   queued.value = null
-  submit.mockReset().mockResolvedValue(undefined)
+  submitting.value = false
+  submitError.value = null
+  submit.mockReset().mockImplementation(queueJob)
 })
 
 afterEach(() => {
@@ -185,6 +210,105 @@ describe('usePrintSlip', () => {
     slip.form.draft.value = { ...slip.form.draft.value, name: 'Bear' }
     await nextTick()
     expect(slip.renderError.value).toBeNull()
+    slip.stop()
+  })
+
+  it('shows a refusal it could not foresee legibly in place of the preview', async () => {
+    const slip = setup({ kind: 'custom' })
+    await typeAndSettle(slip, { name: 'Dragon 🐉' })
+    state.data.value = undefined
+    const { ApiError } = await import('@/lib/api')
+    state.error.value = new ApiError('name: the printer can’t print “🐉”', 422)
+    await nextTick()
+    expect(slip.renderError.value).toBe('name: the printer can’t print “🐉”')
+    expect(slip.canPrint.value).toBe(false)
+    slip.stop()
+  })
+
+  it('offers a new print once the token is edited after printing, and sends the new spec', async () => {
+    const slip = setup({ kind: 'custom' })
+    await typeAndSettle(slip, { name: 'Beast' })
+    await slip.print()
+    expect(slip.queued.value).toEqual(JOB)
+    expect(slip.canPrint.value).toBe(false)
+
+    submitError.value = 'old'
+    await typeAndSettle(slip, { name: 'Bear', power: '2', toughness: '2' })
+    expect(slip.queued.value).toBeNull()
+    expect(slip.submitError.value).toBeNull()
+    expect(slip.canPrint.value).toBe(true)
+    await slip.print()
+    expect(submit).toHaveBeenLastCalledWith({
+      custom: { name: 'Bear', power: '2', toughness: '2' },
+    })
+    expect(submit).toHaveBeenCalledTimes(2)
+    slip.stop()
+  })
+
+  it('locks the fields while sending and never says "Sent" for a token edited meanwhile', async () => {
+    let finish!: () => void
+    submit.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          submitting.value = true
+          finish = () => {
+            queued.value = JOB
+            submitting.value = false
+            resolve()
+          }
+        }),
+    )
+    const slip = setup({ kind: 'custom' })
+    await typeAndSettle(slip, { name: 'Beast' })
+    const printing = slip.print()
+    expect(slip.locked.value).toBe(true)
+    // Locked in the dialog; an edit that slips through anyway is never reported as sent.
+    slip.form.draft.value = { ...slip.form.draft.value, name: 'Bear' }
+    await nextTick()
+    finish()
+    await printing
+    await nextTick()
+    expect(slip.locked.value).toBe(false)
+    expect(slip.queued.value).toBeNull()
+    slip.stop()
+  })
+
+  it('resets the queue state when the dialog opens again', async () => {
+    const open = ref(true)
+    const slip = setup({ kind: 'helper', helper: { id: 'ring', name: 'Ring', summary: '' } }, open)
+    state.data.value = RENDER
+    await nextTick()
+    await slip.print()
+    expect(slip.queued.value).toEqual(JOB)
+    open.value = false
+    await nextTick()
+    open.value = true
+    await nextTick()
+    expect(slip.queued.value).toBeNull()
+    expect(slip.canPrint.value).toBe(true)
+    slip.stop()
+  })
+
+  it('never previews a helper’s lagging spec after a switch to the custom token', async () => {
+    const choice = ref<SlipChoice | null>({
+      kind: 'helper',
+      helper: { id: 'monarch', name: 'The Monarch', summary: '' },
+    })
+    const slip = setup(choice)
+    state.data.value = RENDER
+    await nextTick()
+    expect(slip.canPrint.value).toBe(true)
+
+    // A valid draft kept from earlier: the debounced spec still holds the helper's.
+    slip.form.draft.value = { ...slip.form.draft.value, name: 'Beast' }
+    choice.value = { kind: 'custom' }
+    await nextTick()
+    expect(preview.spec.value).toBeNull()
+    expect(slip.canPrint.value).toBe(false)
+    vi.advanceTimersByTime(SLIP_PREVIEW_DEBOUNCE_MS)
+    await nextTick()
+    expect(preview.spec.value).toEqual({ custom: { name: 'Beast' } })
+    expect(slip.canPrint.value).toBe(true)
     slip.stop()
   })
 })

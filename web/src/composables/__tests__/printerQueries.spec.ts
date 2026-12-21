@@ -158,6 +158,50 @@ describe('useSlipPreviewQuery', () => {
   })
 })
 
+describe('useSlipPreviewQuery placeholder data', () => {
+  // Hold every preview after the first, so the next spec's render stays pending.
+  function holdNext() {
+    api.previewSlip.mockImplementation(() => new Promise(() => {}))
+  }
+
+  async function startAt(first: SlipRequest) {
+    api.getConfig.mockResolvedValue(config(true))
+    api.previewSlip.mockResolvedValueOnce({ title: 'first' })
+    const spec = ref<SlipRequest | null>(first)
+    const query = withQueryClient(qc, () => useSlipPreviewQuery(spec, ref(true)))
+    await flushPromises()
+    expect(query.data.value).toEqual({ title: 'first' })
+    holdNext()
+    return { spec, query }
+  }
+
+  it('keeps the last custom raster on screen while the next custom token renders', async () => {
+    const { spec, query } = await startAt({ custom: { name: 'Beast' } })
+    spec.value = { custom: { name: 'Bear' } }
+    await flushPromises()
+    expect(query.isFetching.value).toBe(true)
+    expect(query.data.value).toEqual({ title: 'first' })
+    expect(query.isPlaceholderData.value).toBe(true)
+  })
+
+  it('shows nothing from a custom token under a helper', async () => {
+    const { spec, query } = await startAt({ custom: { name: 'Beast' } })
+    spec.value = { helper: 'monarch' }
+    await flushPromises()
+    expect(query.isFetching.value).toBe(true)
+    expect(query.data.value).toBeUndefined()
+    expect(query.isPlaceholderData.value).toBe(false)
+  })
+
+  it('shows nothing from a helper under the custom token', async () => {
+    const { spec, query } = await startAt({ helper: 'monarch' })
+    spec.value = { custom: { name: 'Beast' } }
+    await flushPromises()
+    expect(query.isFetching.value).toBe(true)
+    expect(query.data.value).toBeUndefined()
+  })
+})
+
 describe('usePrintSlipMutation', () => {
   it('sends the slip with its copies and refreshes that printer’s jobs', async () => {
     api.getConfig.mockResolvedValue(config(true))

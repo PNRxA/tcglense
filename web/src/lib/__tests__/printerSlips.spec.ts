@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   COPY_TYPE_LINE,
   DEFAULT_SLIP_LIMITS,
+  charCount,
+  cleanLine,
+  cleanText,
+  hasOnlyShortSymbols,
+  stripDisplay,
   copyOfMax,
   customSlipFromDraft,
   emptySlipDraft,
@@ -126,5 +131,62 @@ describe('switchSlipMode', () => {
     expect(copyOfMax(LIMITS)).toBe(60 - 'Copy of '.length)
     const copy = { ...emptySlipDraft('copy'), copyOf: 'a'.repeat(copyOfMax(LIMITS)) }
     expect(customSlipFromDraft(copy, LIMITS)?.name).toHaveLength(60)
+  })
+})
+
+describe('the server’s cleaning, mirrored', () => {
+  it('drops control and bidi characters before judging a field', () => {
+    expect(stripDisplay('a\u200eb\u0007c\u202e\u2066d')).toBe('abcd')
+    // A name of nothing but marks is no name (the server 422s it as empty).
+    expect(slipDraftIssues(draft({ name: '\u200e\u200f' }), LIMITS).name).toBeDefined()
+    expect(customSlipFromDraft(draft({ name: '\u200eBeast\u2069' }), LIMITS)).toEqual({
+      name: 'Beast',
+    })
+  })
+
+  it('turns tabs into spaces and collapses runs of spaces in each line', () => {
+    expect(cleanLine('  Token\tCreature   —  Beast ')).toBe('Token Creature — Beast')
+    // Any Unicode whitespace, a no-break space too (but not U+FEFF, which isn't whitespace).
+    expect(cleanLine('Big\u00a0\u00a0Beast\u3000')).toBe('Big Beast')
+    expect(cleanLine('a\ufeffb')).toBe('a\ufeffb')
+    expect(cleanText('Flying\t\tvigilance\r\n\r\n  Trample  ')).toBe('Flying vigilance\nTrample')
+    const slip = customSlipFromDraft(
+      draft({ name: 'Big\t Beast', typeLine: 'Token\tCreature' }),
+      LIMITS,
+    )
+    expect(slip).toEqual({ name: 'Big Beast', type_line: 'Token Creature' })
+  })
+
+  it('refuses whitespace inside power or toughness, a tab included', () => {
+    expect(slipDraftIssues(draft({ name: 'X', power: '1\t2', toughness: '1' }), LIMITS).pt).toMatch(
+      /spaces/,
+    )
+    // Stripped marks around a stat are fine; a stat of only marks is no stat.
+    expect(
+      customSlipFromDraft(draft({ name: 'X', power: '\u200e3', toughness: '3' }), LIMITS),
+    ).toEqual({ name: 'X', power: '3', toughness: '3' })
+    expect(
+      slipDraftIssues(draft({ name: 'X', power: '\u200e', toughness: '3' }), LIMITS).pt,
+    ).toMatch(/power/)
+  })
+
+  it('counts the cleaned text against the limit, so padding never blocks a print', () => {
+    const text = `${'a'.repeat(250)}\n\n\n${' '.repeat(300)}\n${'b'.repeat(249)}`
+    expect(charCount(cleanText(text))).toBe(500)
+    expect(slipDraftIssues(draft({ name: 'X', text }), LIMITS).text).toBeUndefined()
+    expect(slipDraftIssues(draft({ name: 'X', text: `${text}b` }), LIMITS).text).toMatch(/500/)
+  })
+
+  it('wants every {…} to be a short symbol', () => {
+    for (const ok of ['{T}: Add {C}{C}.', '{2/W}', '{W/U/P}', 'no braces', '{X}{X}{R}']) {
+      expect(hasOnlyShortSymbols(ok)).toBe(true)
+    }
+    for (const bad of ['{}', '{TAPPED}', '{2 W}', 'Pay {T}{   }']) {
+      expect(hasOnlyShortSymbols(bad)).toBe(false)
+    }
+    expect(slipDraftIssues(draft({ name: 'X', text: '{TAPPED}: draw' }), LIMITS).text).toBe(
+      'Symbols in braces are short, like {T} or {2/W}.',
+    )
+    expect(customSlipFromDraft(draft({ name: 'X', text: '{}' }), LIMITS)).toBeNull()
   })
 })

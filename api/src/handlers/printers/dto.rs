@@ -295,16 +295,18 @@ pub struct CustomSlipRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub type_line: Option<String>,
-    /// Rules text, ≤ 500 characters; a newline starts a paragraph. `{T}`-style symbols and
-    /// parenthesised reminder text print as on a card.
+    /// Rules text, ≤ 500 characters; a newline starts a paragraph (tabs and other whitespace
+    /// become one space). `{T}`-style symbols (a brace body of 1–5 characters, no whitespace)
+    /// and parenthesised reminder text print as on a card. Every field takes only characters
+    /// the printer's font has (Latin letters and common punctuation).
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub text: Option<String>,
-    /// ≤ 4 characters, no spaces; send both power and toughness, or neither.
+    /// ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub power: Option<String>,
-    /// ≤ 4 characters, no spaces; send both power and toughness, or neither.
+    /// ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub toughness: Option<String>,

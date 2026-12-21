@@ -101,21 +101,28 @@ export function usePrintSlip(
       !queue.queued.value,
   )
 
+  /** The spec the shown "Sent to …" is about. */
+  const queuedSpec = ref<SlipRequest | null>(null)
+
   watch(open, (isOpen) => {
     if (isOpen) queue.reset()
   })
-  // Editing the token after it was queued starts a new print (the copies are kept).
-  watch(liveSpec, (next, previous) => {
-    if (queue.queued.value && !sameSpec(next, previous)) {
+  // "Sent to …" speaks only for the token as it stands: once the token differs from the one
+  // queued (an edit after printing — the fields are locked while it is sent, so not during),
+  // the dialog offers a new print instead (the copies are kept).
+  watch([liveSpec, queue.queued], ([spec, queued]) => {
+    if (queued && !sameSpec(spec, queuedSpec.value)) {
       queue.queued.value = null
       queue.submitError.value = null
     }
   })
 
   /** The submit guard (Enter in a field submits even once the Print button is gone). */
-  function print() {
+  async function print() {
     const spec = liveSpec.value
-    if (canPrint.value && spec) void queue.submit(spec)
+    if (!canPrint.value || !spec) return
+    queuedSpec.value = spec
+    await queue.submit(spec)
   }
 
   return {
@@ -136,5 +143,7 @@ export function usePrintSlip(
     queued: queue.queued,
     submitError: queue.submitError,
     submitting: queue.submitting,
+    /** The token's fields are locked while a print is being sent. */
+    locked: queue.submitting,
   }
 }
