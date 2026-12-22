@@ -41,6 +41,14 @@ and add the one-line summary to `AGENTS.md`.
   generation under it before the cap count and the insert — like refresh issuance and the
   OAuth code exchange — so a key minted while a password reset commits never outlives it
   (a key carries no generation of its own).
+- **Credentialed CORS is the Vite dev origin's alone.** `router::cors_layer` sends
+  `Access-Control-Allow-Credentials` for `http://localhost:5173` and never for a
+  `CORS_ALLOWED_ORIGINS` entry: those (the packaged app's webview origins) are shared with other
+  apps and local pages, and that header is all that would let one read `/api/auth/refresh`'s
+  answer with the visitor's cookie. The entries are exact bare origins (`*` and `null` refuse to
+  boot), cover only `/api/` minus the MCP and OAuth client endpoints
+  (`router::open_to_app_origins`), and unset leaves every header exactly as it was. Pinned by
+  `security_tests::cors`; why: `docs/tradeoffs.md` § Cross-origin access.
 - Rate limiting **fails open** (Redis outage, unresolvable IP); CAPTCHA fails
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).
@@ -1464,8 +1472,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reverse proxy must forward the public `Host`, and `PUBLIC_SITE_URL` must be the host
   clients use (the API & apps page shows that URL from `GET /api/config`'s `mcp_url`, never one
   composed from the page's origin). There is **no CORS** for `/api/mcp` or the OAuth
-  endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which
-  admits only `http://localhost:5173` and wraps every route in every build), so
+  client endpoints (discovery, register, token, revoke) beyond the app-wide Vite dev-origin
+  allowance (`router::cors_layer`, which admits `http://localhost:5173` on every route in
+  every build): `CORS_ALLOWED_ORIGINS` never applies to them (`router::open_to_app_origins` —
+  a new endpoint for third-party clients goes on its closed list; pinned by
+  `security_tests::cors`), and `mcp::allowed_origins` doesn't read it either. So
   browser-based clients calling them from a page on any real origin are unsupported — the
   loopback `Origin` allowance is for local tools, not browsers; don't describe it as
   browser support (the MCP Inspector works in CLI mode or through its local proxy).
@@ -3970,6 +3981,11 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
   that card" / "nobody may look at that card already") — no version, no log line. (`set_face_down`
   to the face it already shows is not a no-op refusal, on the battlefield or in exile alike.) One rule, no shared string: a new total-changing arm
   refuses its no-op the same way. Every new key is `#[serde(default)]`, so an older persisted table loads.
+- **The room socket checks no `Origin`, because it reads no cookie.** Its one credential is the
+  seat token in the `hello` frame, so a page on any origin that opens it is a spectator like
+  anybody with the code, and the packaged app connects from its own origin. Anything that ever
+  authenticates the handshake itself by cookie must add an `Origin` check
+  (`play_ws::a_foreign_origin_changes_nothing_about_who_the_socket_is`).
 - **A seat, not an account, is the unit of authorization — and the invite code is not a
   credential.** A guest joins with nothing but a display name, so everything a seat does is
   proved by its **seat token**: 32 CSPRNG bytes through `auth::secret`, stored only as a

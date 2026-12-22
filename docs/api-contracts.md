@@ -610,7 +610,8 @@ Content-Type: application/json
   `403`; no `Origin` passes. Request body ≤ 256 KiB (`413`).
 - **No CORS: browser-based clients are not supported.** Neither this endpoint nor the OAuth
   discovery, registration, token and revocation endpoints send
-  `Access-Control-Allow-Origin` for any origin but the Vite dev server's, so a web page that
+  `Access-Control-Allow-Origin` for any origin but the Vite dev server's (they are outside
+  `CORS_ALLOWED_ORIGINS`), so a web page that
   calls them directly from another origin is blocked by the browser — the loopback `Origin`
   allowance above does not change that. Hosted clients (claude.ai, ChatGPT) and Claude Code
   call server-side or natively; the MCP Inspector works in CLI mode or through its local
@@ -2421,7 +2422,9 @@ counts); the `.../sets/{code}/drops` handler reuses the shared generic `group_in
 by drop in memory. `CollectionSubtypeGroup` is the same shape for the `.../sets/{code}/subtypes`
 handler, which reuses the sibling `group_into_subtypes` over the same pairs. The batch/import `POST`s, the `PUT`s, and the saved-source `DELETE` need
 CORS `POST`/`PUT`/`DELETE` (all in the allow-list alongside `GET`); in dev/prod the SPA is
-same-origin so CORS isn't exercised, but a direct cross-origin call needs it.
+same-origin so CORS isn't exercised, but a direct cross-origin call needs it. (An origin in
+`CORS_ALLOWED_ORIGINS` — the packaged app — is also allowed `PATCH`, may reuse a
+preflight for 10 minutes (`Access-Control-Max-Age: 600`), and never gets credentials.)
 
 The **owned-count badges** (issue #85) reuse the same stacked-cards / sparkles chip the
 collection grid shows (`components/cards/OwnedCountBadge.vue`): while signed in, the

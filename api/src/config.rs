@@ -32,6 +32,11 @@ pub struct Config {
     /// (`MIN_APP_VERSION`, e.g. `1.2.0`), served through `GET /api/config` so an older build
     /// can ask its user to update. Unset = no minimum. Advisory: the API refuses nothing on it.
     pub min_app_version: Option<String>,
+    /// Extra origins whose pages may call the REST API cross-origin (`CORS_ALLOWED_ORIGINS`,
+    /// comma-separated), meant for the packaged app's webview (`capacitor://localhost`,
+    /// `https://localhost`). They never get `Access-Control-Allow-Credentials` and don't apply
+    /// to the MCP or OAuth client endpoints — see `router::cors_layer`. Default empty.
+    pub cors_allowed_origins: Vec<String>,
     /// Base directory for downloaded assets; card images live under `images/`.
     pub data_dir: PathBuf,
     /// `User-Agent` sent to Scryfall (their API guidelines require a descriptive one).
@@ -322,6 +327,7 @@ impl std::fmt::Debug for Config {
             .field("maintenance_mode", &self.maintenance_mode)
             .field("public_site_url", &self.public_site_url)
             .field("min_app_version", &self.min_app_version)
+            .field("cors_allowed_origins", &self.cors_allowed_origins)
             .field("data_dir", &self.data_dir)
             .field("scryfall_user_agent", &self.scryfall_user_agent)
             .field("tcgcsv_user_agent", &self.tcgcsv_user_agent)
@@ -833,6 +839,41 @@ fn validate_min_app_version(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
+/// Parse `CORS_ALLOWED_ORIGINS`: comma-separated origins, each spelled exactly as a browser
+/// sends it in `Origin` (`scheme://host[:port]`, lowercase, no default port, no trailing slash).
+/// The router compares bytes, so any other spelling would never match — and `*` or `null` would
+/// open the API to every page or every sandboxed frame — hence a refusal to boot for all of them.
+fn parse_cors_allowed_origins(raw: &str) -> Result<Vec<String>, String> {
+    let mut origins: Vec<String> = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        if entry.contains('*') || bare_origin(entry).as_deref() != Some(entry) {
+            return Err(format!(
+                "CORS_ALLOWED_ORIGINS entries must be bare origins exactly as a browser sends \
+                 them (scheme://host[:port], e.g. capacitor://localhost), with no wildcard, \
+                 path or default port; got {entry:?}"
+            ));
+        }
+        if !origins.iter().any(|o| o == entry) {
+            origins.push(entry.to_string());
+        }
+    }
+    Ok(origins)
+}
+
+/// The origin of an absolute URL as a browser serialises it, or `None` without a host.
+fn bare_origin(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str().filter(|h| !h.is_empty())?;
+    // `Url::origin` is opaque (`null`) for an app scheme such as `capacitor`, so it is built
+    // from the parts; `port` is already `None` for a scheme's default port.
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!(
+        "{}://{}{port}",
+        url.scheme(),
+        host.to_ascii_lowercase()
+    ))
+}
+
 /// Internet-facing deployments must not inherit development auth behavior. Keep
 /// the convenient local bypasses, but fail startup before serving a public app
 /// whose signup links cannot prove mailbox ownership or whose cookies ride HTTP.
@@ -967,6 +1008,10 @@ impl Config {
         let min_app_version = env_trimmed("MIN_APP_VERSION").map(|raw| {
             validate_min_app_version(&raw).unwrap_or_else(|message| panic!("{message}"))
         });
+
+        let cors_allowed_origins =
+            parse_cors_allowed_origins(&env_trimmed("CORS_ALLOWED_ORIGINS").unwrap_or_default())
+                .unwrap_or_else(|message| panic!("{message}"));
 
         let data_dir = env_trimmed("DATA_DIR")
             .map(PathBuf::from)
@@ -1163,6 +1208,7 @@ impl Config {
             maintenance_mode,
             public_site_url,
             min_app_version,
+            cors_allowed_origins,
             data_dir,
             scryfall_user_agent,
             tcgcsv_user_agent,
@@ -1625,6 +1671,54 @@ mod tests {
             "١.٢",
         ] {
             assert!(validate_min_app_version(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn cors_allowed_origins_are_exact_bare_origins() {
+        assert_eq!(parse_cors_allowed_origins(""), Ok(vec![]));
+        assert_eq!(
+            parse_cors_allowed_origins(
+                " capacitor://localhost, https://localhost,http://localhost,\
+                 https://app.example:8443,,https://localhost "
+            ),
+            Ok([
+                "capacitor://localhost",
+                "https://localhost",
+                "http://localhost",
+                "https://app.example:8443",
+            ]
+            .map(str::to_string)
+            .to_vec())
+        );
+        for bad in [
+            "*",
+            "null",
+            "localhost",
+            "https://*",
+            "https://*.example.com",
+            "capacitor://*",
+            "https://",
+            "capacitor://",
+            "file:///",
+            "file://localhost",
+            "https://app.example/",
+            "https://app.example/path",
+            "https://app.example?q=1",
+            "https://app.example#top",
+            "https://user@app.example",
+            "https://user:pass@app.example",
+            // Spellings no browser sends, which would silently never match.
+            "https://app.example:443",
+            "HTTPS://app.example",
+            "https://App.Example",
+            "capacitor://LocalHost",
+            "https://app.example https://other.example",
+        ] {
+            assert!(parse_cors_allowed_origins(bad).is_err(), "{bad:?}");
+            // One bad entry refuses the whole list.
+            let list = format!("https://localhost,{bad}");
+            assert!(parse_cors_allowed_origins(&list).is_err(), "{list:?}");
         }
     }
 
