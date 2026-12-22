@@ -109,6 +109,7 @@ front of the API in production must forward the upgrade for the same reason.
 | `npm run dev` | Dev server with HMR (Vite, `:5173`) |
 | `npm run build` | Type-check + production build (`run-p type-check build-only`) |
 | `npm run build-only` | `vite build` only (no type-check) |
+| `npm run build:app` / `npm run cap:sync` | The mobile app's build, and that build copied into the native projects (needs `VITE_API_URL`; [`mobile-app.md`](./mobile-app.md#building)) |
 | `npm run preview` | Serve the production build locally (`vite preview`, `:4173`) |
 | `npm run type-check` | `vue-tsc --build` only |
 | `npm run lint` | oxlint + eslint (both `--fix`; `run-s lint:oxlint lint:eslint`) |
@@ -153,6 +154,9 @@ the deterministic offline dummy catalog (no Scryfall network calls):
    **built SPA** via `npm run preview` on `:4173` (which proxies `/api` to the API on
    `:8080`); on CI Playwright retries failed tests twice and runs 1 worker,
    headless, against all three browsers (chromium/firefox/webkit).
+
+`.github/workflows/mobile.yml` is separate: on changes to the web app it builds the mobile app's
+Android debug APK and uploads it (no secrets, no signing — [`mobile-app.md`](./mobile-app.md#building)).
 
 The Playwright HTML report is uploaded as an artifact whenever the job isn't cancelled;
 the API log is uploaded on failure (both 7-day retention).
@@ -330,6 +334,7 @@ Repo-root `scripts/`:
 | Script | What it does |
 |--------|--------------|
 | `web/scripts/gen-og-image.mjs` | Regenerate `web/public/og-image.png` — the branded 1200×630 social/link-unfurl banner used as the site-wide default OG/Twitter image (card pages override it with card art). Rendered from an inline HTML/SVG template via Playwright's bundled Chromium and screenshotted at exactly 1200×630, so the committed PNG is reproducible without a design tool. Re-run after a brand/wordmark/tagline change |
+| `web/scripts/sync-ios-version.mjs` | Copies `web/package.json`'s version into the Xcode project. Run by `npm run cap:sync` — see [`mobile-app.md`](./mobile-app.md#building) |
 | `web/scripts/gen-favicons.mjs` | Regenerate the raster favicon assets (`favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, and the manifest's `icon-maskable-192.png` / `icon-maskable-512.png`) from the one hand-authored source `web/public/favicon.svg`, so a brand tweak only needs editing the SVG + re-running this. Each PNG is rendered from the SVG via Playwright's bundled Chromium at its exact size, transparent corners preserved (the maskable pair is instead full-bleed with the mark scaled into the 40%-radius safe zone); `favicon.ico` is assembled from the 16px + 32px PNGs |
 
 Both `web/scripts/*` require the Playwright browsers installed
@@ -758,7 +763,12 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   heads-ups). Secret Lair drop dates are derived from the drop's cards' `released_at`; set dates
   come from `card_sets.released_at`. Edge-triggered (each heads-up sent once per user per
   release). See `api/.env.example`.
-- **Web:** `VITE_API_URL` (default empty → relative `/api`, via the dev proxy).
+- **Web:** `VITE_API_URL` (default empty → relative `/api`, via the dev proxy; **required** by the
+  mobile app's build, as a bare `https` origin). `VITE_PUBLIC_SITE_URL` (the mobile app's build
+  only: the site's bare `https` origin, when it isn't the API's; not the same as `VITE_SITE_URL`
+  below, which the app ignores). The repository **variable** `MOBILE_API_URL` is the `VITE_API_URL`
+  of the `Mobile app` workflow (default `https://tcglense.com`). See
+  [`mobile-app.md`](./mobile-app.md#building).
   (The Turnstile site key is no longer a web build var — it's the API's runtime
   `TURNSTILE_SITE_KEY`, fetched by the SPA from `GET /api/config`.)
   `VITE_SITE_URL` (public site origin, default `http://localhost:5173`) — used at

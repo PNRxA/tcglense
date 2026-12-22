@@ -140,6 +140,52 @@ and add the one-line summary to `AGENTS.md`.
   work of an `Analytics` / `Import` REST route must charge that class; a new stricter class
   that such a caller needs is a new `StricterClass` variant, never a General charge.
 
+## The packaged mobile app
+
+The app is the SPA in a Capacitor shell ([`mobile-app.md`](./mobile-app.md)). The server's half of
+its sign-in is under [Auth](#auth-email-api-keys-and-rate-limiting).
+
+- **App-only code stays out of the website.** It lives in `web/src/native/`, and everything outside
+  that directory reaches it through `native/load.ts`, whose imports a website build drops. Call
+  them only behind `isNativeApp()` (`lib/platform.ts`), which needs the `app` build mode as well as
+  the native shell: a page or an extension that defines `window.Capacitor` on the site changes
+  nothing. A Capacitor plugin imported anywhere else ends up in the website's bundle.
+- **`credentials: 'omit'` on every request in the app** (`credentialsMode` in `lib/api/client.ts`,
+  whatever the caller asked for). The app's origins never get `Access-Control-Allow-Credentials`,
+  so any other mode fails outright. A new `fetch` outside that file must do the same. The website
+  keeps `'include'`.
+- **The refresh token is in the Keychain / Keystore and nowhere else** (`native/secureValue.ts`) —
+  not `localStorage`, IndexedDB or `@capacitor/preferences`. It never leaves `native/session.ts`;
+  the auth store gets the access token and the user. The pending sign-in's verifier is kept the
+  same way. Android's backup is off, since a restored copy couldn't be decrypted. "Nowhere else"
+  includes logs: `loggingBehavior: 'none'` in `capacitor.config.ts` stays, because Capacitor's
+  default prints every plugin result, a read of the token included, in debug builds.
+- **Rotation is one at a time, and stored first.** `refreshStoredSession`, `openStoredSession` and
+  `endStoredSession` are called only from inside `stores/auth.ts`'s session queue. The new token is
+  written before the answer is used, and one that can't be written is revoked, not used. A token
+  already sent once is never sent again after a `superseded`.
+- **Only two answers end a session:** a `401` with code `refresh_invalid`, and one with
+  `refresh_superseded` when nothing newer is stored. `refresh_missing` means the server has app
+  sign-in off. That one, a `401` with no code or an unknown one, every other status and every
+  network failure keep the token: never clear it on an answer the app can't classify. Branch on
+  `REFRESH_REFUSED` (`lib/api/appSession.ts`), never on the message. Storage that can't be read
+  keeps it too: the iOS plugin answers a failed read with the same `null` as a missing item, so
+  `secureValue` checks that the Keychain works before it believes one. A failed code exchange
+  leaves an earlier stored session recoverable (`hasStoredSession`).
+- **Signing out clears secure storage**, even offline: the token is removed before the server is
+  told. A completed account deletion signs out the same way; a refused or failed one (its `503`
+  included) leaves the session alone.
+- **A callback counts only while a sign-in is pending, with that sign-in's `state`**, and once.
+  Anything may open the app's scheme. Reopening the browser reuses the pending sign-in: a new
+  `state` would break the link already emailed to somebody signing up.
+- **Something hand-written that covers the page must be known to the back button** (`OVERLAYS` in
+  `native/backButton.ts`), or back leaves the page under it. reka's dialogs and menus already are,
+  the phone's drawer and the icon rail's full menu included; the play table's pinned card is
+  (`data-play-preview="pinned"`). It must close on Escape.
+- **No `.gz` file in the app's assets.** Android's build unpacks them and drops the extension, so
+  the app would request a file that isn't there. `tesseractAssets()` in `vite.config.ts` ships the
+  scanner's language model unpacked for the app, and `lib/scan/setLineReader.ts` asks for it that way.
+
 ## OAuth authorization server
 
 The OAuth 2.1 server that hosted MCP clients and the command-line client use
