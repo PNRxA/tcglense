@@ -54,8 +54,12 @@ export function useSendToDisplay(
   const sendError = ref<string | null>(null)
   // Set synchronously on entry, so a second submit in the same tick is refused too.
   let inFlight = false
+  // Bumped by every reset, so a send that settles after one (the dialog was reopened, the
+  // selection changed under it) doesn't put its outcome on a choice it wasn't made for.
+  let generation = 0
 
   function reset() {
+    generation += 1
     sent.value = null
     sendError.value = null
   }
@@ -83,16 +87,21 @@ export function useSendToDisplay(
     if (!target || !canSend.value || inFlight) return
     inFlight = true
     sendError.value = null
+    const started = generation
     try {
-      sent.value = await mutation.mutateAsync({
+      const result = await mutation.mutateAsync({
         displayId: target.id,
         game: game(),
         cardId: card().id,
         face: Number(face.value),
       })
       prefs.remember(target.id)
+      if (started === generation) sent.value = result
     } catch (err) {
-      sendError.value = displaySendErrorMessage(err)
+      // A display unpaired elsewhere drops out of the refetched list, which moves the selection
+      // by itself: that failure is still worth saying.
+      const gone = !displays.value.some((d) => d.id === target.id)
+      if (started === generation || gone) sendError.value = displaySendErrorMessage(err)
     } finally {
       inFlight = false
     }

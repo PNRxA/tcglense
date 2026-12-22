@@ -65,7 +65,7 @@ const replaces = computed(() => {
       <form class="mt-4 space-y-4" @submit.prevent="send">
         <div class="space-y-1.5">
           <Label>Display</Label>
-          <Select v-if="displays.length > 1" v-model="selectedId">
+          <Select v-if="displays.length > 1" v-model="selectedId" :disabled="sending">
             <SelectTrigger aria-label="Display" class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem v-for="d in displays" :key="d.id" :value="String(d.id)">
@@ -78,7 +78,7 @@ const replaces = computed(() => {
 
         <div v-if="faces.length" class="space-y-1.5">
           <Label>Face</Label>
-          <Select v-model="face">
+          <Select v-model="face" :disabled="sending">
             <SelectTrigger aria-label="Face" class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem v-for="f in faces" :key="f.value" :value="f.value">

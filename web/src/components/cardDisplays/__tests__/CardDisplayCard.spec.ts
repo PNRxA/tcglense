@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { RouterLinkStub, mount } from '@vue/test-utils'
 import type { CardDisplay } from '@/lib/api'
@@ -70,7 +70,27 @@ beforeEach(() => {
   send.mutate.mockReset()
 })
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('CardDisplayCard', () => {
+  it('keeps its times moving while the polled data stays the same', async () => {
+    vi.useFakeTimers()
+    const at = new Date().toISOString()
+    const wrapper = mountCard({
+      last_seen_at: at,
+      current: { ...CURRENT, sent_at: at },
+      shown: { ...report('shown'), at },
+    })
+    expect(wrapper.text()).toContain('Last seen just now')
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+    expect(wrapper.text()).toContain('Last seen 1 h ago')
+    expect(wrapper.text()).toMatch(/sent\s+1 h ago/)
+    expect(wrapper.text()).toContain('drawn 1 h ago')
+    wrapper.unmount()
+  })
+
   it('says there is nothing to show, with nothing to clear', () => {
     const wrapper = mountCard({})
     expect(wrapper.text()).toContain('Nothing to show')

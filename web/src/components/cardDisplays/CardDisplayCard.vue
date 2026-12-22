@@ -11,6 +11,7 @@ import {
   useSendDisplayCardMutation,
   useUnpairCardDisplayMutation,
 } from '@/composables/cardDisplayQueries'
+import { useNow } from '@/composables/useNow'
 import type { CardDisplay } from '@/lib/api'
 import {
   CARD_DISPLAY_CHIPS,
@@ -24,6 +25,14 @@ import { timeAgo } from '@/lib/devices'
 // One paired display on `/card-displays`: the shared device card (rename, unpair) plus its
 // current card — whether that is on screen yet, a preview of it, and clearing it.
 const props = defineProps<{ display: CardDisplay }>()
+
+// The times tick on their own: a sleeping display's polls answer the same data, which vue-query
+// hands back as the same object, so nothing else would re-render them. Read through computeds,
+// so a tick that changes no wording renders nothing.
+const now = useNow()
+const seenLine = computed(() => displaySeenLine(props.display, now.value))
+const sentAgo = computed(() => timeAgo(current.value?.sent_at ?? null, now.value) ?? 'just now')
+const drawnAgo = computed(() => timeAgo(props.display.shown?.at ?? null, now.value) ?? 'just now')
 
 const status = computed(() => cardDisplayStatus(props.display))
 const current = computed(() => props.display.current)
@@ -68,7 +77,7 @@ function onResend() {
     :device="display"
     noun="card display"
     :chip="CARD_DISPLAY_CHIPS[status]"
-    :detail="displaySeenLine(display)"
+    :detail="seenLine"
     :rename="rename"
     rename-note="The name shows when you send a card and on this page."
     :unpair="unpair"
@@ -90,13 +99,11 @@ function onResend() {
           </RouterLink>
           <p class="text-muted-foreground text-xs">
             <template v-if="printing">{{ printing }} · </template>sent
-            {{ timeAgo(current.sent_at) ?? 'just now' }}
+            {{ sentAgo }}
           </p>
         </div>
 
-        <p v-if="status === 'shown'">
-          On its screen now, drawn {{ timeAgo(display.shown?.at ?? null) ?? 'just now' }}.
-        </p>
+        <p v-if="status === 'shown'">On its screen now, drawn {{ drawnAgo }}.</p>
         <p v-else-if="status === 'waiting'">
           It appears when the display next wakes. To see it sooner, press the display's button.
         </p>

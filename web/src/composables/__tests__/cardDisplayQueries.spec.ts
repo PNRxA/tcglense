@@ -182,6 +182,51 @@ describe('useSendToDisplay', () => {
     expect(engine.canSend.value).toBe(true)
   })
 
+  it.each(['resolved', 'rejected'])(
+    'keeps the outcome of a %s send off a choice made since',
+    async (outcome) => {
+      let settle!: () => void
+      const { engine, isOpen } = await open(DOUBLE)
+      const changes = [
+        () => (engine.selectedId.value = '2'),
+        () => (engine.face.value = '1'),
+        async () => {
+          isOpen.value = false
+          await nextTick()
+          isOpen.value = true
+        },
+      ]
+      for (const change of changes) {
+        api.sendDisplayCard.mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === 'resolved' ? resolve(display(1)) : reject(new ApiError('later', 503))
+          }),
+        )
+        const sending = engine.send()
+        await flushPromises()
+        expect(engine.sending.value).toBe(true)
+        await change()
+        await nextTick()
+        settle()
+        await sending
+        expect([engine.sent.value, engine.sendError.value]).toEqual([null, null])
+        expect(engine.canSend.value).toBe(true)
+      }
+    },
+  )
+
+  it('still says so when the display it sent to is gone from the list', async () => {
+    const { engine } = await open(SINGLE)
+    api.sendDisplayCard.mockRejectedValueOnce(new ApiError('gone', 404))
+    api.listCardDisplays.mockResolvedValue({ displays: [display(2)] })
+    await engine.send()
+    await flushPromises()
+    expect(engine.display.value?.id).toBe(2)
+    expect(engine.sendError.value).toMatch(/no longer paired/)
+    expect(engine.canSend.value).toBe(true)
+  })
+
   it('blocks a card the server refuses, but not an image unavailable just now', async () => {
     api.previewDisplayCard.mockRejectedValue(new ApiError('no image', 422, 'no_image'))
     const refused = await open(SINGLE)
