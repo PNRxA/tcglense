@@ -168,7 +168,7 @@ export function useDeckEditor(props: DeckEditorProps) {
         exportDeckFile(token, props.game, current.id, format),
       )
       const extension = format === 'moxfield-text' ? 'txt' : 'csv'
-      downloadBlob(blob, `tcglense-${props.game}-deck-${current.id}-${format}.${extension}`)
+      await downloadBlob(blob, `tcglense-${props.game}-deck-${current.id}-${format}.${extension}`)
     } catch (error) {
       exportError.value = error instanceof ApiError ? error.message : 'Export failed. Please retry.'
     } finally {

@@ -141,7 +141,7 @@ async function download(format: CardExportFormat) {
         ? await exportSetCards(props.game, props.setCode, request)
         : await exportCards(props.game, request)
     }
-    downloadBlob(blob, filename(format))
+    await downloadBlob(blob, filename(format))
   } catch (err) {
     errorMessage.value = err instanceof ApiError ? err.message : 'Export failed. Please try again.'
   } finally {
