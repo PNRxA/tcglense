@@ -7,5 +7,5 @@
   "categories": {
     "correctness": "error"
   },
-  "ignorePatterns": ["src/lib/api/generated/**"]
+  "ignorePatterns": ["src/lib/api/generated/**", "dist-app/**", "android/**", "ios/**"]
 }
