@@ -557,7 +557,7 @@ mod coverage_drift {
         ),
         (
             "/api/auth/refresh",
-            "refresh-cookie rotation; SPA session flow",
+            "refresh-token rotation; SPA/app session flow",
         ),
         ("/api/auth/logout", "session teardown; SPA session flow"),
         ("/api/auth/me", "current-session identity; SPA session flow"),
@@ -596,11 +596,11 @@ mod coverage_drift {
         ),
         (
             "/api/auth/cli/authorize",
-            "CLI browser sign-in: mints a one-time code for the SPA to relay; SPA/CLI session flow",
+            "CLI/app browser sign-in: mints a one-time code for the SPA to relay; SPA/CLI session flow",
         ),
         (
             "/api/auth/cli/token",
-            "CLI browser sign-in: exchanges the one-time code for a session; SPA/CLI session flow",
+            "CLI/app browser sign-in: exchanges the one-time code for a session; SPA/CLI session flow",
         ),
         // --- Price alerts (issue #525): a session-only SPA account/notifications feature.
         //     Session-only (never an API key), so — like the account preference endpoints

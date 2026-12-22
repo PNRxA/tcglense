@@ -18,6 +18,7 @@ mod account_deletion;
 mod alerts;
 mod almanac;
 mod api_keys;
+mod app_sign_in;
 mod art_tags;
 mod artist_stats;
 mod binder_arrange;

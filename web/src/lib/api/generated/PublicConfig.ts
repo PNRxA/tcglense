@@ -36,6 +36,12 @@ public_site_url: string | null,
  */
 min_app_version: string | null, 
 /**
+ * The packaged app's sign-in callbacks (`APP_AUTH_REDIRECT_URIS`), empty when the app
+ * sign-in is off. The `/cli-login` page navigates to one of these only on an exact match;
+ * `POST /api/auth/cli/authorize` checks the same list, and is the source of truth.
+ */
+app_auth_redirect_uris: Array<string>, 
+/**
  * Whether new-account registration is currently accepted. Closed by default;
  * when `false`, the SPA shows
  * `signups_disabled_message` and disables the signup form. The API is the

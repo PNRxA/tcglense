@@ -537,6 +537,17 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   port — and `*`, `null` or anything else refuses to boot. Unset = the CORS headers cover the
   Vite dev origin only. Behind a CDN, keep `Origin` in the cache key (Cloudflare's default
   does). Why: `docs/tradeoffs.md` § Cross-origin access),
+  `APP_AUTH_REDIRECT_URIS` (unset; comma-separated callbacks the packaged mobile app signs in
+  through, e.g. `app.tcglense.mobile:/auth/callback`. Setting it turns the app sign-in on:
+  `/cli-login` may send a one-time code to exactly these URIs, the exchange then answers the
+  refresh token in the body, and `/api/auth/refresh` + `/api/auth/logout` read one from the body.
+  Each entry is the app's own reverse-DNS scheme — two or more dot-separated lowercase labels —
+  or a claimed `https://` link on a public host that isn't `PUBLIC_SITE_URL`'s, in normal form
+  with no user, port, query, fragment, wildcard or escape; anything else refuses to boot. The
+  app also needs `CORS_ALLOWED_ORIGINS`. Removing an entry stops codes in flight to it;
+  unsetting it also stops the app's sessions from refreshing, without revoking them. A
+  self-hosted server opts in with the app's callback here; nothing else names the hosted site.
+  Why: `docs/tradeoffs.md` § App sign-in),
   `RUST_LOG` (`info`; at `info` the image proxy still warns on an abnormal upstream
   refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
   snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's

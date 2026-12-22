@@ -79,3 +79,17 @@ export function loopbackRedirectUri(raw: unknown): string | null {
   }
   return null
 }
+
+/** A reverse-DNS private-use scheme (it has a dot, so never `javascript:` and the like), or https. */
+const APP_CALLBACK_SHAPE = /^(?:https:\/\/|[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)+:\/)/
+
+/**
+ * Return `raw` only if it is, character for character, one of the packaged app's sign-in
+ * callbacks the server lists (`app_auth_redirect_uris` in `/api/config`), else null. The app's
+ * counterpart of `loopbackRedirectUri` on `/cli-login`. The list is the rule and the server
+ * checks it again; the shape is a second lock, since the result goes to `window.location`.
+ */
+export function appCallbackRedirectUri(raw: unknown, allowed: readonly string[]): string | null {
+  if (typeof raw !== 'string' || !allowed.includes(raw)) return null
+  return APP_CALLBACK_SHAPE.test(raw) ? raw : null
+}

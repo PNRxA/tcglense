@@ -179,6 +179,10 @@ services:
       # - key: CORS_ALLOWED_ORIGINS
       #   scope: RUN_TIME
       #   value: capacitor://localhost,https://localhost
+      # The packaged mobile app's sign-in callbacks (needs CORS_ALLOWED_ORIGINS too).
+      # - key: APP_AUTH_REDIRECT_URIS
+      #   scope: RUN_TIME
+      #   value: app.tcglense.mobile:/auth/callback
 
 # Single service ⇒ everything routes to it; this block is explicit but optional.
 ingress:

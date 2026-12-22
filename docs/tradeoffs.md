@@ -116,6 +116,64 @@ catalog) is planned but not implemented.
   checks no `Origin`: its credential is the seat token in the first frame, never a cookie, so a
   foreign page that opens it is only a spectator with the room code.
 
+## App sign-in
+
+The packaged mobile app can't use the site's own login: Turnstile only answers on
+`PUBLIC_SITE_URL`'s host, and the refresh cookie is `SameSite=Lax` on another origin. So it signs in
+through the system browser, by the CLI's flow, and keeps the refresh token itself. All of it is off
+until `APP_AUTH_REDIRECT_URIS` is set: a `redirect_uri` is then a 422, a token in a body is
+ignored, and the CLI and the site behave as they always did.
+
+- **Not an OAuth `tcgo_` token.** That is a delegated credential: price alerts, play rooms, device
+  pairing, API keys and account deletion refuse it (`session_required`). The app is the first-party
+  client and needs those (the stores require in-app deletion), and widening `tcgo_` to cover them
+  would widen it for every third-party client.
+- **The system browser, not an embedded webview** (RFC 8252 §8.12). The user sees the real address,
+  has their password manager and existing session, and the app never sees the password. A webview
+  gives none of that, and Turnstile wouldn't run in it.
+- **The server checks the callback; before this, only the page did.** For the CLI that is enough:
+  the page accepts loopback alone, and a program on the user's machine is outside what the server
+  can judge. A callback into another app is worth a list, a binding to the code, and a second
+  check at the exchange.
+- **Custom scheme now, claimed https link later.** Any installed app may register a custom scheme,
+  and which one opens is the OS's choice; a claimed link is tied to the app's signing identity
+  through a file on the host. That file needs an Apple Team ID and an Android signing fingerprint
+  we don't have yet. When we do, it is a new entry in the setting (and the file on that host),
+  with no protocol change. The link must be on **another host** than the site: with the app
+  missing, the browser just loads the URL, and on our own origin the code would reach the SPA's
+  JavaScript.
+  - **What PKCE stops:** an app that hijacks the scheme gets a code it can't redeem, because only
+    the app that started the sign-in holds the verifier. A wrong verifier doesn't spend the code
+    either, so the thief can't lock the real app out.
+  - **What PKCE doesn't stop:** a malicious app that registers our scheme and starts **its own**
+    sign-in, with its own verifier, and gets the user to approve it. Any local program can do the
+    same with the CLI's loopback today. What stands in the way is the user's click on a page that
+    says it grants full access and to continue only if they just tapped "Sign in" in the app. iOS's
+    `ASWebAuthenticationSession` also returns the callback to the app that opened it, whoever else
+    registered the scheme. Only a claimed link closes this.
+  - **A remote attacker gains nothing:** a link sent to a victim can only deliver the code to the
+    app on the victim's own device, which has no matching `state` or verifier.
+- **A refresh token in a body.** `HttpOnly` protects a token from scripts in a page; an app's
+  equivalent is the Keychain / Keystore, and it can only store what it can read. The cost is real:
+  JavaScript in the webview handles the token for the length of a call, so an XSS there could take
+  a long-lived credential, which on the site it can't. The shell must keep it in native secure
+  storage — never `localStorage`, IndexedDB or a store that outlives the call.
+  - **No new power for an XSS on the site.** One can already authorize a CLI code with its own
+    verifier and have the exchange made elsewhere. It still can't read the cookie's token, which is
+    why no route turns a cookie into a body: a script could call it with the visitor's cookie.
+  - **No CSRF.** The body's token is not ambient: a page that can send it already has it. Body mode
+    ignores the cookie and sets none, so it can't be used to act on, or replace, a visitor's
+    session.
+  - **A lost answer is a lost session.** If the rotation commits and the app never receives the
+    new token, the old one answers `refresh token superseded` and the user signs in again. The
+    site has the same gap, but a phone drops requests more often. The rule is kept anyway: an
+    unused successor looks the same when a thief holds it.
+- **Turning it off** stops the app's sessions from refreshing but revokes nothing; turning it on
+  again revives them. To end sessions, revoke them (password reset, sign-out).
+- **Self-hosted servers** are not in v1. The protocol names no host: a server opts in by listing
+  the app's callback and origins, and the app would need a server picker, remembering which server
+  a pending sign-in belongs to.
+
 ## Public API keys (issue #284)
 
 - **Same routes, not a new surface.** API keys authenticate the *existing*

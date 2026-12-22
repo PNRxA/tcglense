@@ -610,12 +610,12 @@ async fn refresh_reuse_and_descendant_rotation_are_serialized_on_pg() {
     );
     assert!(matches!(
         reuse,
-        Err(crate::error::AppError::Unauthorized(_))
+        Err(crate::error::AppError::RefreshRefused(_))
     ));
     assert!(
         matches!(
             descendant,
-            Ok(_) | Err(crate::error::AppError::Unauthorized(_))
+            Ok(_) | Err(crate::error::AppError::RefreshRefused(_))
         ),
         "descendant rotation returned an unexpected error"
     );

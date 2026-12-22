@@ -403,7 +403,10 @@ async fn a_writer_that_loses_the_race_is_unauthorized() {
 
     let unauthorized = |outcome: Result<(), AppError>, what: &str| {
         assert!(
-            matches!(outcome, Err(AppError::Unauthorized(_))),
+            matches!(
+                outcome,
+                Err(AppError::Unauthorized(_) | AppError::RefreshRefused(_))
+            ),
             "{what}: {outcome:?}"
         );
     };

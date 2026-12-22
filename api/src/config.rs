@@ -2,6 +2,8 @@ use std::{env, net::IpAddr, path::PathBuf};
 
 use url::{Host, Url};
 
+use crate::auth::app_redirect::parse_app_redirect_uris;
+
 /// Application configuration, sourced from environment variables.
 ///
 /// `Debug` is implemented manually so the signing secret is never printed.
@@ -37,6 +39,10 @@ pub struct Config {
     /// `https://localhost`). They never get `Access-Control-Allow-Credentials` and don't apply
     /// to the MCP or OAuth client endpoints — see `router::cors_layer`. Default empty.
     pub cors_allowed_origins: Vec<String>,
+    /// The packaged app's sign-in callbacks (`APP_AUTH_REDIRECT_URIS`, comma-separated): the
+    /// only non-loopback places `/cli-login` may send a one-time code, matched as exact strings.
+    /// Default empty, which turns the app sign-in off — see [`Self::app_sign_in_enabled`].
+    pub app_auth_redirect_uris: Vec<String>,
     /// Base directory for downloaded assets; card images live under `images/`.
     pub data_dir: PathBuf,
     /// `User-Agent` sent to Scryfall (their API guidelines require a descriptive one).
@@ -328,6 +334,7 @@ impl std::fmt::Debug for Config {
             .field("public_site_url", &self.public_site_url)
             .field("min_app_version", &self.min_app_version)
             .field("cors_allowed_origins", &self.cors_allowed_origins)
+            .field("app_auth_redirect_uris", &self.app_auth_redirect_uris)
             .field("data_dir", &self.data_dir)
             .field("scryfall_user_agent", &self.scryfall_user_agent)
             .field("tcgcsv_user_agent", &self.tcgcsv_user_agent)
@@ -1013,6 +1020,12 @@ impl Config {
             parse_cors_allowed_origins(&env_trimmed("CORS_ALLOWED_ORIGINS").unwrap_or_default())
                 .unwrap_or_else(|message| panic!("{message}"));
 
+        let app_auth_redirect_uris = parse_app_redirect_uris(
+            &env_trimmed("APP_AUTH_REDIRECT_URIS").unwrap_or_default(),
+            &public_site_url,
+        )
+        .unwrap_or_else(|message| panic!("{message}"));
+
         let data_dir = env_trimmed("DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("./data"));
@@ -1209,6 +1222,7 @@ impl Config {
             public_site_url,
             min_app_version,
             cors_allowed_origins,
+            app_auth_redirect_uris,
             data_dir,
             scryfall_user_agent,
             tcgcsv_user_agent,
@@ -1288,6 +1302,13 @@ impl Config {
             Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
         };
         (!this_machine_only).then_some(self.public_site_url.as_str())
+    }
+
+    /// Whether the packaged app can sign in on this deployment (`APP_AUTH_REDIRECT_URIS` names
+    /// at least one callback). It gates both halves of the app lane: a sign-in code for an app
+    /// callback, and `/api/auth/refresh` + `/api/auth/logout` reading a token from the body.
+    pub fn app_sign_in_enabled(&self) -> bool {
+        !self.app_auth_redirect_uris.is_empty()
     }
 
     /// Whether the OAuth 2.1 authorization server is on: `OAUTH_ENABLED` **or**

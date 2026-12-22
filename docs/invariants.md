@@ -26,8 +26,8 @@ and add the one-line summary to `AGENTS.md`.
   only — neither a key nor an OAuth token can mint/list/revoke keys or approve consents).
   Those two refusals are `AppError::CredentialRefused`, whose body adds a stable `code`
   (`read_only_credential` / `session_required`) beside the unchanged message — clients
-  branch on it, so the strings are a wire contract and every other error keeps the plain
-  `{"error"}` body. A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
+  branch on it, so the strings are a wire contract (as are a refused refresh's, below); an
+  error without a documented code keeps the plain `{"error"}` body. A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
   both delegated labels (`ratelimit/per_user.rs` resolves `tcgl_` and — when OAuth is on —
   `tcgo_` → user, stashing the outcome for the consumer: the live pre-resolution, or an
   `UnresolvedDelegated` marker for a definitive miss, so a junk delegated bearer costs one
@@ -93,6 +93,34 @@ and add the one-line summary to `AGENTS.md`.
   boot), cover only `/api/` minus the MCP and OAuth client endpoints
   (`router::open_to_app_origins`), and unset leaves every header exactly as it was. Pinned by
   `security_tests::cors`; why: `docs/tradeoffs.md` § Cross-origin access.
+- **App sign-in: a refresh token is in a cookie or in a body, never moved between them.** The
+  packaged app signs in through `/cli-login` like the CLI, with a callback instead of a loopback
+  listener, only when `APP_AUTH_REDIRECT_URIS` is set (`Config::app_sign_in_enabled`; unset = the
+  behaviour before it existed).
+  - **The callback is an exact allowlist entry, checked by the server.** `auth/app_redirect.rs`
+    validates entries at boot (reverse-DNS scheme, or an https link off `PUBLIC_SITE_URL`'s
+    host); `cli_authorize` refuses any other `redirect_uri` with a 422 (never ignores one, so a
+    code can't leave for an unchecked target) and stores it on the code; `consume_code` wants the
+    same string back and spends the code on a mismatch, after the verifier check, which spends
+    nothing. The exchange re-checks the live list. A code with no `redirect_uri` is the CLI's.
+  - **Only a bound code answers `refresh_token` in a body**, and then sets no cookie.
+    `handlers/app_session.rs` is the only code that puts one in a body and touches no cookie; the
+    cookie path never does. The cookie is `HttpOnly` so page JavaScript can't read the token — an
+    endpoint that echoed it would undo that. Don't add a cookie → body (or body → cookie) route.
+  - **Body mode is decided by `auth/body_token.rs`**: a JSON body naming `refresh_token` wins and
+    the cookie is left alone, whatever the token is worth. The extractor never rejects — the SPA's
+    own refresh is an empty body labelled `application/json`. Both modes use `auth::refresh`'s one
+    `rotate` / `revoke_one`.
+  - **A refused refresh carries a `code`** (`error::RefreshRefusal`: `refresh_missing`,
+    `refresh_invalid`, `refresh_superseded`), in both modes, beside the unchanged message.
+    Installed apps branch on it and can't be updated in step with the server, so a string is
+    never renamed or given another meaning. The superseded message is matched too, by the SPA.
+  - **The page** (`CliLoginView.vue`) navigates only to `loopbackRedirectUri` or
+    `appCallbackRedirectUri` (exact match with `/api/config`'s list), only after a click, and
+    never shows the link's own `name` for the app.
+
+  Pinned by `security_tests::app_sign_in` and `CliLoginView.spec.ts`; why: `docs/tradeoffs.md`
+  § App sign-in.
 - Rate limiting **fails open** (Redis outage, unresolvable IP); CAPTCHA fails
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).

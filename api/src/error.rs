@@ -50,6 +50,12 @@ pub enum AppError {
     #[error("{0}")]
     Unauthorized(String),
 
+    /// `POST /api/auth/refresh` minted nothing -> 401 with a stable machine-readable `code`
+    /// beside the message (the [`AppError::CredentialRefused`] body shape), so the packaged app
+    /// can tell the reasons apart without matching English.
+    #[error("{}", .0.message())]
+    RefreshRefused(RefreshRefusal),
+
     /// The credentials are valid but the account may not proceed yet (e.g. its
     /// email address is unverified) -> 403 Forbidden. Distinct from 401 so the
     /// SPA's "access token expired" auto-refresh logic never fires on it.
@@ -101,6 +107,39 @@ pub enum AppError {
     Internal(String),
 }
 
+/// Why a refresh was refused — the `code` of an [`AppError::RefreshRefused`] body. Installed
+/// apps branch on the strings, so they are a wire contract: never reword or reuse one. The
+/// messages are matched too, by the SPA (`stores/auth.ts`, the superseded one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshRefusal {
+    /// The request carried no token.
+    Missing,
+    /// Unknown, expired, revoked or reused: the session is over.
+    Invalid,
+    /// Already rotated, and its successor is still live: another request got there first.
+    Superseded,
+}
+
+impl RefreshRefusal {
+    /// The stable `code` string on the wire.
+    pub fn code(self) -> &'static str {
+        match self {
+            RefreshRefusal::Missing => "refresh_missing",
+            RefreshRefusal::Invalid => "refresh_invalid",
+            RefreshRefusal::Superseded => "refresh_superseded",
+        }
+    }
+
+    /// The human-readable message.
+    pub fn message(self) -> &'static str {
+        match self {
+            RefreshRefusal::Missing => "missing refresh token",
+            RefreshRefusal::Invalid => "invalid refresh token",
+            RefreshRefusal::Superseded => "refresh token superseded",
+        }
+    }
+}
+
 /// Why an otherwise-valid delegated credential was refused — the `code` of an
 /// [`AppError::CredentialRefused`] body. The strings are a wire contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +168,13 @@ impl IntoResponse for AppError {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "error": message, "code": reason.code() })),
+            )
+                .into_response();
+        }
+        if let AppError::RefreshRefused(reason) = &self {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": reason.message(), "code": reason.code() })),
             )
                 .into_response();
         }
@@ -169,6 +215,9 @@ impl IntoResponse for AppError {
                 "invalid email or password".to_string(),
             ),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
+            AppError::RefreshRefused(reason) => {
+                (StatusCode::UNAUTHORIZED, reason.message().to_string())
+            }
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
             AppError::CredentialRefused { message, .. } => (StatusCode::FORBIDDEN, message.clone()),
             AppError::NotFound(msg) | AppError::CodedNotFound { message: msg, .. } => {
