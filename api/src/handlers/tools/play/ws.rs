@@ -9,6 +9,11 @@
 //! good; no token at all is a **spectator**, which is a first-class thing here (a friend
 //! watching the game) and gets exactly the public view.
 //!
+//! `Origin` is deliberately not checked. That check defends a socket whose handshake is
+//! authenticated by a cookie, and this one reads no cookie: another site's page that opens it
+//! holds no seat token, so it is a spectator like anybody with the room code. The packaged app
+//! therefore connects from its own origin without being on `CORS_ALLOWED_ORIGINS`.
+//!
 //! Three properties this loop is responsible for, none of which the engine can enforce:
 //!
 //! - **Per-connection filtering.** A patch is computed per socket by

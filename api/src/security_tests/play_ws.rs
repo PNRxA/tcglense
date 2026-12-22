@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use futures_util::{SinkExt, StreamExt};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 use crate::entities::play_room;
 use crate::entities::prelude::PlayRoom;
@@ -302,6 +302,32 @@ async fn a_socket_with_a_seat_token_is_that_seat() {
     // The opening frame is built before this connection is registered, so presence shows up
     // on the next lobby push; what matters here is that the field exists and is a bool.
     assert!(me["connected"].is_boolean());
+}
+
+/// The packaged app's page origin isn't the site's, and browsers send `Origin` on a WebSocket
+/// handshake without any CORS check. The seat token in the first frame is the credential, so
+/// the origin neither helps nor hurts — nor needs to be on `CORS_ALLOWED_ORIGINS`.
+#[tokio::test]
+async fn a_foreign_origin_changes_nothing_about_who_the_socket_is() {
+    let app = test_app().await;
+    let (access, _) = register(&app, "host@example.com", PW).await;
+    let (code, token, seat) = open_table(&app, &access).await;
+    let served = serve(app).await;
+
+    for (seat_token, viewer) in [(Some(token.as_str()), json!(seat)), (None, Value::Null)] {
+        let mut request = format!("ws://{}/api/tools/mtg/play/rooms/{code}/ws", served.addr)
+            .into_client_request()
+            .expect("request");
+        request
+            .headers_mut()
+            .insert(ORIGIN, "capacitor://localhost".parse().expect("origin"));
+        let (socket, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("websocket upgrade");
+        let frame = Client { socket }.hello(seat_token).await;
+        assert_eq!(frame["type"], "lobby", "{frame:?}");
+        assert_eq!(frame["viewer_seat"], viewer, "{frame:?}");
+    }
 }
 
 #[tokio::test]

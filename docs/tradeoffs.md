@@ -57,6 +57,33 @@ catalog) is planned but not implemented.
   sharing rustls's provider and avoiding unused RSA dependencies. Don't enable a
   second provider or drop this one when bumping it.
 
+## Cross-origin access (CORS)
+
+- **Extra origins are opt-in and never get credentials.** The packaged mobile app is this SPA
+  loaded from `capacitor://localhost` (iOS) or `https://localhost` (Android), so its API calls
+  are cross-origin. `CORS_ALLOWED_ORIGINS` lets it read the REST API, but
+  `Access-Control-Allow-Credentials` goes to the Vite dev origin alone. That makes the grant
+  safe even though those origins aren't exclusive to our app (any Capacitor app shares them,
+  and `https://localhost` is whatever the user runs locally): the only ambient credential is
+  the refresh cookie, and without that header a browser discards the answer to any request that
+  carried it, so such a page can't turn a visitor's session into an access token. A bearer
+  token is not ambient — the page must already hold one, and whoever holds one needs no
+  browser. What is left to read anonymously is the public catalog, which `curl` reads too.
+  The consequence for the app: it must call with `credentials: 'omit'` (an `include` request
+  fails outright) and keep its own credential rather than rely on the cookie.
+- **Unset, the headers are the old constant.** Without the setting every response carries the
+  dev origin's headers whatever its `Origin`, exactly as before (a browser rejects them for any
+  other page). With it, the origin is matched per request, an unlisted one gets nothing, and
+  every answer carries `Vary: Origin` (the constant needs none). Cloudflare's default cache
+  key includes `Origin`, so an answer cached for the site isn't replayed to the app; a custom
+  cache key or another CDN must keep it. `PATCH` joins the allowed methods only with the setting on, since binders, leagues
+  and devices use it, and so does a 10-minute `Access-Control-Max-Age`: without one a browser
+  forgets a preflight after about 5 seconds, and most of the app's calls would pay a second
+  round trip on a phone's connection.
+- **The play socket needs no entry.** CORS doesn't apply to WebSockets, and the room socket
+  checks no `Origin`: its credential is the seat token in the first frame, never a cookie, so a
+  foreign page that opens it is only a spectator with the room code.
+
 ## Public API keys (issue #284)
 
 - **Same routes, not a new surface.** API keys authenticate the *existing*
@@ -1040,10 +1067,12 @@ page of its own). Two choices to keep:
   (the tool states it explicitly for such a rematch, since the core would otherwise inherit the
   source's — a 4-seat `pinwheel` on two players is a table the SPA never offers); a rematch that
   copies the seats keeps the earlier game's layout and rotations.
-- **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
-  (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
-  `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth
-  endpoints. Every client that matters calls server-side or
+- **No CORS on the MCP and OAuth client endpoints, so no browser-based clients.** Beyond the
+  app-wide Vite dev-origin allowance (`router::cors_layer` admits `http://localhost:5173` on
+  every route), nothing lets a page on another origin read them. `CORS_ALLOWED_ORIGINS` (the
+  packaged app's origins — see [Cross-origin access](#cross-origin-access-cors)) deliberately
+  skips `/api/mcp`, OAuth discovery, registration, token and revocation, so a page on any real
+  origin can't call those endpoints. Every client that matters calls server-side or
   natively (claude.ai and ChatGPT from their servers, Claude Code and the MCP Inspector's CLI
   mode or local proxy as native processes), and none of them sends cookies or needs a
   preflight answered. Opening CORS on the MCP and OAuth endpoints would add a cross-origin

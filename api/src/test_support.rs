@@ -31,6 +31,7 @@ pub(crate) fn test_config() -> Config {
         maintenance_mode: false,
         public_site_url: "https://tcglense.example".to_string(),
         min_app_version: None,
+        cors_allowed_origins: Vec::new(),
         data_dir: std::path::PathBuf::from("./data"),
         scryfall_user_agent: "TCGLense/test".to_string(),
         tcgcsv_user_agent: "TCGLense/test".to_string(),

@@ -480,8 +480,8 @@ seal; tools and wire shapes: `docs/api-contracts.md` § *MCP server*).
   is also reachable by just asking — the tools are the same.
 - **Browser-based clients are not supported.** There is no CORS for `/api/mcp` or the OAuth
   endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which admits
-  only `http://localhost:5173`, on every route), so an MCP client running in a web page on
-  any real origin that calls them directly is blocked by the browser (the loopback-`Origin` allowance below does
+  `http://localhost:5173` on every route; `CORS_ALLOWED_ORIGINS` doesn't apply to them), so an
+  MCP client running in a web page on any real origin that calls them directly is blocked by the browser (the loopback-`Origin` allowance below does
   not change that). To debug with the **MCP Inspector**, use its CLI mode or its local proxy
   (which call the endpoint server-side), not a direct browser connection.
 
@@ -528,6 +528,15 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   one to three dot-separated numbers such as `1.2.3` — anything else refuses to boot. Served as
   `/api/config`'s `min_app_version` so an older app can ask its user to update; the website
   ignores it and the API refuses no request on it),
+  `CORS_ALLOWED_ORIGINS` (unset; comma-separated extra origins whose pages may call the REST
+  API cross-origin, for the packaged mobile app: `capacitor://localhost,https://localhost`, plus
+  `http://localhost` for an Android build using the `http` scheme. They never get
+  `Access-Control-Allow-Credentials`, so the refresh cookie is useless to them, and they don't
+  apply to `/api/mcp` or the OAuth client endpoints. Each entry must be spelled exactly as a
+  browser sends it — `scheme://host[:port]`, lowercase, no trailing slash, path or default
+  port — and `*`, `null` or anything else refuses to boot. Unset = the CORS headers cover the
+  Vite dev origin only. Behind a CDN, keep `Origin` in the cache key (Cloudflare's default
+  does). Why: `docs/tradeoffs.md` § Cross-origin access),
   `RUST_LOG` (`info`; at `info` the image proxy still warns on an abnormal upstream
   refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
   snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's
