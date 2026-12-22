@@ -11,14 +11,20 @@ import {
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { ApiError, type LifeDevice } from '@/lib/api'
-import { useRenameLifeDeviceMutation } from '@/composables/lifeDeviceQueries'
+import { ApiError } from '@/lib/api'
+import type { RenameDeviceMutation } from '@/composables/pairedDeviceQueries'
 import { MAX_DEVICE_NAME } from '@/composables/useDevicePairing'
 
-const props = defineProps<{ device: LifeDevice }>()
+// Rename a paired device of any kind; the kind supplies its mutation, noun and note.
+const props = defineProps<{
+  device: { id: number; name: string }
+  noun: string
+  /** Where the name shows. */
+  note: string
+  rename: RenameDeviceMutation
+}>()
 const open = defineModel<boolean>('open', { default: false })
 
-const rename = useRenameLifeDeviceMutation()
 const name = ref('')
 const error = ref<string | null>(null)
 
@@ -35,17 +41,17 @@ const canSave = computed(
     trimmed.value.length > 0 &&
     trimmed.value.length <= MAX_DEVICE_NAME &&
     trimmed.value !== props.device.name &&
-    !rename.isPending.value,
+    !props.rename.isPending.value,
 )
 
 async function save() {
   if (!canSave.value) return
   error.value = null
   try {
-    await rename.mutateAsync({ id: props.device.id, name: trimmed.value })
+    await props.rename.mutateAsync({ id: props.device.id, name: trimmed.value })
     open.value = false
   } catch (err) {
-    error.value = err instanceof ApiError ? err.message : 'Could not rename the device.'
+    error.value = err instanceof ApiError ? err.message : `Could not rename the ${props.noun}.`
   }
 }
 </script>
@@ -53,15 +59,15 @@ async function save() {
 <template>
   <Dialog v-model:open="open">
     <DialogContent class="bg-background w-[min(92vw,26rem)] rounded-xl border p-6 shadow-xl">
-      <DialogTitle class="text-lg font-semibold">Rename life counter</DialogTitle>
+      <DialogTitle class="text-lg font-semibold">Rename {{ noun }}</DialogTitle>
       <DialogDescription class="text-muted-foreground mt-1 text-sm">
-        The name shows on this page.
+        {{ note }}
       </DialogDescription>
       <form class="mt-4 space-y-4" @submit.prevent="save">
         <div class="space-y-1.5">
-          <Label :for="`life-device-name-${device.id}`">Name</Label>
+          <Label :for="`device-name-${device.id}`">Name</Label>
           <Input
-            :id="`life-device-name-${device.id}`"
+            :id="`device-name-${device.id}`"
             v-model="name"
             :maxlength="MAX_DEVICE_NAME"
             autocomplete="off"

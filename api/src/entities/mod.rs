@@ -8,6 +8,7 @@ pub mod booster_config;
 pub mod booster_sheet;
 pub mod card;
 pub mod card_art_tag;
+pub mod card_display_state;
 pub mod card_fingerprint;
 pub mod card_oracle_tag;
 pub mod card_price_history;

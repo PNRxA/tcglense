@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Bell, Dices, KeyRound, LogIn, LogOut, Printer, Settings, User } from '@lucide/vue'
+import { Bell, Dices, KeyRound, LogIn, LogOut, Printer, Settings, Tablet, User } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { buttonVariants } from '@/components/ui/button'
 import {
@@ -12,7 +12,11 @@ import {
   NavigationMenuTrigger,
 } from '@/components/ui/navigation-menu'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useLifeDevicesEnabled, usePrintersEnabled } from '@/composables/usePublicConfig'
+import {
+  useCardDisplaysEnabled,
+  useLifeDevicesEnabled,
+  usePrintersEnabled,
+} from '@/composables/usePublicConfig'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -20,8 +24,9 @@ const route = useRoute()
 const router = useRouter()
 // Thermal printers are opt-in per deployment: link the page only where the server serves it.
 const printersEnabled = usePrintersEnabled()
-// …and so are life-counter devices.
+// …and so are life-counter devices and card displays.
 const lifeDevicesEnabled = useLifeDevicesEnabled()
+const cardDisplaysEnabled = useCardDisplaysEnabled()
 
 // Sign-in returns the user to wherever they were (via ?redirect=). On an auth page
 // itself, link plainly so the redirect never loops back to the login/register form —
@@ -117,6 +122,14 @@ async function onSignOut() {
                 <RouterLink to="/life-devices">
                   <Dices aria-hidden="true" />
                   Life counters
+                </RouterLink>
+              </NavigationMenuLink>
+            </li>
+            <li v-if="cardDisplaysEnabled">
+              <NavigationMenuLink as-child class="flex-row items-center gap-2 font-medium">
+                <RouterLink to="/card-displays">
+                  <Tablet aria-hidden="true" />
+                  Card displays
                 </RouterLink>
               </NavigationMenuLink>
             </li>

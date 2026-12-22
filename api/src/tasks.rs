@@ -168,7 +168,8 @@ fn spawn_maintenance(
 /// Bound the paired-device tables (`devices::prune`): dead pairings, token-less devices
 /// nobody can collect any more, expired queued jobs' rasters, day-old job rows, a life
 /// counter's day-old `change_id`s. A no-op on empty tables, so the 6-hourly maintenance runs
-/// it whatever the flags; while `PRINTERS_ENABLED` or `LIFE_DEVICES_ENABLED`
+/// it whatever the flags; while any device feature is on (`PRINTERS_ENABLED`,
+/// `LIFE_DEVICES_ENABLED`, `CARD_DISPLAYS_ENABLED`)
 /// [`spawn_device_maintenance`] also runs it every few minutes so queued rasters don't sit
 /// in the database for hours.
 async fn prune_devices(db: &DatabaseConnection) {
@@ -783,7 +784,10 @@ pub async fn start(state: &AppState, http: &Client) {
         state.user_rate_limiters.clone(),
     );
 
-    if state.config.printers_enabled || state.config.life_devices_enabled {
+    if state.config.printers_enabled
+        || state.config.life_devices_enabled
+        || state.config.card_displays_enabled
+    {
         spawn_device_maintenance(state.db.clone());
     }
 

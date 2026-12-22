@@ -1,5 +1,5 @@
 import { request } from './client'
-import { makeDevicePairingApi } from './devicePairing'
+import { makePairedDeviceApi } from './devicePairing'
 import type {
   PrintCardRequest,
   PrintCardResponse,
@@ -55,24 +55,20 @@ export function listPrinters(token: string): Promise<PrinterList> {
   return request<PrinterList>('/api/printers', { token })
 }
 
-// The printer's pairing calls: the shared device flow, rooted at `/api/printers`.
-const pairing = makeDevicePairingApi<Printer>('/api/printers')
+// The printer's pairing, rename and unpair calls: the shared device calls at `/api/printers`.
+const device = makePairedDeviceApi<Printer>('/api/printers')
 
 /** What a printer's pairing code would pair (generic 404 when unknown / expired / used). */
-export const previewPairing = pairing.previewPairing
+export const previewPairing = device.previewPairing
 
 /** Approve a printer's pairing code under a name; resolves to the new printer. */
-export const approvePairing = pairing.approvePairing
+export const approvePairing = device.approvePairing
 
 /** Rename a printer. */
-export function renamePrinter(token: string, id: number, name: string): Promise<Printer> {
-  return request<Printer>(`/api/printers/${id}`, { method: 'PATCH', token, body: { name } })
-}
+export const renamePrinter = device.rename
 
 /** Unpair a printer: its credential dies at once and its queue is dropped. */
-export function unpairPrinter(token: string, id: number): Promise<void> {
-  return request<void>(`/api/printers/${id}`, { method: 'DELETE', token })
-}
+export const unpairPrinter = device.unpair
 
 /** A printer's recent jobs, newest first (≤ 50). */
 export function listPrintJobs(token: string, printerId: number): Promise<PrintJobList> {

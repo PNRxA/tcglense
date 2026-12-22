@@ -3,6 +3,7 @@ mod alerts;
 mod analytics_cache;
 mod auth;
 mod captcha;
+mod card_displays;
 mod catalog;
 mod client_ip;
 mod collection_import;

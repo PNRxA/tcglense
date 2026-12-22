@@ -341,7 +341,12 @@ mod tests {
     async fn applies_and_rolls_back_on_sqlite() {
         let db = crate::test_support::migrated_memory_db().await;
         let manager = SchemaManager::new(&db);
-        // `m…104` hangs off the renamed table; take it down first, like the chain would.
+        // `m…105` and `m…104` hang off the renamed table; take them down first, like the chain
+        // would.
+        super::super::m20240101_000105_create_card_display_states::Migration
+            .down(&manager)
+            .await
+            .expect("down 105");
         super::super::m20240101_000104_create_life_device_changes::Migration
             .down(&manager)
             .await

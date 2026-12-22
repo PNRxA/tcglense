@@ -16,11 +16,6 @@ use crate::{
 /// The token is the device's whole authority: its owner's life-counter games, nothing else.
 pub struct LifeCounterDevice(pub paired_device::Model);
 
-/// The one rejection of a life-counter game route.
-pub fn unauthorized() -> AppError {
-    extractor::unauthorized(DeviceKind::LifeCounter)
-}
-
 impl FromRequestParts<AppState> for LifeCounterDevice {
     type Rejection = AppError;
 

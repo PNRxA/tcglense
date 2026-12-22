@@ -74,6 +74,7 @@ beforeEach(() => {
     mcp_url: null,
     printers_enabled: false,
     life_devices_enabled: false,
+    card_displays_enabled: false,
   })
   mocks.register.mockReset()
 })

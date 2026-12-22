@@ -15,7 +15,11 @@ use super::dto::{
     LifeChangeRequest, LifeChangeResponse, LifeDeviceTokenResponse,
 };
 use crate::{
-    devices::{DeviceKind, store},
+    devices::{
+        DeviceKind,
+        long_poll::{Look, long_poll},
+        store,
+    },
     error::AppError,
     extract::{JsonBody, Path, Query},
     handlers::{
@@ -29,10 +33,8 @@ use crate::{
         },
     },
     life_devices::{
-        DEFAULT_GAMES, DEVICE_GAME, MAX_DELTA, MAX_GAMES, MAX_PLAYER_COUNT, MAX_WAIT_SECS,
-        RECHECK_EVERY, changes,
-        extractor::{LifeCounterDevice, unauthorized},
-        view::DeviceGame,
+        DEFAULT_GAMES, DEVICE_GAME, MAX_DELTA, MAX_GAMES, MAX_PLAYER_COUNT, MAX_WAIT_SECS, changes,
+        extractor::LifeCounterDevice, view::DeviceGame,
     },
     state::AppState,
 };
@@ -154,44 +156,31 @@ pub async fn read_game(
 ) -> Result<Json<GameWaitResponse>, AppError> {
     store::stamp_seen(&state.db, DeviceKind::LifeCounter, device.id).await?;
     let wait = std::time::Duration::from_secs(query.wait.unwrap_or(0).min(MAX_WAIT_SECS));
-    let deadline = tokio::time::Instant::now() + wait;
     let game_signal = state.life_signals.handle(game_id);
-    let device_signal = state.device_signals.handle(device.id);
-    loop {
-        // Arm both wake-ups before looking, so a change between the look and the wait is
-        // never missed.
-        let game_woken = game_signal.notified();
-        tokio::pin!(game_woken);
-        game_woken.as_mut().enable();
-        let device_woken = device_signal.notified();
-        tokio::pin!(device_woken);
-        device_woken.as_mut().enable();
-
-        let game = device_game(&state, device.user_id, game_id).await?;
-        if query.since.as_deref() != Some(game.version.as_str()) {
-            return Ok(Json(GameWaitResponse {
-                changed: true,
-                game: Some(game),
-            }));
-        }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            return Ok(Json(GameWaitResponse {
-                changed: false,
-                game: None,
-            }));
-        }
-        let nap = (deadline - now).min(RECHECK_EVERY);
-        tokio::select! {
-            () = &mut game_woken => {}
-            () = &mut device_woken => {}
-            () = tokio::time::sleep(nap) => {}
-        }
-        // Unpaired (or swept by a password reset) while waiting: the token is dead.
-        if !store::exists(&state.db, DeviceKind::LifeCounter, device.id).await? {
-            return Err(unauthorized());
-        }
-    }
+    let since = query.since.as_deref();
+    let answer = long_poll(
+        &state,
+        DeviceKind::LifeCounter,
+        device.id,
+        Some(game_signal),
+        wait,
+        || async {
+            let game = device_game(&state, device.user_id, game_id).await?;
+            Ok(if since == Some(game.version.as_str()) {
+                Look::Unchanged(GameWaitResponse {
+                    changed: false,
+                    game: None,
+                })
+            } else {
+                Look::Ready(GameWaitResponse {
+                    changed: true,
+                    game: Some(game),
+                })
+            })
+        },
+    )
+    .await?;
+    Ok(Json(answer))
 }
 
 /// `POST /api/life-devices/device/games/{game_id}/players/{player_id}/life` — move one

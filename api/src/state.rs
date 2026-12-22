@@ -110,7 +110,8 @@ pub struct AppState {
     /// [`crate::handlers::tools::play::registry`].
     pub play: Arc<PlayRegistry>,
     /// The paired devices' long-poll wake-ups keyed by **device id** (`crate::devices::signals`):
-    /// an enqueue on this instance ends the target printer's `jobs/next?wait=` at once, and an
+    /// an enqueue on this instance ends the target printer's `jobs/next?wait=` at once, a card
+    /// sent or cleared the target card display's `state?wait=`, and an
     /// unpair or a password reset ends any kind's waiting poll. Empty unless a device feature
     /// is on.
     pub device_signals: Arc<crate::devices::signals::Signals>,

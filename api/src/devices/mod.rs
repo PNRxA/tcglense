@@ -1,6 +1,7 @@
 //! Paired physical devices, whatever they are: the machinery every **device kind** shares —
-//! a thermal printer (`crate::printers`, `PRINTERS_ENABLED`) and a table life counter
-//! (`crate::life_devices`, `LIFE_DEVICES_ENABLED`). One concern per file:
+//! a thermal printer (`crate::printers`, `PRINTERS_ENABLED`), a table life counter
+//! (`crate::life_devices`, `LIFE_DEVICES_ENABLED`) and an e-paper card display
+//! (`crate::card_displays`, `CARD_DISPLAYS_ENABLED`). One concern per file:
 //!
 //! * [`codes`] — the pairing code a person types (8 characters, 40 bits); pure.
 //! * [`pairing`] — the device-initiated pairing (device code flow): open, preview, approve,
@@ -10,7 +11,8 @@
 //!   `paired_devices` / `device_pairings` (pinned by a source scan below).
 //! * [`extractor`] — resolving a device route's bearer for one kind (each kind wraps it in
 //!   its own extractor).
-//! * [`signals`] — the in-process wake-ups behind every long poll.
+//! * [`signals`] — the in-process wake-ups behind every long poll; [`long_poll`] — the bounded
+//!   wait itself.
 //! * [`prune`] — the housekeeping pass (`tasks.rs`).
 //!
 //! A kind is a [`DeviceKind`] variant: its own token prefix, pairing page, per-account cap
@@ -21,6 +23,7 @@
 
 pub mod codes;
 pub mod extractor;
+pub mod long_poll;
 pub mod pairing;
 pub mod prune;
 pub mod signals;
@@ -35,16 +38,18 @@ use chrono::Duration;
 pub enum DeviceKind {
     Printer,
     LifeCounter,
+    CardDisplay,
 }
 
 impl DeviceKind {
-    pub const ALL: [DeviceKind; 2] = [Self::Printer, Self::LifeCounter];
+    pub const ALL: [DeviceKind; 3] = [Self::Printer, Self::LifeCounter, Self::CardDisplay];
 
     /// The stored `kind` value.
     pub fn slug(self) -> &'static str {
         match self {
             Self::Printer => "printer",
             Self::LifeCounter => "life_counter",
+            Self::CardDisplay => "card_display",
         }
     }
 
@@ -55,6 +60,8 @@ impl DeviceKind {
         match self {
             Self::Printer => "tcgp_",
             Self::LifeCounter => "tcgd_",
+            // e-paper.
+            Self::CardDisplay => "tcge_",
         }
     }
 
@@ -64,6 +71,7 @@ impl DeviceKind {
             Self::Printer => 5,
             // Room for one unit per seat of the largest table the life counter seats.
             Self::LifeCounter => 12,
+            Self::CardDisplay => 12,
         }
     }
 
@@ -72,6 +80,7 @@ impl DeviceKind {
         match self {
             Self::Printer => "/printers/pair",
             Self::LifeCounter => "/life-devices/pair",
+            Self::CardDisplay => "/card-displays/pair",
         }
     }
 
@@ -80,6 +89,7 @@ impl DeviceKind {
         match self {
             Self::Printer => "printer",
             Self::LifeCounter => "life counter",
+            Self::CardDisplay => "card display",
         }
     }
 }

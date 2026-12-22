@@ -9,6 +9,11 @@ export const LIFE_DEVICE_PAIRING_CODE_NOT_FOUND =
   'That code wasn’t found or has expired. Codes last about 10 minutes and work once. Get a ' +
   'fresh code from your life-counter device and enter it.'
 
+/** The card display's 404. */
+export const CARD_DISPLAY_PAIRING_CODE_NOT_FOUND =
+  'That code wasn’t found or has expired. Codes last about 10 minutes and work once. Get a ' +
+  'fresh code from your display — wake or restart it — and enter it.'
+
 /** Why a pairing preview/approval failed; `notFound` is the device kind's 404 wording. */
 export function devicePairingErrorMessage(error: unknown, notFound: string): string {
   if (error instanceof ApiError) {

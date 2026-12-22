@@ -116,6 +116,19 @@ pub(super) enum IpRoute {
     /// The signed-in life-counter pairing preview/approve (`/api/life-devices/pairing/…`):
     /// the printer's [`Self::PrinterClaim`] twin.
     LifeDeviceClaim,
+    /// A card display opening a pairing (`/api/card-displays/device/pair`,
+    /// `CARD_DISPLAYS_ENABLED`): the printer's [`Self::PrinterPair`] twin, a row per call.
+    CardDisplayPair,
+    /// A card display polling for its token (`/api/card-displays/device/token`): the
+    /// printer's [`Self::PrinterToken`] twin.
+    CardDisplayToken,
+    /// A paired card display's frame routes (`/api/card-displays/device/state` and
+    /// `…/frames/…`: the state poll, raster chunks, acks): the printer's
+    /// [`Self::PrinterDevice`] twin, and quieter — a display mostly sleeps.
+    CardDisplayDevice,
+    /// The signed-in card-display pairing preview/approve (`/api/card-displays/pairing/…`):
+    /// the printer's [`Self::PrinterClaim`] twin.
+    CardDisplayClaim,
 }
 
 impl IpRoute {
@@ -146,6 +159,11 @@ impl IpRoute {
             "/api/life-devices/pairing/preview" | "/api/life-devices/pairing/approve" => {
                 return Some(Self::LifeDeviceClaim);
             }
+            "/api/card-displays/device/pair" => return Some(Self::CardDisplayPair),
+            "/api/card-displays/device/token" => return Some(Self::CardDisplayToken),
+            "/api/card-displays/pairing/preview" | "/api/card-displays/pairing/approve" => {
+                return Some(Self::CardDisplayClaim);
+            }
             _ => {}
         }
         // Every other device route (the job long poll, raster, ack): one class.
@@ -155,6 +173,10 @@ impl IpRoute {
         // Every life-counter game route (list, start, read/poll, life delta): one class.
         if path.starts_with("/api/life-devices/device/") {
             return Some(Self::LifeDevice);
+        }
+        // Every card-display frame route (state, raster, ack): one class.
+        if path.starts_with("/api/card-displays/device/") {
+            return Some(Self::CardDisplayDevice);
         }
 
         if let Some(rest) = path.strip_prefix("/api/games/") {
@@ -255,6 +277,11 @@ impl IpRoute {
             // a burst beside its long poll; room for several devices behind one NAT.
             Self::LifeDevice => Quota::per_minute(nonzero!(600u32)),
             Self::LifeDeviceClaim => Quota::per_minute(nonzero!(30u32)),
+            // The printer's four quotas, for the same reasons.
+            Self::CardDisplayPair => Quota::per_minute(nonzero!(10u32)),
+            Self::CardDisplayToken => Quota::per_minute(nonzero!(120u32)),
+            Self::CardDisplayDevice => Quota::per_minute(nonzero!(300u32)),
+            Self::CardDisplayClaim => Quota::per_minute(nonzero!(30u32)),
         }
     }
 
@@ -281,6 +308,10 @@ impl IpRoute {
             Self::LifeDeviceToken => "life_device_token",
             Self::LifeDevice => "life_device",
             Self::LifeDeviceClaim => "life_device_claim",
+            Self::CardDisplayPair => "card_display_pair",
+            Self::CardDisplayToken => "card_display_token",
+            Self::CardDisplayDevice => "card_display_device",
+            Self::CardDisplayClaim => "card_display_claim",
         }
     }
 }
@@ -308,6 +339,10 @@ pub struct RateLimiters {
     life_device_token: KeyedLimiter,
     life_device: KeyedLimiter,
     life_device_claim: KeyedLimiter,
+    card_display_pair: KeyedLimiter,
+    card_display_token: KeyedLimiter,
+    card_display_device: KeyedLimiter,
+    card_display_claim: KeyedLimiter,
     clock: DefaultClock,
 }
 
@@ -336,6 +371,10 @@ impl Default for RateLimiters {
             life_device_token: RateLimiter::keyed(IpRoute::LifeDeviceToken.quota()),
             life_device: RateLimiter::keyed(IpRoute::LifeDevice.quota()),
             life_device_claim: RateLimiter::keyed(IpRoute::LifeDeviceClaim.quota()),
+            card_display_pair: RateLimiter::keyed(IpRoute::CardDisplayPair.quota()),
+            card_display_token: RateLimiter::keyed(IpRoute::CardDisplayToken.quota()),
+            card_display_device: RateLimiter::keyed(IpRoute::CardDisplayDevice.quota()),
+            card_display_claim: RateLimiter::keyed(IpRoute::CardDisplayClaim.quota()),
             clock: DefaultClock::default(),
         }
     }
@@ -363,6 +402,10 @@ impl RateLimiters {
             IpRoute::LifeDeviceToken => &self.life_device_token,
             IpRoute::LifeDevice => &self.life_device,
             IpRoute::LifeDeviceClaim => &self.life_device_claim,
+            IpRoute::CardDisplayPair => &self.card_display_pair,
+            IpRoute::CardDisplayToken => &self.card_display_token,
+            IpRoute::CardDisplayDevice => &self.card_display_device,
+            IpRoute::CardDisplayClaim => &self.card_display_claim,
         }
     }
 
@@ -400,6 +443,10 @@ impl RateLimiters {
         self.life_device_token.retain_recent();
         self.life_device.retain_recent();
         self.life_device_claim.retain_recent();
+        self.card_display_pair.retain_recent();
+        self.card_display_token.retain_recent();
+        self.card_display_device.retain_recent();
+        self.card_display_claim.retain_recent();
     }
 }
 
@@ -571,6 +618,64 @@ mod tests {
             assert_eq!(IpRoute::from_path(claim), Some(IpRoute::PrinterClaim));
         }
         for per_user_only in ["/api/printers", "/api/printers/3", "/api/printers/3/jobs"] {
+            assert_eq!(IpRoute::from_path(per_user_only), None, "{per_user_only}");
+        }
+
+        // The card displays mirror the printer's classes too.
+        for (path, route, class, per_minute) in [
+            (
+                "/api/card-displays/device/pair",
+                IpRoute::CardDisplayPair,
+                "card_display_pair",
+                10,
+            ),
+            (
+                "/api/card-displays/device/token",
+                IpRoute::CardDisplayToken,
+                "card_display_token",
+                120,
+            ),
+            (
+                "/api/card-displays/device/state",
+                IpRoute::CardDisplayDevice,
+                "card_display_device",
+                300,
+            ),
+            (
+                "/api/card-displays/device/frames/41ab/raster",
+                IpRoute::CardDisplayDevice,
+                "card_display_device",
+                300,
+            ),
+            (
+                "/api/card-displays/device/frames/41ab/ack",
+                IpRoute::CardDisplayDevice,
+                "card_display_device",
+                300,
+            ),
+            (
+                "/api/card-displays/pairing/preview",
+                IpRoute::CardDisplayClaim,
+                "card_display_claim",
+                30,
+            ),
+            (
+                "/api/card-displays/pairing/approve",
+                IpRoute::CardDisplayClaim,
+                "card_display_claim",
+                30,
+            ),
+        ] {
+            assert_eq!(IpRoute::from_path(path), Some(route), "{path}");
+            assert_eq!(route.class(), class);
+            assert_eq!(route.quota().burst_size().get(), per_minute, "{class}");
+        }
+        for per_user_only in [
+            "/api/card-displays",
+            "/api/card-displays/3",
+            "/api/card-displays/3/card",
+            "/api/card-displays/3/preview",
+        ] {
             assert_eq!(IpRoute::from_path(per_user_only), None, "{per_user_only}");
         }
 

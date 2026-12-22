@@ -100,6 +100,52 @@ pub(crate) async fn card_art_crop(
         .ok()
 }
 
+/// The image a card display shows (`crate::card_displays`): one whole card face, resolved to
+/// its provider URL. The URL carries the provider's image version, so it names the pixels wanted;
+/// the bytes fetched for it may still be an older copy ([`CachedImage::stale`]).
+pub(crate) struct CardFaceImage {
+    size: &'static str,
+    cache_key: String,
+    source_url: String,
+}
+
+impl CardFaceImage {
+    pub(crate) fn source_url(&self) -> &str {
+        &self.source_url
+    }
+}
+
+/// The stored whole-card sizes, best source for a card-sized panel first (`png` is last of the
+/// big ones: the provider is retiring its hotlinking).
+const FACE_IMAGE_SIZES: [&str; 4] = ["large", "normal", "png", "small"];
+
+/// The best whole-card image of `card`'s `face` (`None` = the card's own, or its front face's),
+/// without fetching anything; `None` when the card has none (or none on the allow-list).
+pub(crate) fn card_face_image(card: &card::Model, face: Option<usize>) -> Option<CardFaceImage> {
+    FACE_IMAGE_SIZES.into_iter().find_map(|size| {
+        let (source_url, cache_key) =
+            resolve_card_source(card, &card.external_id, face, size).ok()?;
+        Some(CardFaceImage {
+            size,
+            cache_key,
+            source_url,
+        })
+    })
+}
+
+/// Fetch a resolved [`CardFaceImage`] through the same lazy cache a live image view uses — one
+/// on-demand card at a time, never a bulk path.
+pub(crate) async fn fetch_card_face_image(
+    state: &AppState,
+    game: &str,
+    image: &CardFaceImage,
+) -> Result<CachedImage, ImageError> {
+    state
+        .images
+        .get(game, image.size, &image.cache_key, &image.source_url)
+        .await
+}
+
 /// Resolve the upstream URL (and a stable cache key) for the requested face/size and serve
 /// it through the image cache.
 async fn fetch_card_image(

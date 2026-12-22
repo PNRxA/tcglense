@@ -15,7 +15,6 @@ import {
   testPrint,
   unpairPrinter,
   type ApiError,
-  type PairingPreview,
   type PrintCardResponse,
   type PrintPreview,
   type Printer,
@@ -26,6 +25,7 @@ import {
   type SlipRequest,
 } from '@/lib/api'
 import { useAuthedMutation, useAuthedQuery } from '@/lib/queries'
+import { makePairedDeviceQueries } from '@/composables/pairedDeviceQueries'
 import { usePrintersEnabled } from '@/composables/usePublicConfig'
 
 // ---------- Thermal-printer query + mutation composables ----------
@@ -92,28 +92,6 @@ export function usePrintJobsQuery(printerId: MaybeRefOrGetter<number>) {
       query.state.data?.jobs.some(isLiveJob) ? 4_000 : 30_000,
   }
   return useAuthedQuery<PrintJobList>(options)
-}
-
-/**
- * What a pairing code would pair. A POST on the wire, but a pure read in effect, so it is a
- * query keyed by the code: it runs as soon as a well-formed code is present (from `?code=` or
- * typed) and never caches past the page (`gcTime: 0` — a code is single-use and short-lived).
- */
-export function usePairingPreviewQuery(
-  code: MaybeRefOrGetter<string>,
-  enabled: MaybeRefOrGetter<boolean>,
-) {
-  const printersEnabled = usePrintersEnabled()
-  const options = {
-    queryKey: ['printer-pairing', code] as const,
-    queryFn: (token: string) => previewPairing(token, toValue(code)),
-    staleTime: 0,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
-    enabled: computed(() => printersEnabled.value && toValue(enabled)),
-  }
-  return useAuthedQuery<PairingPreview>(options)
 }
 
 /**
@@ -189,47 +167,24 @@ export function useSlipPreviewQuery(
 
 // ----- Mutations -----
 
-export interface ApprovePairingVars {
-  code: string
-  name: string
-}
+const device = makePairedDeviceQueries<Printer>({
+  listKey: PRINTERS_KEY,
+  pairingKey: 'printer-pairing',
+  useEnabled: usePrintersEnabled,
+  api: {
+    previewPairing,
+    approvePairing,
+    rename: renamePrinter,
+    unpair: unpairPrinter,
+  },
+  afterUnpair: (qc, id) => qc.removeQueries({ queryKey: jobsKey(id) }),
+})
 
-export function useApprovePairingMutation() {
-  const qc = useQueryClient()
-  const options = {
-    mutationFn: (token: string, vars: ApprovePairingVars) =>
-      approvePairing(token, vars.code, vars.name),
-    onSettled: () => qc.invalidateQueries({ queryKey: PRINTERS_KEY }),
-  }
-  return useAuthedMutation<Printer, ApprovePairingVars>(options)
-}
-
-export interface RenamePrinterVars {
-  id: number
-  name: string
-}
-
-export function useRenamePrinterMutation() {
-  const qc = useQueryClient()
-  const options = {
-    mutationFn: (token: string, vars: RenamePrinterVars) =>
-      renamePrinter(token, vars.id, vars.name),
-    onSettled: () => qc.invalidateQueries({ queryKey: PRINTERS_KEY, exact: true }),
-  }
-  return useAuthedMutation<Printer, RenamePrinterVars>(options)
-}
-
-export function useUnpairPrinterMutation() {
-  const qc = useQueryClient()
-  const options = {
-    mutationFn: (token: string, id: number) => unpairPrinter(token, id),
-    onSettled: (_d: void | undefined, _e: ApiError | null, id: number) => {
-      qc.removeQueries({ queryKey: jobsKey(id) })
-      qc.invalidateQueries({ queryKey: PRINTERS_KEY, exact: true })
-    },
-  }
-  return useAuthedMutation<void, number>(options)
-}
+/** The pairing, rename and unpair hooks every device kind shares. */
+export const usePairingPreviewQuery = device.usePairingPreview
+export const useApprovePairingMutation = device.useApprove
+export const useRenamePrinterMutation = device.useRename
+export const useUnpairPrinterMutation = device.useUnpair
 
 export interface PrintCardVars {
   printerId: number

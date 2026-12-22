@@ -1189,7 +1189,8 @@ calls made, and what each costs:
   `paired_devices` and `printer_pairings` became `device_pairings` (`printer_id` →
   `device_id`), each with a `kind` column; existing rows are `printer`. Renaming kept every id,
   so a printer's `printer_id` on the wire, its jobs' foreign key and its token survived with no
-  data copy, and a third kind (a ticker, #854) is an enum variant, not a migration. Sibling
+  data copy, and a third kind is an enum variant, not another rename ([card displays](#card-displays)
+  became it, adding only a table for their own state). Sibling
   `life_devices` / `life_device_pairings` tables would have duplicated the whole pairing
   machinery or forced it generic over two entity types. The cost: every query must name its
   kind, or a printer list shows a life counter and a life token resolves on a printer route —
@@ -1241,6 +1242,57 @@ calls made, and what each costs:
   it now re-reads every 5 s — only when devices are enabled on the server, the page is visible,
   the game is active and no tap is pending or committing, and each commit cancels a read in
   flight first. Off by default, so a deployment without devices pays nothing.
+
+## Card displays
+
+`CARD_DISPLAYS_ENABLED` pairs an e-paper device (the reference hardware is the Xteink X3 / X4 /
+X4 Pro e-readers) to an account and shows it the card the user last sent. It is the third
+**paired-device kind** (rules in `invariants.md` § Card displays, wire contract in
+`api-contracts.md`). The calls made, and what each costs:
+
+- **Latest wins, not a job queue.** The printer's queue exists because paper can't be undone:
+  every job matters, must print at most once and must never print late. A display is the opposite —
+  only the last card matters, drawing it twice is harmless, and "late" is the normal case, since a
+  battery device sleeps for minutes to hours. A queue would make it wake up and flip through every
+  card sent in between, and a TTL would leave it showing nothing at all. So there is one row per
+  display and a version the device compares: no claim, no expiry, no states to get stuck in, and a
+  lost response is fixed by asking again. The cost: no history, and two cards sent close together
+  may show only the second — which is the point.
+- **The intent is stored, not the pixels.** The row says which card; the raster is rendered when
+  the device (or a preview) asks. Rendering at send time would need the panel's shape before the
+  display has ever reported one, would go stale on a new panel report or renderer fix, and would
+  put tens of kilobytes per display in the database for a card that may be replaced before anyone
+  fetches it. The cost: the fetch pays for the render (a few tens of milliseconds, memoised, so
+  chunked reads and a preview share one), and a provider hiccup surfaces at fetch time as a `503`
+  rather than at send time. The device keeps its old image and retries on its next wake.
+- **The device reports its panel.** Width, height, grey depth and rotation come on every state
+  poll instead of a model table on the server or a setting on the page: the firmware is the only
+  party that knows its own framebuffer, a new board needs no server release, and flipping the
+  device's orientation simply yields a new version. The raster is in the panel's native scan
+  order so a microcontroller copies bytes instead of rotating a framebuffer it may not have the
+  RAM to hold twice. The bounds (1600 a side, a million pixels) cap what one poll can make the
+  server allocate.
+- **The version digests the whole answer.** Any input that changes the pixels the display should
+  hold — the revision, the panel, the renderer — changes it, with nothing to bump by hand and the
+  same result on every instance. The revision is in there so that sending the same card again
+  forces a redraw (the way out of a smeared refresh). The provider re-publishing an image is
+  deliberately not: a display redrawing itself, flashing, because a scan was re-uploaded is a
+  worse surprise than an old scan.
+- **Session-only, no MCP tool (v1).** Sending a card is harmless, but every route a delegated
+  credential reaches needs consent wording, OpenAPI and rate-class decisions, and the feature
+  earns those once the hardware loop is proven. A later API or MCP door is additive: the core
+  (`states::set_card`) doesn't change.
+- **The whole card, dithered — no text layout.** The printer re-sets a card as text because
+  384 dots of receipt turn the rules text to mush; an e-reader has enough pixels to show the card
+  itself. So a card with no image has nothing to show, and is refused at the send (`no_image`)
+  rather than given a second layout engine for a rare case.
+- **Floyd–Steinberg here, Atkinson on the printer.** Atkinson throws away a quarter of the error,
+  which suits a thermal head that bleeds, and is defined for two levels. A display wants its
+  mid-greys kept, and the same ditherer at 1 and 2 bits; one multi-level Floyd–Steinberg does both.
+  Decoding, resampling, the levels stretch, the render pool and its limit are the printer's.
+- **`next_check_seconds` is the server's, 15 minutes.** Every wake costs the device a Wi-Fi
+  association; the server can lengthen or shorten that later without a firmware release. Anyone
+  who wants the card now presses the device's button, which long-polls for a couple of minutes.
 
 ## Rate limiting & anti-abuse
 

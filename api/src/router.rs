@@ -41,6 +41,23 @@ use crate::{
             conditional_request_layer, no_store_layer, public_cache_layer,
             public_holdings_cache_layer,
         },
+        card_displays::{
+            MAX_CARD_DISPLAY_REQUEST_BYTES,
+            card::{
+                clear_card as clear_display_card, preview_card as preview_display_card,
+                send_card as send_display_card,
+            },
+            device::{
+                ack_frame as card_display_ack, frame_raster as card_display_raster,
+                pair as card_display_pair, state as card_display_state,
+                token as card_display_token,
+            },
+            manage::{list_card_displays, rename_card_display, unpair_card_display},
+            pairing::{
+                approve_pairing as approve_card_display_pairing,
+                preview_pairing as preview_card_display_pairing,
+            },
+        },
         catalog::{
             artist_stats, card_art_tags, card_combos, card_image, card_names, card_oracle_tags,
             card_prices, card_prints, card_rulings, card_sealed, export_cards, export_set_cards,
@@ -951,6 +968,41 @@ pub fn build_router(state: AppState) -> Router {
         private
     };
 
+    // The signed-in user's half of the card displays (`CARD_DISPLAYS_ENABLED`, see
+    // `handlers::card_displays`): list, pairing preview/approve, rename/unpair, send/clear a
+    // card and the raster preview — every one `SessionUser` (v1: no delegated credential
+    // reaches a display). They join this group for the per-user limiter (the preview in the
+    // Analytics class, the rest General) and `no-store`; the pairing pair also has its own
+    // per-IP class (`IpRoute::CardDisplayClaim`). Not registered at all when off.
+    let private = if state.config.card_displays_enabled {
+        let small = || DefaultBodyLimit::max(MAX_CARD_DISPLAY_REQUEST_BYTES);
+        private
+            .route("/api/card-displays", get(list_card_displays))
+            .route(
+                "/api/card-displays/pairing/preview",
+                post(preview_card_display_pairing).layer(small()),
+            )
+            .route(
+                "/api/card-displays/pairing/approve",
+                post(approve_card_display_pairing).layer(small()),
+            )
+            .route(
+                "/api/card-displays/{id}",
+                patch(rename_card_display)
+                    .layer(small())
+                    .delete(unpair_card_display),
+            )
+            .route(
+                "/api/card-displays/{id}/card",
+                put(send_display_card)
+                    .layer(small())
+                    .delete(clear_display_card),
+            )
+            .route("/api/card-displays/{id}/preview", get(preview_display_card))
+    } else {
+        private
+    };
+
     let private = private
         // Rate limiting, two complementary middlewares (each picks a quota by path
         // and no-ops for the rest): per-IP for the unauthenticated auth endpoints,
@@ -1542,6 +1594,41 @@ pub fn build_router(state: AppState) -> Router {
             ))
             .layer(map_response(no_store_layer));
         app = app.merge(life_device);
+    }
+
+    // The card-display device protocol (`CARD_DISPLAYS_ENABLED`, off by default — see
+    // `handlers::card_displays::device` and `docs/api-contracts.md`): opening a pairing and
+    // polling for its token (unauthenticated), then the state long poll, the raster read and
+    // the ack (`CardDisplayDevice` — a `tcge_` bearer and nothing else). Per-IP limited by
+    // their own classes (`IpRoute::CardDisplayPair` / `CardDisplayToken` /
+    // `CardDisplayDevice`) and outside the per-user limiter, like the other kinds'.
+    // `no-store`; small bodies.
+    if state.config.card_displays_enabled {
+        let small = || DefaultBodyLimit::max(MAX_CARD_DISPLAY_REQUEST_BYTES);
+        let card_display = Router::new()
+            .route(
+                "/api/card-displays/device/pair",
+                post(card_display_pair).layer(small()),
+            )
+            .route(
+                "/api/card-displays/device/token",
+                post(card_display_token).layer(small()),
+            )
+            .route("/api/card-displays/device/state", get(card_display_state))
+            .route(
+                "/api/card-displays/device/frames/{version}/raster",
+                get(card_display_raster),
+            )
+            .route(
+                "/api/card-displays/device/frames/{version}/ack",
+                post(card_display_ack).layer(small()),
+            )
+            .layer(from_fn_with_state(
+                state.clone(),
+                crate::ratelimit::rate_limit,
+            ))
+            .layer(map_response(no_store_layer));
+        app = app.merge(card_display);
     }
 
     // The remote MCP server (`MCP_ENABLED`, off by default — `crate::mcp`): one route, the

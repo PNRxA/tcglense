@@ -27,7 +27,7 @@ export interface DevicePairingKind<Device> {
 // The engine of a `/<kind>/pair` page: the code comes from `?code=` (the device's QR) or is
 // typed; either way it is normalised (case, dashes, spaces), previewed as soon as it is
 // well-formed, and approved under a name. The code is mirrored back into the URL so a reload
-// keeps it. Shared by every paired-device kind (printers, life counters).
+// keeps it. Shared by every paired-device kind (printers, life counters, card displays).
 export function useDevicePairing<Device>(kind: DevicePairingKind<Device>) {
   const route = useRoute()
   const router = useRouter()

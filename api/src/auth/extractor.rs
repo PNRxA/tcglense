@@ -63,7 +63,8 @@ pub(crate) async fn resolve_principal(
     let token = bearer_token(&parts.headers)
         .ok_or_else(|| AppError::Unauthorized("malformed authorization header".to_string()))?;
 
-    // A paired device's token (a printer's `tcgp_`, a life counter's `tcgd_`) is accepted
+    // A paired device's token (a printer's `tcgp_`, a life counter's `tcgd_`, a card
+    // display's `tcge_`) is accepted
     // by its own kind's device routes alone (`crate::devices::extractor`): here it is a
     // plain 401 before any lookup or JWT decode, whether the feature is enabled or not.
     if crate::devices::is_device_token(token) {

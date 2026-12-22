@@ -672,6 +672,17 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   none of those routes exist and a `tcgd_` bearer is a plain 401. Wire contract:
   `docs/api-contracts.md` § *Life-counter devices API contract*; rules: `docs/invariants.md`
   § Life-counter devices),
+  `CARD_DISPLAYS_ENABLED` (`false`; turn on **card displays** — an e-paper device such as an
+  Xteink X3 / X4 / X4 Pro e-reader running the `PNRxA/tcglense-card-display-firmware` firmware,
+  paired to an account with a code it shows, which then shows the card its owner last sent it.
+  Adds the `/api/card-displays…` routes (all session-only, all out of the OpenAPI spec) and the
+  device protocol under `/api/card-displays/device/…` (the device's `tcge_` token is accepted
+  there and nowhere else); the pairing link the device shows is
+  `PUBLIC_SITE_URL/card-displays/pair?code=…`, so set that to the real public origin. A frame
+  fetches the card's image through the image cache (like a card page view) and renders on the
+  API's blocking pool, under the printers' render limit. Off = none of those routes exist and a
+  `tcge_` bearer is a plain 401. Wire contract: `docs/api-contracts.md` § *Card displays API
+  contract*; rules: `docs/invariants.md` § Card displays),
   `FINGERPRINT_IMPORT_ENABLED` (`true`; a self-host imports the prebuilt fingerprint index
   from the mirror at `DATASET_MIRROR_URL` (which must have `MIRROR_ENABLED=true`) so its
   scanner works with **zero** image fetches. On by default; ignored when

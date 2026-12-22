@@ -1,6 +1,8 @@
 //! Housekeeping for the device tables, run from `tasks.rs`: every maintenance tick
-//! (whatever the flags — it is a no-op on empty tables) and, while `PRINTERS_ENABLED` or
-//! `LIFE_DEVICES_ENABLED`, on its own short period so queued rasters don't linger for hours.
+//! (whatever the flags — it is a no-op on empty tables) and, while any device feature is on
+//! (`PRINTERS_ENABLED`, `LIFE_DEVICES_ENABLED`, `CARD_DISPLAYS_ENABLED`), on its own short
+//! period so queued rasters don't linger for hours. A card display's state has no pass of its
+//! own: one row per display, gone with it.
 //!
 //! The pass only bounds storage — nothing here is load-bearing for correctness: every rule
 //! it applies (a pairing's expiry, a job's TTL, a `change_id`'s 24 h memory) is also
