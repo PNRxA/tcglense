@@ -14,8 +14,20 @@
 //!   verifier) for a normal session — an access token + the refresh cookie —
 //!   identical to what [`crate::handlers::auth::login`] returns, so the CLI gets a
 //!   refreshable session it can silently keep alive.
+//!
+//! **The app lane.** The packaged mobile app signs in the same way through the system browser,
+//! with a callback of its own instead of a loopback listener. It exists only for the exact URIs
+//! in `APP_AUTH_REDIRECT_URIS` ([`crate::auth::app_redirect`]): `authorize` takes the
+//! `redirect_uri`, checks it and binds the code to it; `token` must repeat it, and then answers
+//! the refresh token in the body with no cookie ([`crate::handlers::app_session`]). A request
+//! that names no `redirect_uri` is the CLI's, unchanged.
 
-use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
+use axum::{
+    Json,
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +42,7 @@ use crate::{
     entities::prelude::User,
     error::AppError,
     extract::JsonBody,
-    handlers::auth::AuthResponse,
+    handlers::{app_session::AppSessionResponse, auth::AuthResponse},
     state::AppState,
 };
 use sea_orm::EntityTrait;
@@ -55,6 +67,10 @@ pub struct CliAuthorizeRequest {
     /// Optional human label for the device/CLI, shown for the user's awareness.
     #[serde(default)]
     pub client_name: Option<String>,
+    /// The packaged app's callback: an exact `APP_AUTH_REDIRECT_URIS` entry. Absent for the
+    /// CLI, whose loopback target only the page knows.
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
 }
 
 /// The one-time code the SPA relays to the CLI via the loopback redirect. Never a
@@ -74,6 +90,9 @@ pub struct CliAuthorizeResponse {
 pub struct CliTokenRequest {
     pub code: String,
     pub code_verifier: String,
+    /// Required, and equal to the authorized one, for a code bound to an app callback.
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
 }
 
 // ---------- Handlers ----------
@@ -84,6 +103,9 @@ pub struct CliTokenRequest {
 /// PKCE challenge. `SessionUser`, so an API key can't authorize a new device (a
 /// leaked key must not be able to bootstrap a full session — the same rule as
 /// API-key management). Returns `201` with the code and its lifetime.
+///
+/// A `redirect_uri` that isn't on the allowlist — any at all while it is empty — is a `422`,
+/// never ignored: minting a CLI code for it would send a code somewhere the server didn't check.
 pub async fn cli_authorize(
     State(state): State<AppState>,
     SessionUser(user): SessionUser,
@@ -94,6 +116,12 @@ pub async fn cli_authorize(
         return Err(AppError::Validation(
             "code_challenge must be the SHA-256 hex (64 hex characters) of the verifier"
                 .to_string(),
+        ));
+    }
+    let redirect_uri = payload.redirect_uri.as_deref();
+    if redirect_uri.is_some_and(|uri| !is_app_callback(&state, uri)) {
+        return Err(AppError::Validation(
+            "redirect_uri is not a sign-in callback this server allows".to_string(),
         ));
     }
     let client_name = payload
@@ -109,6 +137,7 @@ pub async fn cli_authorize(
         user.session_version,
         &challenge,
         client_name.as_deref(),
+        redirect_uri,
     )
     .await?;
 
@@ -121,6 +150,15 @@ pub async fn cli_authorize(
     ))
 }
 
+/// Whether `uri` is, character for character, a configured app callback.
+fn is_app_callback(state: &AppState, uri: &str) -> bool {
+    state
+        .config
+        .app_auth_redirect_uris
+        .iter()
+        .any(|allowed| allowed == uri)
+}
+
 /// `POST /api/auth/cli/token`
 ///
 /// Exchange a one-time code + its PKCE verifier for a session. Unauthenticated —
@@ -129,11 +167,15 @@ pub async fn cli_authorize(
 /// refresh token, so the CLI holds a refreshable session. A bad / expired /
 /// already-spent code, or a verifier that doesn't match the challenge, is a
 /// generic `401`.
+///
+/// A code bound to an app callback must come back with the same `redirect_uri` (a mismatch is
+/// the same `401`, and spends the code) and answers the refresh token in the body instead of a
+/// cookie. With no callback configured the field is ignored and such a code is worthless.
 pub async fn cli_token(
     State(state): State<AppState>,
     jar: CookieJar,
     JsonBody(payload): JsonBody<CliTokenRequest>,
-) -> Result<impl IntoResponse, AppError> {
+) -> Result<Response, AppError> {
     let code = payload.code.trim();
     if code.is_empty()
         || payload.code_verifier.is_empty()
@@ -144,7 +186,21 @@ pub async fn cli_token(
         ));
     }
 
-    let claim = consume_code(&state.db, code, &payload.code_verifier).await?;
+    let redirect_uri = payload
+        .redirect_uri
+        .as_deref()
+        .filter(|_| state.config.app_sign_in_enabled());
+    let claim = consume_code(&state.db, code, &payload.code_verifier, redirect_uri).await?;
+    // A callback removed from the setting stops working at once, codes in flight included.
+    let to_app = match claim.redirect_uri.as_deref() {
+        None => false,
+        Some(uri) if is_app_callback(&state, uri) => true,
+        Some(_) => {
+            return Err(AppError::Unauthorized(
+                "invalid or expired code".to_string(),
+            ));
+        }
+    };
 
     // Mint a session exactly like `login`. Loading the user and re-checking the
     // generation (plus `issue_refresh_token`'s own atomic generation check) means a
@@ -168,6 +224,14 @@ pub async fn cli_token(
         state.config.refresh_token_expiry_days,
     )
     .await?;
+    if to_app {
+        return Ok(Json(AppSessionResponse {
+            access_token,
+            refresh_token: refresh_plaintext,
+            user: user.into(),
+        })
+        .into_response());
+    }
     let jar = jar.add(build_refresh_cookie(refresh_plaintext, &state.config));
 
     Ok((
@@ -177,5 +241,6 @@ pub async fn cli_token(
             access_token,
             user: user.into(),
         }),
-    ))
+    )
+        .into_response())
 }

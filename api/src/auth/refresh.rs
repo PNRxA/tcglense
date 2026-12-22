@@ -19,7 +19,7 @@ use crate::{
         prelude::{RefreshToken, User},
         refresh_token, user,
     },
-    error::AppError,
+    error::{AppError, RefreshRefusal},
 };
 
 /// A successful rotation carries the new cookie plaintext and the owning user.
@@ -175,7 +175,7 @@ pub async fn rotate(
     // This is only an owner hint so the transaction's first statement can be the
     // per-user write lock. The token is re-read after that lock.
     let Some(owner_hint) = find_by_hash(db, &token_hash).await? else {
-        return Err(AppError::Unauthorized("invalid refresh token".to_string()));
+        return Err(AppError::RefreshRefused(RefreshRefusal::Invalid));
     };
 
     let txn = db.begin().await?;
@@ -184,9 +184,7 @@ pub async fn rotate(
     txn.commit().await?;
     match decision {
         RotateDecision::Outcome(outcome) => Ok(outcome),
-        RotateDecision::Rejected => {
-            Err(AppError::Unauthorized("invalid refresh token".to_string()))
-        }
+        RotateDecision::Rejected => Err(AppError::RefreshRefused(RefreshRefusal::Invalid)),
     }
 }
 
@@ -419,7 +417,10 @@ mod tests {
     async fn rotate_unknown_token_is_unauthorized() {
         let db = setup_db().await;
         let err = rotate(&db, "not-a-real-token", 30).await.unwrap_err();
-        assert!(matches!(err, AppError::Unauthorized(_)));
+        assert!(matches!(
+            err,
+            AppError::RefreshRefused(RefreshRefusal::Invalid)
+        ));
     }
 
     #[tokio::test]
@@ -430,7 +431,10 @@ mod tests {
             .await
             .expect("issue");
         let err = rotate(&db, &expired, 30).await.unwrap_err();
-        assert!(matches!(err, AppError::Unauthorized(_)));
+        assert!(matches!(
+            err,
+            AppError::RefreshRefused(RefreshRefusal::Invalid)
+        ));
         assert!(find_row(&db, &expired).await.revoked_at.is_some());
     }
 
@@ -451,7 +455,10 @@ mod tests {
         active.update(&db).await.expect("advance generation");
 
         let err = rotate(&db, &token, 30).await.unwrap_err();
-        assert!(matches!(err, AppError::Unauthorized(_)));
+        assert!(matches!(
+            err,
+            AppError::RefreshRefused(RefreshRefusal::Invalid)
+        ));
         assert!(find_row(&db, &token).await.revoked_at.is_some());
     }
 
@@ -467,7 +474,10 @@ mod tests {
         let t3 = expect_rotated(rotate(&db, &t2.plaintext, 30).await.expect("t2 -> t3"));
 
         let err = rotate(&db, &t1, 30).await.unwrap_err();
-        assert!(matches!(err, AppError::Unauthorized(_)));
+        assert!(matches!(
+            err,
+            AppError::RefreshRefused(RefreshRefusal::Invalid)
+        ));
         assert!(find_row(&db, &t3.plaintext).await.revoked_at.is_some());
         assert!(find_row(&db, &other_device).await.revoked_at.is_none());
 
@@ -476,7 +486,7 @@ mod tests {
             .expect("fresh family");
         assert!(matches!(
             rotate(&db, &t1, 30).await,
-            Err(AppError::Unauthorized(_))
+            Err(AppError::RefreshRefused(RefreshRefusal::Invalid))
         ));
         assert!(find_row(&db, &fresh).await.revoked_at.is_none());
     }
@@ -499,7 +509,10 @@ mod tests {
             .await
             .expect("strip family ids");
         let err = rotate(&db, &t1, 30).await.unwrap_err();
-        assert!(matches!(err, AppError::Unauthorized(_)));
+        assert!(matches!(
+            err,
+            AppError::RefreshRefused(RefreshRefusal::Invalid)
+        ));
         assert!(find_row(&db, &other_device).await.revoked_at.is_some());
     }
 
@@ -539,7 +552,7 @@ mod tests {
         revoke_one(&db, &token).await.expect("revoke");
         assert!(matches!(
             rotate(&db, &token, 30).await,
-            Err(AppError::Unauthorized(_))
+            Err(AppError::RefreshRefused(RefreshRefusal::Invalid))
         ));
         let live = RefreshToken::find()
             .filter(refresh_token::Column::UserId.eq(user_id))
@@ -561,7 +574,7 @@ mod tests {
 
         assert!(matches!(
             rotate(&db, &original, 30).await,
-            Err(AppError::Unauthorized(_))
+            Err(AppError::RefreshRefused(RefreshRefusal::Invalid))
         ));
         assert!(
             find_row(&db, &successor.plaintext)

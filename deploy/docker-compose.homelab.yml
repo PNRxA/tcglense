@@ -39,6 +39,9 @@ services:
       # Extra origins that may call the API cross-origin: the packaged mobile app's webview
       # (comma-separated, exact). Blank = none. See docs/operations.md.
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # The packaged mobile app's sign-in callbacks (comma-separated, exact). Blank = its
+      # sign-in is off. See docs/operations.md.
+      APP_AUTH_REDIRECT_URIS: ${APP_AUTH_REDIRECT_URIS:-}
       # Required before opening signups on a public HTTPS origin. Blank values keep
       # the service safely closed. Configure ONE provider — Resend or the Cloudflare
       # Email Service pair; EMAIL_FROM must use a domain verified with that provider.

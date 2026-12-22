@@ -106,6 +106,7 @@ mod m20240101_000103_generalise_paired_devices;
 mod m20240101_000104_create_life_device_changes;
 mod m20240101_000105_create_card_display_states;
 mod m20240101_000106_create_life_device_proposals;
+mod m20240101_000107_add_cli_auth_codes_redirect_uri;
 
 // The printer → paired-device rename's data-preservation check, run on SQLite in its own
 // module and on Postgres by `integration_pg.rs`.
@@ -227,6 +228,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000104_create_life_device_changes::Migration),
             Box::new(m20240101_000105_create_card_display_states::Migration),
             Box::new(m20240101_000106_create_life_device_proposals::Migration),
+            Box::new(m20240101_000107_add_cli_auth_codes_redirect_uri::Migration),
         ]
     }
 }

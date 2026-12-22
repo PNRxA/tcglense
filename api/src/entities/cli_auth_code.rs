@@ -24,6 +24,10 @@ pub struct Model {
     pub expires_at: DateTimeUtc,
     pub consumed_at: Option<DateTimeUtc>,
     pub created_at: DateTimeUtc,
+    /// The packaged-app callback the code was authorized for (an exact
+    /// `APP_AUTH_REDIRECT_URIS` entry), which the exchange must present again; `None` for a
+    /// CLI (loopback) code.
+    pub redirect_uri: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

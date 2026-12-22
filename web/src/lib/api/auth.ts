@@ -112,16 +112,23 @@ export interface CliAuthorizeArgs {
   code_challenge: string
   /** Human label for the device/CLI, shown on the consent screen. */
   client_name?: string | null
+  /** The packaged app's callback, when that is who asked. Never sent for the CLI. */
+  redirect_uri?: string
 }
 
-/** Authorize a CLI device: mint a one-time code bound to the CLI's PKCE challenge,
- * which the CLI then exchanges for a session at `/api/auth/cli/token`. Session-only
+/** Authorize a CLI device (or the packaged app, naming its `redirect_uri` — a 422 unless the
+ * server lists it): mint a one-time code bound to the caller's PKCE challenge, which it then
+ * exchanges for a session at `/api/auth/cli/token`. Session-only
  * (a read-only API key is 403); the returned `code` is single-use and short-lived. */
 export function cliAuthorize(token: string, args: CliAuthorizeArgs): Promise<CliAuthorizeResponse> {
   return request<CliAuthorizeResponse>('/api/auth/cli/authorize', {
     method: 'POST',
     token,
-    body: { code_challenge: args.code_challenge, client_name: args.client_name ?? null },
+    body: {
+      code_challenge: args.code_challenge,
+      client_name: args.client_name ?? null,
+      redirect_uri: args.redirect_uri,
+    },
     timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
   })
 }

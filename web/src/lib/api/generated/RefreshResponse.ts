@@ -2,7 +2,8 @@
 import type { User } from "./User";
 
 /**
- * Body returned by `/api/auth/refresh` (the rotated refresh token rides in the
- * `Set-Cookie` header, never in the JSON body).
+ * Body returned by `/api/auth/refresh` to a cookie (the rotated refresh token rides in the
+ * `Set-Cookie` header, never in this body; a token presented in the body is answered by
+ * `AppSessionResponse`).
  */
 export type RefreshResponse = { access_token: string, user: User, };
