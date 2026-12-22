@@ -186,6 +186,13 @@ export function logout(): Promise<void> {
   })
 }
 
+/** Delete the signed-in account and everything it owns, irreversibly. Session-only; the current
+ * password must be sent again — a wrong one is a **403** (not 401) and deletes nothing. No
+ * timeout: giving up client-side would leave the outcome unknown. */
+export function deleteAccount(token: string, password: string): Promise<void> {
+  return request<void>('/api/auth/account/delete', { method: 'POST', token, body: { password } })
+}
+
 /** Consume an emailed verification token; the user signs in normally after. */
 export function verifyEmail(payload: VerifyEmailPayload): Promise<void> {
   return request<void>('/api/auth/verify-email', {

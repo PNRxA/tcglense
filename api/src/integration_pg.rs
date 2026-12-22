@@ -2975,3 +2975,222 @@ async fn binder_arrange_moves_rows_in_place_on_pg() {
 
     db.teardown().await;
 }
+
+/// Deleting an account on live Postgres (`handlers::account::sweep`). (1) A request already
+/// in flight that inserts a row the sweep can't see yet doesn't outlive it: the deletion waits
+/// for it before it reads anything. (2) Racing writers that take the account lock either commit
+/// first and are swept or answer 401 — never a row for a user who is gone, the play tables
+/// (which have no foreign key to `users`) included; a card on its way to one of the account's
+/// displays lands before the display goes, or finds none. The two lock orders a writer can meet the sweep in are
+/// [`account_deletion_never_deadlocks_a_writer_on_pg`].
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn account_deletion_leaves_nothing_behind_on_pg() {
+    use crate::auth::api_key::{ApiKeyScope, issue_for_session};
+    use crate::card_displays::states::{Intent, set_card};
+    use crate::devices::DeviceKind;
+    use crate::entities::prelude::{ApiKey, CardDisplayState, Deck, PlayRoom, User};
+    use crate::entities::{api_key, deck, paired_device, play_room};
+    use crate::error::AppError;
+    use crate::handlers::account::sweep::delete_account;
+    use sea_orm::TransactionTrait;
+
+    fn a_deck(uid: i32) -> deck::ActiveModel {
+        deck::ActiveModel {
+            user_id: Set(uid),
+            game: Set("mtg".to_string()),
+            name: Set("Late".to_string()),
+            created_at: Set(Utc::now()),
+            updated_at: Set(Utc::now()),
+            ..Default::default()
+        }
+    }
+
+    async fn open_room(db: &DatabaseConnection, uid: i32, code: String) -> Result<(), AppError> {
+        let txn = db.begin().await?;
+        refresh::require_live_account(&txn, uid).await?;
+        play_room::ActiveModel {
+            code: Set(code),
+            game: Set("mtg".to_string()),
+            host_user_id: Set(uid),
+            label: Set(String::new()),
+            format: Set("commander".to_string()),
+            starting_life: Set(40),
+            max_players: Set(4),
+            status: Set("lobby".to_string()),
+            created_at: Set(Utc::now()),
+            updated_at: Set(Utc::now()),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await?;
+        txn.commit().await?;
+        Ok(())
+    }
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let wide = db.wide_pool(6).await;
+
+    // (1) The deck is inserted but not committed while the sweep runs.
+    let uid = insert_user(db.conn(), "in-flight@x.test").await;
+    a_deck(uid).insert(db.conn()).await.expect("deck");
+    let writer = wide.begin().await.expect("begin");
+    a_deck(uid).insert(&writer).await.expect("late deck");
+    let deletion = {
+        let wide = wide.clone();
+        tokio::spawn(async move { delete_account(&wide, uid, 0).await.map(drop) })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    writer.commit().await.expect("commit");
+    deletion.await.expect("task").expect("delete");
+    let decks = Deck::find().count(db.conn()).await.expect("count");
+    assert_eq!(decks, 0, "a deck outlived its account");
+
+    // (2) Free-running races.
+    for round in 0..20 {
+        let uid = insert_user(db.conn(), &format!("race-{round}@x.test")).await;
+        let display = paired_device::ActiveModel {
+            user_id: Set(uid),
+            name: Set("Desk".to_string()),
+            created_at: Set(Utc::now()),
+            kind: Set(DeviceKind::CardDisplay.slug().to_string()),
+            ..Default::default()
+        }
+        .insert(db.conn())
+        .await
+        .expect("display")
+        .id;
+        let card = Intent {
+            game: "mtg".to_string(),
+            card_id: "a-card".to_string(),
+            face: 0,
+            sent_at: Utc::now(),
+        };
+        let (deleted, session, key, room, sent) = tokio::join!(
+            delete_account(&wide, uid, 0),
+            refresh::issue_refresh_token(&wide, uid, 0, 30),
+            issue_for_session(&wide, uid, 0, 10, "k", ApiKeyScope::Read, None),
+            open_room(&wide, uid, format!("R{round:05}")),
+            set_card(&wide, display, uid, Some(&card)),
+        );
+        deleted.expect("delete");
+        sent.expect("a send in flight never fails: it lands first or finds no display");
+        for outcome in [session.map(drop), key.map(drop), room] {
+            assert!(
+                matches!(outcome, Ok(()) | Err(AppError::Unauthorized(_))),
+                "round {round}: {outcome:?}"
+            );
+        }
+        let users = User::find_by_id(uid).count(db.conn()).await.expect("users");
+        let sessions = RefreshToken::find()
+            .filter(refresh_token::Column::UserId.eq(uid))
+            .count(db.conn())
+            .await
+            .expect("sessions");
+        let keys = ApiKey::find()
+            .filter(api_key::Column::UserId.eq(uid))
+            .count(db.conn())
+            .await
+            .expect("keys");
+        let rooms = PlayRoom::find()
+            .filter(play_room::Column::HostUserId.eq(uid))
+            .count(db.conn())
+            .await
+            .expect("rooms");
+        let states = CardDisplayState::find()
+            .count(db.conn())
+            .await
+            .expect("states");
+        assert_eq!(
+            (users, sessions, keys, rooms, states),
+            (0, 0, 0, 0, 0),
+            "round {round}"
+        );
+    }
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
+/// A deletion against a multi-row collection write (an import, a placement) in flight, in both
+/// orders it can meet one: the writer always commits — Postgres never picks it (or the
+/// deletion) as a deadlock victim — and nothing it wrote outlives the account.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn account_deletion_never_deadlocks_a_writer_on_pg() {
+    use crate::entities::prelude::User;
+    use crate::handlers::account::sweep::delete_account;
+    use crate::test_support::insert_holding;
+    use sea_orm::{TransactionTrait, sea_query::Expr};
+    use std::time::Duration;
+
+    async fn add<C: ConnectionTrait>(db: &C, uid: i32, card: i32) {
+        collection_item::ActiveModel {
+            user_id: Set(uid),
+            game: Set("mtg".to_string()),
+            card_id: Set(card),
+            quantity: Set(1),
+            foil_quantity: Set(0),
+            created_at: Set(Utc::now()),
+            updated_at: Set(Utc::now()),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .expect("add a card");
+    }
+    async fn change<C: ConnectionTrait>(db: &C, uid: i32, card: i32) {
+        let changed = CollectionItem::update_many()
+            .col_expr(collection_item::Column::Quantity, Expr::value(9))
+            .filter(collection_item::Column::UserId.eq(uid))
+            .filter(collection_item::Column::CardId.eq(card))
+            .exec(db)
+            .await
+            .expect("change a card");
+        assert_eq!(changed.rows_affected, 1);
+    }
+
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let wide = db.wide_pool(6).await;
+    let new = insert_card(db.conn(), "new").await;
+    let owned = insert_card(db.conn(), "owned").await;
+
+    for insert_first in [true, false] {
+        let uid = insert_user(db.conn(), &format!("{insert_first}@x.test")).await;
+        insert_holding(db.conn(), uid, owned, 1, 0).await;
+        let writer = wide.begin().await.expect("begin");
+        // Inserting takes the account row (its foreign key); changing takes only the holding.
+        if insert_first {
+            add(&writer, uid, new).await;
+        } else {
+            change(&writer, uid, owned).await;
+        }
+        let deletion = {
+            let wide = wide.clone();
+            tokio::spawn(async move { delete_account(&wide, uid, 0).await.map(drop) })
+        };
+        // Longer than one bounded lock wait, so the second order backs off at least once.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(!deletion.is_finished(), "the deletion didn't wait");
+        if insert_first {
+            change(&writer, uid, owned).await;
+        } else {
+            add(&writer, uid, new).await;
+        }
+        writer.commit().await.expect("commit");
+        deletion.await.expect("task").expect("delete");
+
+        let users = User::find_by_id(uid).count(db.conn()).await.expect("users");
+        let held = CollectionItem::find().count(db.conn()).await.expect("held");
+        assert_eq!((users, held), (0, 0), "insert first: {insert_first}");
+    }
+
+    wide.close().await.expect("close");
+    db.teardown().await;
+}

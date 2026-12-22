@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ApiError,
+  deleteAccount,
   getCard,
   getConfig,
   getCurrencyRates,
@@ -73,6 +74,17 @@ describe('api client: credentials + headers', () => {
     expect(url).toBe('/api/auth/currency')
     expect(init.method).toBe('PUT')
     expect(init.body).toBe(JSON.stringify({ currency: 'AUD' }))
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer access-token-123')
+  })
+
+  it('sends the retyped password with the bearer to delete the account', async () => {
+    fetchMock.mockResolvedValueOnce(fakeResponse(204, ''))
+    await expect(deleteAccount('access-token-123', 'hunter22')).resolves.toBeUndefined()
+
+    const { url, init } = lastCall()
+    expect(url).toBe('/api/auth/account/delete')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe(JSON.stringify({ password: 'hunter22' }))
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer access-token-123')
   })
 

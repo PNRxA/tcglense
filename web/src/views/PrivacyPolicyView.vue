@@ -12,7 +12,7 @@ usePageMeta({
 <template>
   <LegalPageLayout
     title="Privacy Policy"
-    last-updated="July 15, 2026"
+    last-updated="December 22, 2026"
     sibling-label="Terms of Service"
     sibling-to="/terms"
   >
@@ -81,8 +81,11 @@ usePageMeta({
         Account data, including an incomplete registration, is kept while that account record
         exists. Session and emailed tokens expire and are no longer accepted after their configured
         lifetime; limited records may remain until routine cleanup. API keys remain usable until
-        their chosen expiry (if any), revocation, or account deletion. To have your account and its
-        associated data deleted, email
+        their chosen expiry (if any), revocation, or account deletion. You can delete your account
+        yourself, at any time, from the Settings page: it and the data associated with it are
+        removed immediately. A game already under way at someone else's online table keeps the
+        display name you used there and the cards you brought to it, with no link to your account,
+        until its host closes the table. If you can't sign in, reset your password first, or email
         <a
           href="mailto:privacy@tcglense.com"
           class="text-primary underline-offset-4 hover:underline"

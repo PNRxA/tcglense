@@ -50,6 +50,7 @@ use crate::error::AppError;
 use crate::play::types::{CardDef, RoomStatus, RoomSummary, SeatView};
 use crate::state::AppState;
 
+pub(crate) mod account;
 pub(crate) mod assistant;
 pub(crate) mod bucket;
 pub(crate) mod decks;

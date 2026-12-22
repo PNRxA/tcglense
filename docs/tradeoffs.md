@@ -49,6 +49,38 @@ catalog) is planned but not implemented.
   Account
   recovery therefore invalidates *all* credential classes together, not just the browser
   session.
+- **Account deletion is immediate and hard — no soft delete, no grace period.** Both app stores
+  require deletion to be reachable in the app and to really delete. A "deactivated" state would
+  put a filter in front of every per-user read, public page and background evaluator, and one
+  missed filter is a privacy bug; a grace period needs that state *and* a job that must not
+  fail. The cost is that a mistake can't be undone, which is what the retyped password and the
+  dialog's wording are for. The other choices:
+  - **The password, not an emailed code.** Only an account with a password can hold a session
+    (a pending registration has none), so there is no password-less case to design for, and it
+    works offline and with no email provider. Someone who forgot it resets it first.
+  - **`POST …/delete`, not `DELETE`**, because it needs a body, which intermediaries may drop
+    from a `DELETE`.
+  - **Explicit deletes over cascades.** Most tables cascade from `users`; the play tables
+    don't, and a cascade that a future table forgets fails silently. The cascades stay as the
+    backstop for a grandchild (a card into a deck) inserted by a request already in flight.
+  - **The deletion gives way, not the other writers.** On Postgres some writers insert a row
+    first and lock a second one after (the import); others lock first and insert after (a
+    binder placement that adds to the collection). Inserting needs the account row, so whatever
+    order the deletion locked things in, it could deadlock with one kind, and Postgres might
+    then fail the *import*. Having every write path take the account lock first would fix that
+    by serializing an account's ordinary edits for the sake of an event that happens once.
+    Instead the deletion takes the account row, waits briefly for anything else, and starts
+    over when it can't have it.
+  - **Such a request may answer 500.** One that had passed authentication and writes a table
+    with a foreign key to `users` fails on that key. Nothing is written, and only the
+    account's own owner can be holding it, so it isn't worth a lock on every write path.
+  - **What outlives the account:** the display name and cards of a seat at **somebody else's**
+    started game (their table's record, the same as a guest's, until that host closes it —
+    rewriting names inside another player's log was not worth a second writer of `RoomState`);
+    registered OAuth clients (never tied to a user); in-process leftovers keyed by the dead id
+    (analytics bodies, rate-limit buckets, a finished import job) until they expire, readable
+    by nobody; public pages in a shared cache until their `max-age`; the server's log lines and
+    the operator's own backups.
 - **Refresh-token pruning:** a background task deletes rows past `expires_at` every
   6h so the table can't grow unbounded; revoked-but-unexpired rows are retained so
   reuse detection still works.
@@ -1363,7 +1395,7 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   (`ratelimit/per_user.rs`'s `UserRateLimiters` + the `user_rate_limit` middleware), keyed by
   the access-token user id rather than the IP, so it caps what a single account can
   do no matter how many IPs it comes from — the per-user complement to the per-IP
-  auth limits above. Three classes (`ratelimit/per_user.rs`'s `UserRoute`): a generous
+  auth limits above. Four classes (`ratelimit/per_user.rs`'s `UserRoute`): a generous
   `general` bucket (reads/edits/batch lookups, ~300/min); a middle `analytics` bucket
   (~30/min) for the whole-collection × full-price-history reads, the whole-holdings
   `breakdown` fold (issue #680, the wish-list twin included) and the CSV export —
@@ -1372,8 +1404,9 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   window; the movers/cutoff anchors are per-item point seeks since the 2026-07 rewrite —
   §Price history) and are `no-store` (no CDN shields them), so one account
   can't sustain full-history revaluation scans against the weak prod Postgres, while a
-  human flipping chart ranges in a burst still fits; and a tight `import` bucket (the
-  expensive import/CSV-upload endpoints, ~10/min). Over-limit is `429` +
+  human flipping chart ranges in a burst still fits; a tight `import` bucket (the
+  expensive import/CSV-upload endpoints, ~10/min); and a `credential` bucket (~5/min) for the
+  one signed-in route that checks the password, account deletion. Over-limit is `429` +
   `Retry-After` + `no-store`. It gates on
   the same `RATE_LIMIT_ENABLED` switch and shares the per-IP limiter's caveats:
   in-memory by default, or Redis-backed via `REDIS_URL` (shared across instances, same

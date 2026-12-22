@@ -53,6 +53,10 @@ pub(super) enum UserRoute {
     /// real server-side work (an upstream fetch, a parse of untrusted content, or
     /// database writes). A much tighter cap.
     Import,
+    /// A signed-in request that checks the account's password (deleting the account). The
+    /// per-IP `Login` class covers it too, but a stolen session guessing from many addresses
+    /// is only bounded by the account.
+    Credential,
 }
 
 impl UserRoute {
@@ -62,6 +66,10 @@ impl UserRoute {
     /// everything else (reads, edits, `me`, an unknown path) falls into the generous
     /// [`Self::General`] bucket.
     pub(super) fn from_path(path: &str) -> Self {
+        if path == "/api/auth/account/delete" {
+            return Self::Credential;
+        }
+
         if let Some(rest) = path.strip_prefix("/api/collection/")
             && let Some((_game, tail)) = rest.split_once('/')
         {
@@ -256,6 +264,8 @@ impl UserRoute {
             // Imports are heavy and already globally serialised; a low per-user cap
             // stops one account queuing / CSV-spamming them.
             Self::Import => Quota::per_minute(nonzero!(10u32)),
+            // ~5/min: a person mistypes a password a few times; nobody needs a sixth.
+            Self::Credential => Quota::per_minute(nonzero!(5u32)),
         }
     }
 
@@ -266,6 +276,7 @@ impl UserRoute {
             Self::General => "general",
             Self::Analytics => "analytics",
             Self::Import => "import",
+            Self::Credential => "credential",
         }
     }
 }
@@ -334,6 +345,7 @@ pub struct UserRateLimiters {
     general: UserKeyedLimiter,
     analytics: UserKeyedLimiter,
     import: UserKeyedLimiter,
+    credential: UserKeyedLimiter,
     clock: DefaultClock,
 }
 
@@ -343,6 +355,7 @@ impl Default for UserRateLimiters {
             general: RateLimiter::keyed(UserRoute::General.quota()),
             analytics: RateLimiter::keyed(UserRoute::Analytics.quota()),
             import: RateLimiter::keyed(UserRoute::Import.quota()),
+            credential: RateLimiter::keyed(UserRoute::Credential.quota()),
             clock: DefaultClock::default(),
         }
     }
@@ -354,6 +367,7 @@ impl UserRateLimiters {
             UserRoute::General => &self.general,
             UserRoute::Analytics => &self.analytics,
             UserRoute::Import => &self.import,
+            UserRoute::Credential => &self.credential,
         }
     }
 
@@ -376,6 +390,7 @@ impl UserRateLimiters {
         self.general.retain_recent();
         self.analytics.retain_recent();
         self.import.retain_recent();
+        self.credential.retain_recent();
     }
 }
 
@@ -540,6 +555,22 @@ mod tests {
             .check(UserRoute::Import, user)
             .expect_err("the 11th import is limited");
         assert!(retry.as_secs() >= 1);
+    }
+
+    #[test]
+    fn deleting_an_account_rides_the_credential_class_alone() {
+        assert_eq!(
+            UserRoute::from_path("/api/auth/account/delete"),
+            UserRoute::Credential
+        );
+        assert_eq!(UserRoute::from_path("/api/auth/me"), UserRoute::General);
+
+        let limiters = UserRateLimiters::default();
+        for _ in 0..5 {
+            assert!(limiters.check(UserRoute::Credential, 7).is_ok());
+        }
+        assert!(limiters.check(UserRoute::Credential, 7).is_err());
+        assert!(limiters.check(UserRoute::General, 7).is_ok());
     }
 
     #[test]

@@ -55,8 +55,11 @@ use std::collections::HashMap;
 
 use chrono::{Duration, Utc};
 use sea_orm::sea_query::OnConflict;
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set, TransactionTrait,
+};
 
+use crate::auth::refresh::require_live_account;
 use crate::entities::prelude::{PlayAssistantTombstone, PlayRoom, PlaySeat};
 use crate::entities::{play_assistant_tombstone, play_room, play_seat};
 use crate::error::AppError;
@@ -172,6 +175,9 @@ pub(crate) async fn leave_tombstone(
     room_id: i32,
     user_id: i32,
 ) -> Result<(), AppError> {
+    let txn = state.db.begin().await?;
+    // No foreign key to `users`: the account lock keeps a racing deletion from missing it.
+    require_live_account(&txn, user_id).await?;
     PlayAssistantTombstone::insert(play_assistant_tombstone::ActiveModel {
         room_id: Set(room_id),
         user_id: Set(user_id),
@@ -186,8 +192,9 @@ pub(crate) async fn leave_tombstone(
         .update_column(play_assistant_tombstone::Column::CreatedAt)
         .to_owned(),
     )
-    .exec(&state.db)
+    .exec(&txn)
     .await?;
+    txn.commit().await?;
     Ok(())
 }
 

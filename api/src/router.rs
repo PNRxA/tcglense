@@ -25,6 +25,7 @@ use crate::{
     config::Config,
     error::AppError,
     handlers::{
+        account::delete_account,
         alerts::{
             create_alert, delete_alert, get_alert_channels, list_alerts, set_alert_channels,
             test_alert_channels, update_alert,
@@ -342,6 +343,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/resend-verification", post(resend_verification))
         .route("/api/auth/forgot-password", post(forgot_password))
         .route("/api/auth/reset-password", post(reset_password))
+        // Delete the account and everything it owns. Session-only, the password typed again;
+        // the login route's per-IP class plus the per-user Credential class.
+        .route("/api/auth/account/delete", post(delete_account))
         .route("/api/games/{game}/status", get(ingest_status))
         // Visual card scanner: identify a photographed card from its client-computed
         // perceptual hash (only the 32-byte fingerprint is uploaded, never the image).

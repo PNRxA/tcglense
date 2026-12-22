@@ -591,6 +591,10 @@ mod coverage_drift {
             "single-use email token; SPA session flow",
         ),
         (
+            "/api/auth/account/delete",
+            "account deletion: session-only, never an API key; SPA session flow",
+        ),
+        (
             "/api/auth/cli/authorize",
             "CLI browser sign-in: mints a one-time code for the SPA to relay; SPA/CLI session flow",
         ),

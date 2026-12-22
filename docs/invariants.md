@@ -41,6 +41,50 @@ and add the one-line summary to `AGENTS.md`.
   generation under it before the cap count and the insert — like refresh issuance and the
   OAuth code exchange — so a key minted while a password reset commits never outlives it
   (a key carries no generation of its own).
+- **Deleting an account empties every per-user table, in one transaction, or does nothing.**
+  `POST /api/auth/account/delete` (`handlers/account/`) is `SessionUser` with the current
+  password in the body, so no API key, OAuth grant or device token can reach it — which is why
+  neither `oauthConsent.ts` nor the MCP tool list mentions it, and why it must never move to
+  `WritableUser` or become an MCP tool. A wrong password is **403**, never 401 (a 401 would make
+  the SPA refresh and resubmit it). It asks for no CAPTCHA; guesses are bounded by the per-IP
+  `Login` class (one budget with login) **and** the per-user `Credential` class (5/min).
+  - **The sweep is explicit** (`handlers/account/sweep.rs`): every table is deleted by name,
+    never left to a cascade — the play tables have no foreign key to `users`. **A new per-user
+    table must be added there.** `sweep_tests` reads the migrated schema, seeds every table
+    that names an account or hangs off one by a foreign key (a row that names the account under
+    a parent it must have gets somebody else's, so only its own column can lead to it), runs the
+    sweep with foreign keys off, and fails on a leftover; every other table must be listed in
+    its `SHARED_TABLES` with a reason. A child of a user-owned row should therefore declare its
+    foreign key.
+  - **The account row first, and stronger than the reset's lock.** Its first statement locks
+    the `users` row — on Postgres `SELECT … FOR UPDATE`, which excludes both the holders of the
+    reset's lock (`auth::refresh::lock_user_session_state`) and every insert whose foreign key
+    points at `users`; on SQLite the reset's own no-op `UPDATE`, i.e. the writer lock — and the
+    generation the request was authorized under is judged on that row. So an insert in flight
+    (an import, say) commits first and is swept, and none can follow. Every later row lock is
+    waited for only 250 ms on Postgres (`lock_timeout`): some writers hold a container or a
+    holding and *then* insert a row that needs the account row, so the deletion backs off
+    (rolls back) and starts again rather than deadlock with them; after 60 s of that it answers
+    503 with nothing deleted (`sweep.rs` module docs;
+    `integration_pg::account_deletion_never_deadlocks_a_writer_on_pg`). A transaction that
+    takes the reset's lock must take it **before** inserting any row that references `users`,
+    or it would deadlock with a deletion waiting on that row.
+  - **What it ends.** Everything a reset
+    revokes is removed outright (refresh tokens, API keys, OAuth grants / codes / tokens, every
+    kind of paired device with its pairings and its kind's own rows — print jobs, remembered
+    `change_id`s, a card display's state), plus CLI codes and emailed tokens; an
+    access JWT dies because its user is gone, and ids are never reused (`AUTOINCREMENT` / a
+    Postgres sequence), so an old JWT can't resolve to a later account. Writers that take the
+    lock find no row and answer **401**. A writer of a per-user table **without** a foreign key
+    to `users` must take it too (`auth::refresh::require_live_account` — opening a play room,
+    both seat joins, the deck-seal tombstone); one with a foreign key waits at it, and is
+    refused by it once the `users` row is gone.
+  - **It runs to the end without its caller.** The transaction and what follows it are one
+    spawned task the handler awaits (`account::remove`), so a client that disconnects can't
+    cancel the work between the commit and the last of it.
+  - **After the commit:** device long polls are woken, hosted play tables close and seats at
+    other tables are given up (§ Tools: the online table), a receipt is emailed (fail-open, no
+    link) and the refresh cookie is cleared as logout clears it.
 - **Credentialed CORS is the Vite dev origin's alone.** `router::cors_layer` sends
   `Access-Control-Allow-Credentials` for `http://localhost:5173` and never for a
   `CORS_ALLOWED_ORIGINS` entry: those (the packaged app's webview origins) are shared with other
@@ -223,8 +267,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   in-flight exchange nor a code minted between the approve's session check and the reset's
   commit outlives the reset (`integration_pg::password_reset_and_code_exchange_are_serialized_on_pg`,
   `oauth::tests::a_code_minted_before_a_password_reset_cannot_be_exchanged`). Account
-  deletion is covered by the `ON DELETE CASCADE` from `users` to `oauth_grants` /
-  `oauth_codes` (and grants → tokens).
+  deletion removes the user's tokens, codes and grants outright under the same lock (§ Auth);
+  the registered client, which is nobody's, stays.
 - **Rate limiting.** `/api/oauth/register` and `/api/oauth/token` have their own per-IP
   classes (`IpRoute::OAuthRegister` 30/min, `IpRoute::OAuthToken` 120/min — deliberately
   loose, see `tradeoffs.md`; `/api/oauth/revoke` shares the token endpoint's); the
@@ -3043,7 +3087,7 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   wake a waiting long poll (the sweep returns the removed printer ids, which the reset
   handler wakes once its transaction commits), which re-checks the printer and answers
   **401**. Account
-  deletion is the `ON DELETE CASCADE` from `users`.
+  deletion runs the same sweep (§ Auth).
 - **Delivery is at most once; the TTL is enforced where jobs are read.** The claim
   (`jobs::claim_next`) is a conditional `UPDATE … SET status = 'sent' WHERE status =
   'queued' AND created_at > now − JOB_TTL` — oldest first, one winner per job, never
@@ -3276,8 +3320,8 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
 - **The long poll is the shared one.** `state?wait=` (≤ 25 s, clamped) runs
   `devices::long_poll::long_poll` like the printer's and the life counter's: the device's
   `device_signals` handle armed **before** each look, a look at least every 5 s, no DB connection
-  held, **401** once the device is gone. Send, clear, unpair and the password reset wake it, after
-  their commit.
+  held, **401** once the device is gone. Send, clear, unpair, the password reset and an account
+  deletion wake it, after their commit.
 - **Rate limiting.** Four per-IP classes (failing open): `CardDisplayPair` (10/min),
   `CardDisplayToken` (120/min), `CardDisplayDevice` (the three frame routes, 300/min) and
   `CardDisplayClaim` (pairing preview/approve, 30/min) on top of the per-user bucket. The raster
@@ -4060,6 +4104,14 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
   (a kick, its account's seat leaving, the room closed — but **not** the assistant's own MCP
   leave, which leaves a lobby-only tombstone) or a game ending lifts the seal on it — keep `deck_ref` the deck id for a `deck` load, and the room's `updated_at` bumped by
   every write and every sweep of a changed table (the seal's 12 h idle bound reads it).
+- **Deleting an account closes the tables it hosts and gives up its seats elsewhere**
+  (`handlers/tools/play/account.rs`). None of the play tables has a foreign key to `users`, so
+  both halves are explicit: on the deletion's transaction the hosted rooms go with everything
+  in them, and the account's own and assistant seats and tombstones go from every other room,
+  whatever its state; after the commit the hosted rooms close like a host's delete, a lobby is
+  re-pushed, and at a running game the seat **concedes through the engine**
+  (`registry::apply_for_caller`), so a turn never waits for a player who can't return. The other
+  host's table state keeps the seat's display name and cards, as it does a guest's.
 - **The live table is in memory; the row is a debounced snapshot.** `registry::PlayRegistry`
   (`AppState.play`) holds one `Room` per live table behind a `tokio::sync::Mutex`; the socket
   loop mutates it directly, because a tap that fans out to four players must not cost a

@@ -205,6 +205,16 @@ impl From<sea_orm::DbErr> for AppError {
         {
             return AppError::Validation("invalid regular expression".to_string());
         }
+        // SQLSTATE 55P03 (lock_not_available): a `lock_timeout` ran out. The only statements
+        // that run under one are an account deletion's, which retries on this
+        // (`handlers::account::sweep`) and otherwise answers it: nothing was written.
+        if let DbErr::Query(RuntimeErr::SqlxError(e)) | DbErr::Exec(RuntimeErr::SqlxError(e)) = &err
+            && e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03")
+        {
+            return AppError::ServiceUnavailable(
+                "another change is still being saved; please try again in a moment".to_string(),
+            );
+        }
         AppError::Internal(format!("database error: {err}"))
     }
 }
