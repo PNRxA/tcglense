@@ -26,6 +26,8 @@ function mountSurface(overrides: Partial<InstanceType<typeof ScanCameraSurface>[
       processing: false,
       activityLabel: 'Scanning the card…',
       statusHint: 'Fit one card inside the guide.',
+      torchSupported: false,
+      torchOn: false,
       ...overrides,
     },
   })
@@ -103,5 +105,20 @@ describe('ScanCameraSurface', () => {
 
     const updates = wrapper.emitted('update:aspect')
     expect(updates?.[updates.length - 1]).toEqual([1920 / 1080])
+  })
+
+  it('shows a flashlight toggle only when the camera has one', async () => {
+    const wrapper = mountSurface({ status: 'ready' })
+    const torch = () => wrapper.find('button[aria-label="Flashlight"]')
+    expect(torch().exists()).toBe(false)
+
+    await wrapper.setProps({ torchSupported: true, captureEnabled: true })
+    expect(torch().attributes('aria-pressed')).toBe('false')
+    await torch().trigger('click')
+    expect(wrapper.emitted('toggleTorch')).toHaveLength(1)
+    // It sits over the capture shortcut and must not scan.
+    expect(wrapper.emitted('capture')).toBeUndefined()
+    await wrapper.setProps({ torchOn: true })
+    expect(torch().attributes('aria-pressed')).toBe('true')
   })
 })

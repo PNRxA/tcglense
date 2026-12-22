@@ -46,6 +46,129 @@ export interface VisualRank {
   distance: number
 }
 
+/**
+ * How much worse (in Hamming bits) than the best match a candidate may rank and still take
+ * the card's *identity* on the strength of its set line.
+ *
+ * Two unrelated 256-bit fingerprints differ by about 128 bits (σ ≈ 8), and the server only
+ * returns candidates within its radius (96 by default). A clear scan puts the right card at
+ * 60 or less, so a misread digit would have to key a card within 84 bits by chance to steal the
+ * name — far out in that tail. A weak scan (glare, blur) is the case worth helping: the right
+ * card lands just behind whichever stranger happened to win, well inside this gap. It is
+ * wider than {@link VISUAL_TIE_BITS} because that one separates two artworks of a card already
+ * identified, while here two independent reads (a set *and* a number) both have to agree.
+ */
+const IDENTITY_GAP_BITS = 24
+
+/** One candidate the visual scan ranked — structurally the API's `ScanMatch`. */
+export interface ScanCandidate {
+  card: Card
+  distance: number
+}
+
+/** Whether the hint names this printing outright: the same set code, letter for letter, and
+ * the same collector number (zero padding aside). No near-miss codes — callers use this to act
+ * across names or printings, where the set of possible codes isn't a small closed one. */
+function keyedBy(card: Card, hint: SetHint): boolean {
+  if (!hint.setCode || !hint.collectorNumber) return false
+  return (
+    card.set_code.toUpperCase() === hint.setCode.toUpperCase() &&
+    normalizeCollectorNumber(card.collector_number) ===
+      normalizeCollectorNumber(hint.collectorNumber)
+  )
+}
+
+/**
+ * Which candidate says what card this is. The closest visual match, unless the set line
+ * exactly keys (set code + collector number) one other candidate that ranks within
+ * {@link IDENTITY_GAP_BITS} of it. A set code alone never changes the name — every card in the
+ * set shares it. `matches` is the scan's own nearest-first answer.
+ */
+export function matchIdentity<T extends ScanCandidate>(
+  matches: readonly T[],
+  hint: SetHint,
+): T | null {
+  const best = matches[0]
+  if (!best) return null
+  const keyed = matches.filter((match) => keyedBy(match.card, hint))
+  const [only] = keyed
+  if (keyed.length !== 1 || !only) return best
+  return only.distance - best.distance <= IDENTITY_GAP_BITS ? only : best
+}
+
+/**
+ * Least lead (in Hamming bits) the chosen card needs over the nearest card of *another* name to
+ * be believed. Distance alone says little — a card missing from the index still finds some
+ * neighbour within the server's radius — but that neighbour rarely leads the next stranger:
+ * measured on 469 real scans, a lead of 6 accepts 97.7% of them, none wrong, and only 4.6% of
+ * cards the index doesn't hold.
+ */
+const CONFIDENT_LEAD_BITS = 6
+
+/**
+ * Whether the chosen match should be checked by the user: another card looks about as close, and
+ * the set line doesn't exactly key the chosen one. Printings of the same name don't count
+ * against it, and with no other name in the list there is nothing to confuse it with.
+ */
+export function isUncertain(
+  matches: readonly ScanCandidate[],
+  chosen: ScanCandidate,
+  hint: SetHint,
+): boolean {
+  if (keyedBy(chosen.card, hint)) return false
+  let own = chosen.distance
+  let other = Infinity
+  for (const { card, distance } of matches) {
+    if (card.name === chosen.card.name) own = Math.min(own, distance)
+    else other = Math.min(other, distance)
+  }
+  return other - own < CONFIDENT_LEAD_BITS
+}
+
+/** What a second look at a card of the same name has to go on. */
+export interface RescanEvidence {
+  /** The printing on screen. */
+  selectedId: string
+  /** The printings of the card loaded so far. */
+  prints: Card[]
+  hint: SetHint
+  /** This capture's ranked matches, nearest first (any name). */
+  matches: readonly ScanCandidate[]
+  /** The card's name. */
+  name: string
+}
+
+/**
+ * Whether a capture of *another* physical card with the same name clearly shows a different
+ * printing from the one on screen. Clearly means one of:
+ *
+ * - the set line exactly keys another printing, and the fingerprint doesn't contradict it;
+ * - the fingerprint ranks another printing closer by more than a tie (different artwork).
+ *
+ * Anything less — a set code alone, two printings of one artwork — is false: identical copies
+ * jitter between same-art reprints from one capture to the next.
+ */
+export function showsOtherPrinting(evidence: RescanEvidence): boolean {
+  const { selectedId, prints, hint, matches, name } = evidence
+  const own = matches.filter((match) => match.card.name === name)
+  const known = [...prints]
+  for (const { card } of own) if (!known.some((c) => c.id === card.id)) known.push(card)
+  const visual = own.map(({ card, distance }) => ({ id: card.id, distance }))
+
+  const resolved = matchPrinting(known, hint, visual)
+  if (!resolved || resolved.id === selectedId) return false
+  if (keyedBy(resolved, hint)) return true
+  const best = visual[0]
+  const selected = visual.find((rank) => rank.id === selectedId)
+  return !!best && !!selected && selected.distance - best.distance > VISUAL_TIE_BITS
+}
+
+/** How much of the set line was read: nothing, the set, or the exact printing. */
+export function hintStrength(hint: SetHint): number {
+  if (!hint.setCode) return 0
+  return hint.collectorNumber ? 2 : 1
+}
+
 /** A printing paired with the distance the scan ranked it at. */
 interface RankedPrinting {
   card: Card

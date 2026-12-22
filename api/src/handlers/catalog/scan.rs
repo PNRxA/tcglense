@@ -10,11 +10,14 @@
 //! Auth-gated (scanning builds a signed-in user's collection, and it keeps the per-user
 //! rate limiter able to cover it) and `no-store`.
 
+use std::collections::HashSet;
+
 use axum::{Json, extract::State};
+use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::extractor::AuthUser;
-use crate::catalog::fingerprints;
+use crate::catalog::fingerprints::{self, FingerprintIndex, ScanHit};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
 use crate::handlers::shared::{CardResponse, require_game};
@@ -24,11 +27,18 @@ use crate::state::AppState;
 /// Hard cap on the requested match count, independent of the server's default.
 const MAX_SCAN_TOP_K: u32 = 25;
 
-/// Hard cap on how many fingerprints one scan may carry — the client pools a short burst
-/// of frames, each with a few geometric variants (crop quality varies frame-to-frame, so
-/// pooling catches a good moment). Bounds the per-request match work (index × N, still
-/// a few ms).
+/// Hard cap on how many fingerprints one scan may carry — the client pools two frames, each
+/// hashed under a grid of geometric corrections and both ways up (56 in all). Bounds the
+/// per-request match work (index × N, ~20 ms).
 const MAX_SCAN_FINGERPRINTS: usize = 64;
+
+/// Longest set code / collector number a printing hint may carry — comfortably past any
+/// stored one, so a longer value is garbage rather than a misread.
+const MAX_HINT_CHARS: usize = 16;
+
+/// The `code` of the 404 answered while this instance has no fingerprint index. A wire
+/// contract: the client tells "no scanner here" from any other 404 by it.
+const SCANNER_UNAVAILABLE: &str = "scanner_unavailable";
 
 /// A scan request: the client-computed fingerprint(s) and how many matches to return.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -37,12 +47,24 @@ pub struct ScanRequest {
     /// One or more 256-bit perceptual hashes (32 bytes each): the cropped card plus a
     /// few small geometric variants (rotations / inset corrections) the client tries, so
     /// a residually-rotated or loosely-cropped scan still matches the tight, upright
-    /// reference. The server keeps each card's **best** (minimum) distance across them.
+    /// reference. The server scores each card on the mean of its four closest ones (all of
+    /// them, when there are fewer), so several near variants count for more than one lucky one.
     pub fingerprints: Vec<Vec<u8>>,
     /// How many ranked matches to return (clamped to `[1, 25]`); absent = the server
     /// default (`FINGERPRINT_TOP_K`).
     #[serde(default)]
     pub top_k: Option<u32>,
+    /// The set code read off the card, any case. Only used together with
+    /// `collector_number`: when the printing they name — or, failing that, another printing
+    /// of the same card — looks like the scan but was cut off by `top_k`, it is added to the
+    /// matches (which may then be one longer). It never adds a card the fingerprints don't
+    /// support, and never changes a distance or the order.
+    #[serde(default)]
+    pub set_code: Option<String>,
+    /// The collector number read off the card, any case, with or without zero padding. See
+    /// `set_code`.
+    #[serde(default)]
+    pub collector_number: Option<String>,
 }
 
 /// One ranked scan match.
@@ -51,8 +73,11 @@ pub struct ScanRequest {
 pub struct ScanMatch {
     /// The matched printing.
     pub card: CardResponse,
-    /// Hamming distance (0..=256) between the query and this card's fingerprint —
-    /// smaller is a closer visual match. Surfaced so the client can flag a low-confidence
+    /// Which face of the printing matched: `0` for the front (or a single-faced card), else
+    /// the position in `card.faces` of the face that was scanned.
+    pub face_index: i32,
+    /// Hamming distance (0..=256) between the scan and this card's fingerprint — the mean
+    /// over the four closest fingerprints sent, rounded; smaller is a closer visual match. Surfaced so the client can flag a low-confidence
     /// result or present a chooser among near-ties.
     pub distance: u32,
 }
@@ -63,6 +88,107 @@ pub struct ScanMatch {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ScanResponse {
     pub data: Vec<ScanMatch>,
+}
+
+/// A set code + collector number read off the card, as the printing lookup compares them.
+#[derive(Debug, PartialEq, Eq)]
+struct PrintingHint {
+    /// Lower-cased, as stored.
+    set_code: String,
+    /// The spellings to compare with the stored column, raw — see [`number_spellings`].
+    numbers: Vec<String>,
+}
+
+impl PrintingHint {
+    /// Validate and normalise the optional hint fields; `None` unless both are present and
+    /// non-blank (one alone names no printing).
+    fn from_request(
+        set_code: Option<&str>,
+        collector_number: Option<&str>,
+    ) -> Result<Option<Self>, AppError> {
+        let set_code = hint_field("set_code", set_code)?;
+        let number = hint_field("collector_number", collector_number)?;
+        Ok(set_code.zip(number).map(|(set_code, number)| Self {
+            set_code: set_code.to_lowercase(),
+            numbers: number_spellings(number),
+        }))
+    }
+}
+
+/// One hint field, trimmed; blank is absent. Over-long or carrying control characters (a
+/// NUL is a Postgres error) is a 422.
+fn hint_field<'a>(name: &str, value: Option<&'a str>) -> Result<Option<&'a str>, AppError> {
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if value.chars().count() > MAX_HINT_CHARS || value.chars().any(char::is_control) {
+        return Err(AppError::Validation(format!(
+            "{name} must be at most {MAX_HINT_CHARS} printable characters"
+        )));
+    }
+    Ok(Some(value))
+}
+
+/// The spellings a read collector number is looked up under. Numbers are stored unpadded
+/// with their letter in either case (`12a`, `AFR-12`), so: as read, without its zero
+/// padding, and both in each case. Raw spellings rather than `LOWER(column)`, which the
+/// index can't seek.
+fn number_spellings(number: &str) -> Vec<String> {
+    let unpadded = number.trim_start_matches('0');
+    // Only padding in front of a digit is padding: "0" and "0a" are numbers of their own.
+    let unpadded = if unpadded.starts_with(|c: char| c.is_ascii_digit()) {
+        unpadded
+    } else {
+        number
+    };
+    let mut spellings: Vec<String> = [number, unpadded]
+        .into_iter()
+        .flat_map(|n| {
+            [
+                n.to_string(),
+                n.to_ascii_lowercase(),
+                n.to_ascii_uppercase(),
+            ]
+        })
+        .collect();
+    spellings.sort();
+    spellings.dedup();
+    spellings
+}
+
+/// The one hit a printing hint adds to a full candidate list: the printing it names, else
+/// the closest other printing of the same card, when it lies within `max_distance` but
+/// `top_k` cut it off. `None` when the list already shows that printing, or shows the same
+/// card and the exact printing has no visual support — OCR misreads digits, so the hint
+/// only surfaces what the fingerprints support, it never fabricates a match.
+async fn hinted_hit(
+    db: &DatabaseConnection,
+    index: &FingerprintIndex,
+    game: &str,
+    queries: &[[u8; PHASH_BYTES]],
+    max_distance: u32,
+    hits: &[ScanHit],
+    hint: &PrintingHint,
+) -> Result<Option<ScanHit>, AppError> {
+    let listed = |ids: &HashSet<String>| hits.iter().any(|hit| ids.contains(&hit.external_id));
+    let within = |ids: &HashSet<String>| {
+        index
+            .nearest_among(game, queries, ids)
+            .filter(|hit| hit.distance <= max_distance)
+    };
+
+    let exact = fingerprints::printings_numbered(db, game, &hint.set_code, &hint.numbers).await?;
+    if exact.is_empty() || listed(&exact) {
+        return Ok(None);
+    }
+    if let Some(hit) = within(&exact) {
+        return Ok(Some(hit));
+    }
+    let siblings = fingerprints::sibling_printings(db, game, &exact).await?;
+    if listed(&siblings) {
+        return Ok(None);
+    }
+    Ok(within(&siblings))
 }
 
 /// Scan a card
@@ -78,8 +204,8 @@ pub struct ScanResponse {
     responses(
         (status = 200, description = "Ranked matches nearest first (empty when nothing is within the confidence radius).", body = ScanResponse),
         (status = 401, description = "Missing or invalid API key."),
-        (status = 404, description = "Unknown game, or the visual scanner is not available on this instance."),
-        (status = 422, description = "No fingerprints, too many, or a fingerprint of the wrong byte length."),
+        (status = 404, description = "Unknown game, or the visual scanner is not available on this instance (`code: scanner_unavailable`)."),
+        (status = 422, description = "No fingerprints, too many, a fingerprint of the wrong byte length, or an over-long `set_code` / `collector_number`."),
     ),
 )]
 pub async fn scan_cards(
@@ -105,13 +231,19 @@ pub async fn scan_cards(
         queries.push(arr);
     }
 
+    let hint = PrintingHint::from_request(
+        payload.set_code.as_deref(),
+        payload.collector_number.as_deref(),
+    )?;
+
     let index = state.fingerprint_index();
     if index.is_empty() {
         // No index built / imported yet — distinct from "matched nothing" so the client
         // can tell "scanner unavailable here" apart from "this card isn't recognised".
-        return Err(AppError::NotFound(
-            "the visual scanner is not available on this instance yet".to_string(),
-        ));
+        return Err(AppError::CodedNotFound {
+            code: SCANNER_UNAVAILABLE,
+            message: "the visual scanner is not available on this instance yet".to_string(),
+        });
     }
 
     let top_k = payload
@@ -124,13 +256,32 @@ pub async fn scan_cards(
     // beyond it a hit is more likely garbage than the card. The client shows the whole
     // ranked list as pickable candidates after a manual capture, so even a weak-but-
     // plausible match is offered (the user picks the right one) rather than dropped.
-    let hits: Vec<fingerprints::ScanHit> = index
+    let mut hits: Vec<ScanHit> = index
         .nearest(&game, &queries, top_k)
         .into_iter()
         .filter(|hit| hit.distance <= max_distance)
         .collect();
     if hits.is_empty() {
         return Ok(Json(ScanResponse { data: Vec::new() }));
+    }
+
+    // A full list may have cut off the printing the client read off the card. (A list short
+    // of `top_k` already holds everything within the radius, so there is nothing to look
+    // up.) Whatever `top_k` cut ranks after everything it kept, so appending keeps order.
+    if let Some(hint) = &hint
+        && hits.len() == top_k
+        && let Some(hit) = hinted_hit(
+            &state.db,
+            &index,
+            &game,
+            &queries,
+            max_distance,
+            &hits,
+            hint,
+        )
+        .await?
+    {
+        hits.push(hit);
     }
 
     // Dress each hit with its full card detail (one query), preserving the ranked order.
@@ -141,10 +292,44 @@ pub async fn scan_cards(
         .filter_map(|hit| {
             cards.get(&hit.external_id).cloned().map(|card| ScanMatch {
                 card: CardResponse::from(card),
+                face_index: hit.face_index,
                 distance: hit.distance,
             })
         })
         .collect();
 
     Ok(Json(ScanResponse { data }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn number_spellings_cover_padding_and_case() {
+        assert_eq!(number_spellings("012a"), ["012A", "012a", "12A", "12a"]);
+        assert_eq!(number_spellings("145"), ["145"]);
+        // A zero that isn't padding is kept.
+        assert_eq!(number_spellings("0"), ["0"]);
+        assert_eq!(number_spellings("AFR-12"), ["AFR-12", "afr-12"]);
+    }
+
+    #[test]
+    fn a_hint_needs_both_fields_and_is_bounded() {
+        let hint = |set, number| PrintingHint::from_request(set, number);
+        assert_eq!(hint(None, None).unwrap(), None);
+        assert_eq!(hint(Some("lea"), None).unwrap(), None);
+        assert_eq!(hint(Some(" "), Some("1")).unwrap(), None);
+        assert_eq!(
+            hint(Some(" LEA "), Some("001")).unwrap(),
+            Some(PrintingHint {
+                set_code: "lea".into(),
+                numbers: vec!["001".into(), "1".into()],
+            })
+        );
+        let long = "9".repeat(MAX_HINT_CHARS + 1);
+        assert!(hint(Some("lea"), Some(&long)).is_err());
+        assert!(hint(Some(&long), None).is_err());
+        assert!(hint(Some("l\0a"), Some("1")).is_err());
+    }
 }

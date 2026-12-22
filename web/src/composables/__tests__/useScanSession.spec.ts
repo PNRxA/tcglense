@@ -136,6 +136,7 @@ async function mountSession() {
     fingerprints: [new Uint8Array(32)],
     setText: 'OLD • EN',
     foil: false,
+    fresh: false,
   })
   await flushPromises()
 }
@@ -278,6 +279,7 @@ describe('useScanSession printing resolution', () => {
         fingerprints: [new Uint8Array(32)],
         setText: 'ALT • EN',
         foil: false,
+        fresh: false,
       }),
     ).resolves.toBe('busy')
 
@@ -304,6 +306,7 @@ describe('useScanSession printing resolution', () => {
       fingerprints: [new Uint8Array(32)],
       setText: 'OLD • EN',
       foil: false,
+      fresh: false,
     })
     await flushPromises()
     expect(session.ready.value).toBe(true)
@@ -379,7 +382,12 @@ describe('useScanSession visual printing priority', () => {
       },
     })
     wrapper = mount(Host)
-    await session.handleCapture({ fingerprints: [new Uint8Array(32)], setText, foil: false })
+    await session.handleCapture({
+      fingerprints: [new Uint8Array(32)],
+      setText,
+      foil: false,
+      fresh: false,
+    })
     await flushPromises()
   }
 
@@ -431,6 +439,7 @@ describe('useScanSession visual printing priority', () => {
       fingerprints: [new Uint8Array(32)],
       setText: 'TLA • EN',
       foil: false,
+      fresh: false,
     })
     await flushPromises()
     expect(session.selectedId.value).toBe(unloaded.id)
@@ -459,7 +468,12 @@ describe('useScanSession foil detection', () => {
       },
     })
     wrapper = mount(Host)
-    await session.handleCapture({ fingerprints: [new Uint8Array(32)], setText: 'NEO • EN', foil })
+    await session.handleCapture({
+      fingerprints: [new Uint8Array(32)],
+      setText: 'NEO • EN',
+      foil,
+      fresh: false,
+    })
     await flushPromises()
     return target
   }
@@ -515,6 +529,7 @@ describe('useScanSession foil detection', () => {
       fingerprints: [new Uint8Array(32)],
       setText: 'NEO • EN',
       foil: true,
+      fresh: false,
     })
     await flushPromises()
     expect(session.target.quantity).toBe(0)
@@ -544,6 +559,7 @@ describe('useScanSession repeat commits', () => {
       fingerprints: [new Uint8Array(32)],
       setText: 'NEO • EN',
       foil: false,
+      fresh: false,
     })
     await flushPromises()
     return target
@@ -625,6 +641,7 @@ describe('useScanSession manual adds', () => {
       fingerprints: [new Uint8Array(32)],
       setText: 'NEO • EN',
       foil: false,
+      fresh: false,
     })
     await flushPromises()
     return target

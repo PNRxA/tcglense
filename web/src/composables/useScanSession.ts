@@ -1,18 +1,18 @@
 import { computed, nextTick, reactive, ref, watch, type Ref } from 'vue'
 import type { Card, CollectionQuantities, ScanMatch as ApiScanMatch } from '@/lib/api'
-import { useScanMutation } from '@/composables/useScan'
-import { parseSetHint } from '@/lib/scan/ocr'
-import type { ScanCapture } from '@/composables/useCardScanner'
 import {
   COLLECTION_DESTINATION,
   sameScanTarget,
   type ScanDestinationKey,
 } from '@/lib/scanDestination'
+import { useScanCapture } from '@/composables/scan/useScanCapture'
 import { useScanPrinting, type ScanMatch } from '@/composables/scan/useScanPrinting'
 import { useScanLog, type ManualAdd, type SessionEntry } from '@/composables/scan/useScanLog'
 import { holdingsDestinationInfo, useScanTargets } from '@/composables/scan/useScanTargets'
 import { ScanCommitError, type ScanCommitCode } from '@/composables/scan/types'
+import type { ScanProblemCode } from '@/composables/scan/scanProblem'
 
+export type { CaptureContext, CaptureOutcome } from '@/composables/scan/useScanCapture'
 export type { ScanMatch } from '@/composables/scan/useScanPrinting'
 export type { ManualAdd, SessionEntry } from '@/composables/scan/useScanLog'
 
@@ -30,17 +30,14 @@ export type { ManualAdd, SessionEntry } from '@/composables/scan/useScanLog'
 // holding's ABSOLUTE total (owned + the scanned copy); for a binder or deck it edits the copies
 // to put in now (additive, from zero). Either way `seedBase` is what is already written and
 // `target` what the panel would make it, so a repeat commit of an untouched panel is a no-op.
+//
+// What a capture does to the card on screen (a new match, a better read, another copy, a hold)
+// is `scan/useScanCapture`, which works through the state and steps handed to it below.
 
 /** Regular copies a fresh scan proposes — you showed the camera one card. */
 const SCANNED_COPIES = 1
 
-/** How many name candidates to keep for the confirm/correct dropdown (from the distinct
- * names of the top visual matches). */
-const NAME_CANDIDATE_LIMIT = 8
-
 const ZERO: CollectionQuantities = { quantity: 0, foil_quantity: 0 }
-
-export type CaptureOutcome = 'matched' | 'same' | 'unmatched' | 'busy'
 
 /** Why the last commit didn't land (the card stays tentative). */
 export interface ScanCommitProblem {
@@ -57,6 +54,8 @@ export interface ScanSessionOptions {
    * `invalid`): the session falls back to the collection whenever this is true and nothing is
    * locked, without committing to the gone place. */
   destinationInvalid?: Ref<boolean>
+  /** Hands-free scanning is on: a fresh capture of the card on screen is another copy. */
+  handsFree?: Ref<boolean>
 }
 
 export function useScanSession(
@@ -64,8 +63,6 @@ export function useScanSession(
   destination: Ref<ScanDestinationKey> = ref(COLLECTION_DESTINATION),
   options: ScanSessionOptions = {},
 ) {
-  const scanMutation = useScanMutation()
-
   // A Stop/navigation finalizer can race the auto-advance commit. Share the same promise so
   // both callers wait for one write instead of either double-writing or treating the in-flight
   // commit as a failed/no-op save.
@@ -80,9 +77,16 @@ export function useScanSession(
   const resolving = ref(false)
   const finalizing = ref(false)
   const undoing = ref(false)
-  // True when the last capture matched no catalog card (nothing within the visual
-  // confidence radius) — drives the "not recognised" nudge.
-  const unrecognized = ref(false)
+  // Why the last capture found no card (null once one does) — nothing within the visual
+  // confidence radius, or a request that never got its answer.
+  const scanProblem = ref<ScanProblemCode | null>(null)
+  // A same-card scan that counted nothing: the finish "Add another copy" would add.
+  const copyOffer = ref<{ foil: boolean } | null>(null)
+  // Another card looked about as close to the one on screen, and the user hasn't checked it yet.
+  const uncertain = ref(false)
+  // The user chose this printing, or these counts: a later read never changes them.
+  let printingChosen = false
+  let countsEdited = false
   const commitError = ref(false)
   const commitProblem = ref<ScanCommitProblem | null>(null)
   /** What the last Undo couldn't reverse, in words (empty when it reversed everything). */
@@ -152,6 +156,8 @@ export function useScanSession(
 
   function selectId(id: string) {
     if (actionsLocked()) return
+    markReviewed()
+    printingChosen = true
     printing.applySelectedId(id)
   }
 
@@ -170,6 +176,7 @@ export function useScanSession(
     }
     target.quantity = seedBase.quantity + add.quantity
     target.foil_quantity = seedBase.foil_quantity + add.foil_quantity
+    countsEdited = delta !== undefined
     seeded.value = true
   }
 
@@ -183,12 +190,26 @@ export function useScanSession(
     seedTarget(delta)
   }
 
-  // Seed once per printing, off the settled baseline.
-  watch([selectedId, ownedReady], seedIfReady, { immediate: true })
+  // Seed once per printing, off the settled baseline. `seeded` is watched too: a printing
+  // cleared and picked again within one flush looks unchanged to `selectedId`.
+  watch([selectedId, ownedReady, seeded], seedIfReady, { immediate: true })
 
-  function startMatch(next: ScanMatch) {
+  /** The user has looked at the card on screen and acted on it, so neither it nor a doubtful
+   * read held behind it needs them any more. */
+  function markReviewed() {
+    uncertain.value = false
+    if (scanProblem.value === 'uncertain') {
+      scanProblem.value = null
+      capturing.settleOwed()
+    }
+  }
+
+  function startMatch(next: ScanMatch, doubtful = false) {
     match.value = next
-    unrecognized.value = false
+    uncertain.value = doubtful
+    scanProblem.value = null
+    copyOffer.value = null
+    printingChosen = false
     printing.selectedName.value = next.name
     printing.applySelectedId('')
   }
@@ -197,7 +218,9 @@ export function useScanSession(
   function setName(name: string) {
     if (actionsLocked()) return
     if (!match.value || name === match.value.name) return
+    markReviewed()
     match.value = { ...match.value, name }
+    printingChosen = false
     printing.selectedName.value = name
     printing.applySelectedId('')
   }
@@ -207,14 +230,42 @@ export function useScanSession(
   function pickCandidate(card: Card) {
     if (actionsLocked()) return
     if (!match.value) return
+    markReviewed()
     if (card.name !== match.value.name) setName(card.name)
+    printingChosen = true
     printing.applySelectedId(card.id)
   }
 
   function adjust(which: 'quantity' | 'foil_quantity', delta: number) {
     if (!seeded.value || actionsLocked()) return
+    markReviewed()
     target[which] = Math.max(0, target[which] + delta)
+    countsEdited = true
+    copyOffer.value = null
   }
+
+  /** One more pending copy of the card on screen: on top of the holding's total, or one more to
+   * put in the binder or deck — `target` minus `seedBase` is the pending copies either way. */
+  function addCopy(foil: boolean) {
+    target[foil ? 'foil_quantity' : 'quantity'] += SCANNED_COPIES
+    countsEdited = true
+    copyOffer.value = null
+  }
+
+  /** The user's yes to a same-card scan being a second physical copy. */
+  function addAnotherCopy() {
+    if (!copyOffer.value || !seeded.value || actionsLocked()) return
+    markReviewed()
+    addCopy(copyOffer.value.foil)
+  }
+
+  /** Copies the next commit would add, for the status line. */
+  const pendingCopies = computed(() =>
+    seeded.value
+      ? Math.max(0, target.quantity - seedBase.quantity) +
+        Math.max(0, target.foil_quantity - seedBase.foil_quantity)
+      : 0,
+  )
 
   function clearProblem() {
     commitError.value = false
@@ -246,10 +297,12 @@ export function useScanSession(
 
   function clearCurrent() {
     match.value = null
+    markReviewed()
     printing.selectedName.value = ''
     printing.applySelectedId('')
     seeded.value = false
     clearProblem()
+    copyOffer.value = null
     candidates.value = []
   }
 
@@ -264,18 +317,6 @@ export function useScanSession(
   async function confirmCurrent(): Promise<void> {
     if (actionsLocked()) return
     if (await finalizeCurrent()) clearCurrent()
-  }
-
-  /** The distinct card names of the ranked visual matches, best first, capped — the
-   * correction dropdown (if the top visual match's name is wrong, a runner-up may be
-   * right). */
-  function uniqueNames(matches: ApiScanMatch[]): string[] {
-    const out: string[] = []
-    for (const m of matches) {
-      if (!out.includes(m.card.name)) out.push(m.card.name)
-      if (out.length >= NAME_CANDIDATE_LIMIT) break
-    }
-    return out
   }
 
   /** Write the current match to the destination, unless nothing changed. Logs the write with
@@ -531,69 +572,36 @@ export function useScanSession(
     if (actionsLocked()) return false
     if (match.value && !(await finalizeCurrent())) return false
     clearCurrent()
+    // Typed because the camera missed it, so a retry of that capture is not a second copy.
+    capturing.settleOwed()
     startMatch({ ocrName: name, hint: {}, candidates: [name], name, source: 'manual' })
     return true
   }
 
-  /**
-   * Process a fresh capture. Identifies the card **visually** (its fingerprint → the
-   * match endpoint), and pins the exact printing from the OCR'd set line. If it resolves
-   * to a genuinely different card, it commits the one on screen and swaps in the new
-   * match; the same card (or an unrecognised one) leaves the current match untouched.
-   */
-  async function handleCapture(capture: ScanCapture): Promise<CaptureOutcome> {
-    // Don't advance past a match whose baseline is still loading — commit it first.
-    if (finalizing.value || undoing.value || !currentSettled.value) return 'busy'
-    resolving.value = true
-    try {
-      let matches: ApiScanMatch[]
-      try {
-        const res = await scanMutation.mutateAsync({
-          game: game.value,
-          fingerprints: capture.fingerprints,
-          topK: NAME_CANDIDATE_LIMIT,
-        })
-        matches = res.data
-      } catch {
-        // Transient scan failure (offline, or no index on this instance yet): treat as
-        // unrecognised and leave the current card untouched; the next capture retries.
-        unrecognized.value = true
-        return 'unmatched'
-      }
-      const name = matches[0]?.card.name
-      if (!name) {
-        unrecognized.value = true
-        return 'unmatched'
-      }
-      // Same card re-scanned: refresh the pickable strip in place. One exception: a later
-      // capture can resolve a foil star the first one missed, so upgrade a false→true foil
-      // verdict and re-seed the scanned copy onto foil (never the other way round).
-      if (match.value && name === match.value.name) {
-        candidates.value = matches
-        if (capture.foil && match.value.hint.foil !== true) {
-          match.value = { ...match.value, hint: { ...match.value.hint, foil: true } }
-          if (selectedId.value && ownedReady.value) seedTarget()
-        }
-        return 'same'
-      }
-      await commitCurrent()
-      // A failed save keeps the current card on screen rather than silently replacing (and
-      // losing) it; the next capture retries the commit. Leave candidates untouched so the
-      // strip keeps showing the retained match, not the (not yet committed) new scan.
-      if (commitError.value) return 'busy'
-      candidates.value = matches
-      startMatch({
-        ocrName: name,
-        hint: { ...parseSetHint(capture.setText), foil: capture.foil },
-        candidates: uniqueNames(matches),
-        name,
-        source: 'scan',
-      })
-      return 'matched'
-    } finally {
-      resolving.value = false
-    }
-  }
+  const capturing = useScanCapture({
+    game,
+    handsFree: computed(() => options.handsFree?.value === true),
+    match,
+    candidates,
+    printing,
+    scanProblem,
+    copyOffer,
+    uncertain,
+    seeded,
+    resolving,
+    finalizing,
+    undoing,
+    currentSettled,
+    commitError,
+    printingChosen: () => printingChosen,
+    countsEdited: () => countsEdited,
+    copyPending: () => !sameCounts(target, seedBase),
+    finalizeInFlight: () => finalizeInFlight,
+    startMatch,
+    addCopy,
+    commitCurrent,
+    clearProblem,
+  })
 
   /** Reverse a logged write in the place it went to (see each writer's undo). */
   function undo(index: number): Promise<boolean> {
@@ -676,14 +684,17 @@ export function useScanSession(
     // session
     log,
     addedCount,
-    unrecognized,
+    scanProblem,
+    copyOffer,
+    uncertain,
+    pendingCopies,
     commitError,
     commitProblem,
     undoProblems,
     destinationNotice,
     committing: targets.pending,
     // actions
-    handleCapture,
+    handleCapture: capturing.handleCapture,
     commitCurrent,
     finalizeCurrent,
     confirmCurrent,
@@ -691,6 +702,7 @@ export function useScanSession(
     selectId,
     setName,
     adjust,
+    addAnotherCopy,
     undo,
     logManualEntry,
     retryOwned,

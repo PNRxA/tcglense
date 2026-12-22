@@ -1533,6 +1533,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   landing (`PublicCollectionView`) renders them through the shared `ProductHoldingSection`
   (public mode = a `handle` prop) and the read-only `PublicProductBrowseView` (a `readonly`
   `ProductGrid`, owner's counts as a static badge).
+- **The scanner counts a copy silently only hands-free, on a `fresh` capture**
+  (`scan/useScanCapture.ts`; `lib/scan/cardPresence.ts` decides fresh), always as a
+  pending `target` delta through the normal commit; any other rescan offers "Add another copy".
+  A rescan never overrides a printing the user chose or counts they edited. Hands-free capture
+  goes only through `scan/useAutoCapture.ts`: one attempt per `autoReady` rise, blocked while a
+  problem needs the user — an **uncertain** match (`match.ts::isUncertain`: under 6 bits ahead
+  of the nearest other name, not keyed by the set line) included, until the user picks, edits,
+  adds or discards it. A doubtful **automatic** read with a card on screen commits and counts
+  nothing (outcome `unsure`), and a doubtful read never adds a copy in any mode; Stop, leave and
+  page-hide still save the card on screen.
 - **The scanner writes through one destination seam** (`web/src/composables/scan/`): the
   session (`useScanSession`) owns the rapid-add rhythm — a match is tentative until the next
   scan, Stop, navigation or page-hide commits it, one shared in-flight commit, a failed save
@@ -5068,6 +5078,14 @@ Rationale: [`tradeoffs.md` § Server-rendered page documents and sitemaps](./tra
   image path** — the one sanctioned exception is the opt-in fingerprint build
   (`FINGERPRINT_BUILD_ENABLED`, default off); read `docs/tradeoffs.md` §Visual card
   scanner before touching it.
+- **The scan index holds one row per distinct face image, and a scan never answers without
+  visual support.** `fingerprints::face_small_urls` is the one place that decides which faces
+  are hashed (own image only, URLs deduped, `art_series` backs excluded); pending work is per
+  `(card, face)`, so widening what is hashed stays a backfill, never an `algo_version` bump
+  (that is for a change to the hash itself). `ScanRequest`'s `set_code` + `collector_number`
+  may only surface a printing already within `FINGERPRINT_MAX_DISTANCE` that `top_k` cut off —
+  at its true distance, at most one, appended — and are validated before any lookup; the
+  no-index 404 keeps `code: "scanner_unavailable"`.
 - **Card image slots are semantic sizes; the format is whatever the provider URL says.**
   `cards.image_*` / `StoredFace.image_*` are filled from Scryfall's `image_uris` by the one
   `ImageUris::slot_*` mapping (new WebP/`jpeg` keys first, legacy JPEG keys as fallback) —

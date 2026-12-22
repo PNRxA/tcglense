@@ -8,11 +8,25 @@ export type ScanRequest = {
  * One or more 256-bit perceptual hashes (32 bytes each): the cropped card plus a
  * few small geometric variants (rotations / inset corrections) the client tries, so
  * a residually-rotated or loosely-cropped scan still matches the tight, upright
- * reference. The server keeps each card's **best** (minimum) distance across them.
+ * reference. The server scores each card on the mean of its four closest ones (all of
+ * them, when there are fewer), so several near variants count for more than one lucky one.
  */
 fingerprints: Array<Array<number>>, 
 /**
  * How many ranked matches to return (clamped to `[1, 25]`); absent = the server
  * default (`FINGERPRINT_TOP_K`).
  */
-top_k: number | null, };
+top_k: number | null, 
+/**
+ * The set code read off the card, any case. Only used together with
+ * `collector_number`: when the printing they name — or, failing that, another printing
+ * of the same card — looks like the scan but was cut off by `top_k`, it is added to the
+ * matches (which may then be one longer). It never adds a card the fingerprints don't
+ * support, and never changes a distance or the order.
+ */
+set_code: string | null, 
+/**
+ * The collector number read off the card, any case, with or without zero padding. See
+ * `set_code`.
+ */
+collector_number: string | null, };

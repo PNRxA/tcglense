@@ -182,4 +182,11 @@ describe('ScanMatchPanel', () => {
     expect(regular.text()).toBe('—')
     expect(regular.attributes('aria-label')).toBe('Regular: count unavailable')
   })
+
+  it('asks for a check only while the match is uncertain', async () => {
+    const wrapper = mountPanel({ uncertain: true })
+    expect(wrapper.get('[data-testid="scan-uncertain"]').text()).toContain('check the match')
+    await wrapper.setProps({ uncertain: false })
+    expect(wrapper.find('[data-testid="scan-uncertain"]').exists()).toBe(false)
+  })
 })

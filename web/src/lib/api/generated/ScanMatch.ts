@@ -10,8 +10,13 @@ export type ScanMatch = {
  */
 card: Card, 
 /**
- * Hamming distance (0..=256) between the query and this card's fingerprint —
- * smaller is a closer visual match. Surfaced so the client can flag a low-confidence
+ * Which face of the printing matched: `0` for the front (or a single-faced card), else
+ * the position in `card.faces` of the face that was scanned.
+ */
+face_index: number, 
+/**
+ * Hamming distance (0..=256) between the scan and this card's fingerprint — the mean
+ * over the four closest fingerprints sent, rounded; smaller is a closer visual match. Surfaced so the client can flag a low-confidence
  * result or present a chooser among near-ties.
  */
 distance: number, };

@@ -115,6 +115,7 @@ async function capture() {
     fingerprints: [new Uint8Array(32)],
     setText: '',
     foil: false,
+    fresh: false,
   })
   await flushPromises()
   return outcome
@@ -250,6 +251,7 @@ describe('useScanSession — binder', () => {
       fingerprints: [new Uint8Array(32)],
       setText: '',
       foil: false,
+      fresh: false,
     })
     expect(outcome).toBe('busy')
     expect(session.match.value?.name).toBe('Sol Ring')

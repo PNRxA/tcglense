@@ -31,7 +31,14 @@ export function phashFromLuma(luma: Uint8Array, width: number, height: number): 
   if (width === 0 || height === 0 || luma.length < width * height) {
     return new Uint8Array(PHASH_BYTES)
   }
-  return threshold(dctLowFreq(downsample(luma, width, height)))
+  return hashGrid(lumaGrid(luma, width, height))
+}
+
+/** The last two steps of the pipeline on their own: DCT + median threshold of a 32×32 luma
+ * grid. Split out for the scanner's query hash (`variantHasher.ts`), which conditions the
+ * grid before this step; {@link phashFromLuma} is this over the plain {@link lumaGrid}. */
+export function hashGrid(grid: Float64Array): Uint8Array {
+  return threshold(dctLowFreq(grid))
 }
 
 /** Hash a packed RGBA (4 bytes/pixel) buffer — grayscale first, then
@@ -57,7 +64,7 @@ export function phashFromRgba(
 /** Box-average `luma` down to a flat `DCT_N`×`DCT_N` grid of integer averages
  * (0..255). Each output cell averages the source pixels in its floor-partitioned box;
  * a box is guaranteed non-empty even when the source is smaller than `DCT_N`. */
-function downsample(luma: Uint8Array, width: number, height: number): Float64Array {
+export function lumaGrid(luma: Uint8Array, width: number, height: number): Float64Array {
   const grid = new Float64Array(DCT_N * DCT_N)
   for (let ty = 0; ty < DCT_N; ty++) {
     const y0 = Math.floor((ty * height) / DCT_N)

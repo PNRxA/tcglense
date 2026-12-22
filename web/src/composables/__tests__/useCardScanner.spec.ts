@@ -289,6 +289,13 @@ describe('useCardScanner live detection loop', () => {
     )
   }
 
+  /** Run a capture through to the end: its second frame waits on the (fake) clock. */
+  async function captureNow(scanner: ReturnType<typeof useCardScanner>) {
+    const captured = scanner.capture()
+    await vi.advanceTimersByTimeAsync(90)
+    return captured
+  }
+
   async function startLive() {
     mockCamera()
     mocks.loadOpenCv.mockResolvedValue({}) // a truthy stand-in runtime
@@ -444,7 +451,7 @@ describe('useCardScanner live detection loop', () => {
     // First capture frame: the ROI search misses (e.g. the card sits against the
     // window's artificial edge) and the full-frame retry recovers it.
     mocks.detectCardQuadCv.mockReturnValueOnce(null).mockReturnValue(locked)
-    const captured = await scanner.capture()
+    const captured = await captureNow(scanner)
     expect(captured).not.toBeNull()
 
     const captureCalls = mocks.detectCardQuadCv.mock.calls.slice(2)
@@ -470,7 +477,7 @@ describe('useCardScanner live detection loop', () => {
     vi.advanceTimersByTime(240)
     expect(scanner.detectedQuad.value).toEqual(locked)
 
-    expect(await scanner.capture()).toBeNull()
+    expect(await captureNow(scanner)).toBeNull()
     expect(scanner.detectedQuad.value).toBeNull()
     // The capture re-detection searches the tracked prior's ROI in capture mode with
     // the full detection ladder.
@@ -504,7 +511,7 @@ describe('useCardScanner live detection loop', () => {
       .mockReturnValueOnce(inner)
     vi.advanceTimersByTime(240)
 
-    expect(await scanner.capture()).toBeNull()
+    expect(await captureNow(scanner)).toBeNull()
     expect(scanner.detectedQuad.value).toBeNull()
     wrapper.unmount()
   })
@@ -518,13 +525,14 @@ describe('useCardScanner live detection loop', () => {
     vi.advanceTimersByTime(240)
     const callsBeforeCapture = mocks.detectCardQuadCv.mock.calls.length
 
-    const captured = await scanner.capture()
+    const captured = await captureNow(scanner)
 
     expect(captured).not.toBeNull()
-    expect(captured!.fingerprints).toHaveLength(36)
+    // 2 frames × 14 variants × both ways up — inside the match endpoint's cap of 64.
+    expect(captured!.fingerprints).toHaveLength(56)
     // Every pooled frame has fresh high-resolution geometry; the live tracked quad is
     // only the initial reference and cannot mutate the in-progress burst.
-    expect(mocks.detectCardQuadCv).toHaveBeenCalledTimes(callsBeforeCapture + 4)
+    expect(mocks.detectCardQuadCv).toHaveBeenCalledTimes(callsBeforeCapture + 2)
     // Burst frames search the previous accepted quad's ROI in capture mode.
     expect(mocks.detectCardQuadCv).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -553,10 +561,10 @@ describe('useCardScanner live detection loop', () => {
     vi.advanceTimersByTime(240)
     const callsBeforeCapture = mocks.detectCardQuadCv.mock.calls.length
 
-    const captured = await scanner.capture()
+    const captured = await captureNow(scanner)
 
     expect(captured).not.toBeNull()
-    expect(captured!.fingerprints).toHaveLength(9)
+    expect(captured!.fingerprints).toHaveLength(28) // one frame's variants, both ways up
     expect(mocks.detectCardQuadCv).toHaveBeenCalledTimes(callsBeforeCapture + 2)
     wrapper.unmount()
   })
@@ -573,11 +581,150 @@ describe('useCardScanner live detection loop', () => {
     mocks.hamming.mockReturnValueOnce(64)
     vi.advanceTimersByTime(240)
 
-    const captured = await scanner.capture()
+    const captured = await captureNow(scanner)
 
     expect(captured).not.toBeNull()
-    expect(captured!.fingerprints).toHaveLength(9)
+    expect(captured!.fingerprints).toHaveLength(28) // one frame's variants, both ways up
     expect(mocks.hamming).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('detects on a downscale of the native frame it cuts the set line from', async () => {
+    vi.useFakeTimers()
+    mockBurstFrameEnvironment()
+    mockCamera()
+    mocks.loadOpenCv.mockResolvedValue({})
+    const { video, getContext } = mockVideoAndCanvas()
+    Object.assign(video.value!, { videoWidth: 1920, videoHeight: 1080 })
+    const draws: { source: unknown; width: number; height: number }[] = []
+    getContext.mockImplementation(function (this: HTMLCanvasElement) {
+      return {
+        drawImage: (source: unknown) =>
+          draws.push({ source, width: this.width, height: this.height }),
+        putImageData: () => {},
+        clearRect: () => {},
+        save: () => {},
+        restore: () => {},
+        translate: () => {},
+        rotate: () => {},
+        getImageData: (_x: number, _y: number, w: number, h: number) => ({
+          data: new Uint8ClampedArray(w * h * 4),
+          width: w,
+          height: h,
+        }),
+      } as unknown as CanvasRenderingContext2D
+    } as never)
+    const { scanner, wrapper } = mountScanner(video)
+    await scanner.start()
+    await flushPromises()
+    mocks.detectCardQuadCv.mockReturnValue(quadAt(0.2, 0.15))
+    vi.advanceTimersByTime(240)
+    draws.length = 0
+
+    expect(await captureNow(scanner)).not.toBeNull()
+
+    // The first frame is one draw of the video at full size; the detection frame comes from
+    // that canvas, never from a second (later) read of the video.
+    expect(draws[0]).toMatchObject({ width: 1920, height: 1080 })
+    expect(draws[0]!.source).toBe(video.value)
+    expect(draws[1]).toMatchObject({ width: 1000, height: 563 })
+    expect(draws[1]!.source).toBeInstanceOf(HTMLCanvasElement)
+    wrapper.unmount()
+  })
+
+  describe('hands-free signals', () => {
+    async function lockSteady() {
+      vi.useFakeTimers()
+      mockBurstFrameEnvironment()
+      const live = await startLive()
+      mocks.detectCardQuadCv.mockReturnValue(quadAt(0.2, 0.15))
+      return live
+    }
+
+    it('is ready only after the lock has been held, and not again for the same card', async () => {
+      const { scanner, wrapper } = await lockSteady()
+      vi.advanceTimersByTime(480)
+      expect(scanner.detectedQuad.value).not.toBeNull()
+      expect(scanner.autoReady.value).toBe(false)
+      vi.advanceTimersByTime(480)
+      expect(scanner.autoReady.value).toBe(true)
+
+      const capturing = captureNow(scanner)
+      expect(scanner.autoReady.value).toBe(false) // a capture in flight is not a new signal
+      expect((await capturing)!.fresh).toBe(true)
+
+      // Still there (the mocked hash distance is 0), so neither ready nor fresh again.
+      vi.advanceTimersByTime(3000)
+      expect(scanner.autoReady.value).toBe(false)
+      expect((await captureNow(scanner))!.fresh).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('counts a held outline as no stillness at all', async () => {
+      const { scanner, wrapper } = await lockSteady()
+      // Lock, then alternate a detection with a dropout the tracker bridges.
+      vi.advanceTimersByTime(240)
+      let tick = 0
+      mocks.detectCardQuadCv.mockImplementation((_cv, _image, opts) =>
+        // A miss may retry full-frame within the same tick; only ROI calls start a tick.
+        opts.window && tick++ % 2 ? null : opts.window ? quadAt(0.2, 0.15) : null,
+      )
+      vi.advanceTimersByTime(5 * 120)
+      expect(scanner.detectedQuad.value).not.toBeNull()
+      expect(scanner.autoReady.value).toBe(false) // only every other tick was observed still
+      wrapper.unmount()
+    })
+
+    it('offers the next card once another picture settles under the same outline', async () => {
+      const { scanner, wrapper } = await lockSteady()
+      vi.advanceTimersByTime(960)
+      expect(await captureNow(scanner)).not.toBeNull()
+
+      // Every live picture is now far from the captured card and identical to the last one
+      // — which is recognisable by having been the newer picture of an earlier comparison.
+      const live = new Set<Uint8Array>()
+      mocks.hamming.mockImplementation((a, b) => {
+        live.add(b)
+        return live.has(a) ? 0 : 120
+      })
+      vi.advanceTimersByTime(120 * 6)
+      expect(scanner.autoReady.value).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('a refused capture consumes nothing but has to be held steady again', async () => {
+      const { scanner, wrapper } = await lockSteady()
+      vi.advanceTimersByTime(960)
+      expect(scanner.autoReady.value).toBe(true)
+
+      mocks.detectCardQuadCv.mockReturnValueOnce(quadAt(0.5, 0.15))
+      expect(await captureNow(scanner)).toBeNull()
+      expect(scanner.autoReady.value).toBe(false)
+      vi.advanceTimersByTime(600)
+      expect(scanner.autoReady.value).toBe(false)
+      vi.advanceTimersByTime(360)
+      expect(scanner.autoReady.value).toBe(true)
+      expect((await captureNow(scanner))!.fresh).toBe(true)
+      wrapper.unmount()
+    })
+  })
+
+  it('reads the line the other way up only when the upright read has no number', async () => {
+    vi.useFakeTimers()
+    mockBurstFrameEnvironment()
+    const { scanner, wrapper } = await startLive()
+    mocks.detectCardQuadCv.mockReturnValue(quadAt(0.2, 0.15))
+    vi.advanceTimersByTime(240)
+
+    mocks.worker.recognize.mockResolvedValueOnce({ data: { text: 'R 0247 NEO EN' } })
+    expect((await captureNow(scanner))!.setText).toBe('R 0247 NEO EN')
+    expect(mocks.worker.recognize).toHaveBeenCalledTimes(1)
+
+    mocks.worker.recognize
+      .mockResolvedValueOnce({ data: { text: 'TOLB' } })
+      .mockResolvedValueOnce({ data: { text: 'R 0247 NEO EN' } })
+    expect((await captureNow(scanner))!.setText).toBe('R 0247 NEO EN')
+    expect(mocks.worker.recognize).toHaveBeenCalledTimes(3)
     wrapper.unmount()
   })
 

@@ -77,4 +77,14 @@ describe('ScanCaptureDock', () => {
     await review!.trigger('click')
     expect(wrapper.emitted('review')).toHaveLength(1)
   })
+
+  it('offers another copy only after a same-card scan, naming the finish', async () => {
+    const wrapper = mountDock({ matchName: 'Sol Ring' })
+    const offer = () => wrapper.findAll('button').find((b) => b.text().includes('Add another'))
+    expect(offer()).toBeUndefined()
+    await wrapper.setProps({ copyOffer: { foil: true } })
+    expect(offer()!.text()).toBe('Add another foil copy')
+    await offer()!.trigger('click')
+    expect(wrapper.emitted('addCopy')).toHaveLength(1)
+  })
 })

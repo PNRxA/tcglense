@@ -1,17 +1,21 @@
 import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
-// tesseract.js is a CommonJS `export =` namespace, so the type comes in via a default
-// import (esModuleInterop) and the runtime via a lazy dynamic import().
-import type Tesseract from 'tesseract.js'
 import { onPageHidden } from '@/composables/usePageHidden'
 import { createCardLock } from '@/lib/scan/cardLock'
+import { createCardPresence } from '@/lib/scan/cardPresence'
 import { detectCardQuad, quadArea, toGray, warpToRect, type Quad } from '@/lib/scan/detect'
+import { detectFoilStarInStrip, STAR_REGION } from '@/lib/scan/foilStar'
+import { createFrameGrabber } from '@/lib/scan/frameGrabber'
 import { cropImageData, priorSearchWindow } from '@/lib/scan/guidedDetect'
 import { detectCardQuadCv, loadOpenCv } from '@/lib/scan/opencvDetect'
-import { detectFoilStar } from '@/lib/scan/foilStar'
-import { cornerMetrics } from '@/lib/scan/quadTracker'
 import { hamming, phashFromRgba } from '@/lib/scan/phash'
 import { guideTarget } from '@/lib/scan/quadSelect'
-import { SET_REGION, regionInRect } from '@/lib/scan/regions'
+import { cornerMetrics } from '@/lib/scan/quadTracker'
+import { SET_REGION } from '@/lib/scan/regions'
+import { enhanceForOcr, readEitherWay, SET_LINE_CARD_WIDTH } from '@/lib/scan/setLine'
+import { createSetLineReader } from '@/lib/scan/setLineReader'
+import { flipQuad, warpCardRegion, type Pixels, type PixelSource } from '@/lib/scan/stripWarp'
+import { createTrackControls } from '@/lib/scan/trackControls'
+import { hashFrame } from '@/lib/scan/variantHasher'
 
 // Camera + on-device vision engine for the card scanner. Owns the getUserMedia stream
 // and turns "the current video frame" into what the session needs to identify the card:
@@ -22,38 +26,24 @@ import { SET_REGION, regionInRect } from '@/lib/scan/regions'
 //
 // The card is auto-detected and perspective-warped to a fixed upright crop (see
 // `lib/scan/detect`); capture revalidates the live lock at higher resolution and refuses
-// clipped or unstable geometry. tesseract.js is a big WASM + trained-data
-// payload, so it's dynamically imported the first time the camera starts (never at app
-// load) and its worker is reused; it now only reads the small set-line strip. Its
-// worker/core/traineddata are self-hosted same-origin assets (see tesseractAssets() in
-// vite.config.ts), never a third-party CDN.
+// clipped or unstable geometry. This file owns the camera lifecycle, the live detection loop
+// and the capture sequence; the pieces they drive live beside `detect` in `lib/scan/`:
+// `frameGrabber` (one video instant at two resolutions), `variantHasher` (fingerprints),
+// `setLine` + `setLineReader` (OCR), `cardPresence` (hands-free signals) and `trackControls`
+// (torch / focus).
 
 export type CameraStatus = 'idle' | 'starting' | 'ready' | 'denied' | 'unavailable' | 'error'
 export type CvStatus = 'loading' | 'ready' | 'fallback'
 
-/** Size of the upright, deskewed crop the card is warped to (61:85, matching the guide
- * and the reference images the index is built from). */
-const WARP_W = 610
-const WARP_H = 850
-
-/** Cap on the frame's long edge used for detection — keeps the per-frame CV cheap on a
- * mid phone without hurting corner accuracy. */
-const FRAME_MAX = 1000
-
-// Geometric variants of each deskewed crop the match query carries. A hand-held scan has
-// residual rotation and small framing error even after detection+warp, and pHash is very
-// sensitive to both, so we hash a small grid of rotations × inset (zoom) corrections and
-// let the server keep the closest. The base crop (rot 0, inset 0) stays first so callers
-// can treat `fingerprints[0]` as the canonical hash.
-const VARIANT_ROTATIONS = [0, -5, 5]
-const VARIANT_INSETS = [0, 0.05, 0.1]
-
-// Crop quality varies a lot frame-to-frame on a hand-held card (perspective from the hold
-// angle, focus, glare) — a card that scores 85 one frame scores 40 the next. So a single
-// capture pools a short BURST of frames (each × its variants) and the server keeps the
-// best match, turning "some frames match" into "the capture matches if any recent frame
-// was good". Only runs on a commit, so the cost is fine.
-const BURST_FRAMES = 4
+// Crop quality varies frame-to-frame on a hand-held card (focus, glare, the hold angle), so
+// a capture pools a second frame a moment after the first: ~90 ms is long enough for the
+// hand and the glare to have moved, and is hidden behind the set-line read that runs
+// meanwhile. More frames measured no better. Each frame sends its 14 variants both ways up
+// (see `variantHasher`) — an upside-down card is 112-136 bits from its reference, far
+// outside the match radius of 96, so it can only be recognised by asking — which makes 56
+// fingerprints, inside the match endpoint's cap of 64.
+const BURST_FRAMES = 2
+const BURST_SPACING_MS = 90
 
 /** Long edge (px) the live frame is downscaled to for continuous detection — small
  * enough that OpenCV runs at a smooth few-fps, large enough for accurate corners. */
@@ -86,31 +76,44 @@ const CAPTURE_MAX_AREA_RATIO = 1.1
  * identities is worse than dropping a useful-but-noisy later frame. */
 const CAPTURE_SAME_CARD_MAX_DISTANCE = 32
 
+/** Size of the crop the live loop hashes to notice that the card under a held lock has been
+ * replaced — about the pixels a card has in the DETECT_MAX frame, and ~1 ms to make. */
+const LIVE_W = 122
+const LIVE_H = 170
+
+/** Card width the foil-star strip is rendered at (from the native frame). */
+const STAR_CARD_WIDTH = 1220
+
 /** What one captured frame yields for the session. */
 export interface ScanCapture {
-  /** 256-bit perceptual hashes of the deskewed card — the base crop plus small geometric
-   * variants; the server matches whichever is closest to the reference. */
+  /** 256-bit perceptual hashes of the card for the match query — every frame's geometric
+   * variants, then the same for the card turned 180°. They are contrast-equalised
+   * (`lib/scan/equalizeGrid`), so they compare with the server's reference hashes, not with
+   * a plain `phashFromRgba` of the same pixels; `[0]` is the first frame's unmodified
+   * outline. The server scores a card on the closest few. At most 64, the endpoint's cap. */
   fingerprints: Uint8Array[]
   /** Raw OCR of the bottom-left collector/set line — the printing hint. */
   setText: string
   /** Whether a printed foil star was found on the card's info line (see `lib/scan/foilStar`).
    * False when OpenCV isn't loaded yet, the crop is too noisy, or the card prints no star. */
   foil: boolean
+  /** Whether this card hadn't been captured yet (see `lib/scan/cardPresence`): false when
+   * the same physical card is still in view from an earlier capture. */
+  fresh: boolean
 }
 
-// Only the characters the set/collector strip can contain — constraining the OCR here
-// sharply cuts misreads of that tiny text. The name strip stays unconstrained (card names
-// use a wide, accented character set). (The foil star `★` is deliberately absent: tesseract's
-// eng model has no such glyph and can never emit it — the star is found visually instead, see
-// `lib/scan/foilStar` + the `foil` field below.)
-const SET_WHITELIST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/•· '
+/** The tiny-print strips of a card, warped from the native frame for one way up. */
+interface CardStrips {
+  setLine: Pixels | null
+  star: Pixels | null
+}
 
 export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
   const status = ref<CameraStatus>('idle')
   const errorMessage = ref<string | null>(null)
   const facingMode = ref<'environment' | 'user'>('environment')
-  /** True while the OCR worker's WASM/trained-data is still downloading/initialising. */
-  const ocrLoading = ref(false)
+  /** Reads the set/collector line; owns the lazily loaded OCR worker. */
+  const setLineReader = createSetLineReader()
   /** OpenCV readiness. Detection waits during ordinary warm-up and only enters the
    * lightweight fallback after an actual load failure. */
   const cvStatus = ref<CvStatus>('loading')
@@ -126,6 +129,16 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
   // noise, snaps on a real move, and bridges brief dropouts. Also the source of the
   // spatial prior the next tick searches around (see lib/scan/cardLock).
   const lock = createCardLock()
+  // Whether the card in view is new and held still — the hands-free signals.
+  const presence = createCardPresence()
+  /** True once a card not captured yet has been locked and held still for ~half a second:
+   * the moment to capture hands-free. False again as soon as a capture starts. */
+  const autoReady = ref(false)
+  let capturing = false
+  // The last outline a detection supported — where to look for a card the detector lost.
+  let lastSeenQuad: Quad | null = null
+  let lastShown: Quad | null = null
+  const controls = createTrackControls()
   // Consecutive live-loop ticks with no raw detection — the counter behind the
   // fallback-pass cadence (a detection resets it, so a card that only a fallback pass
   // sees keeps being re-detected every tick while it stays in frame).
@@ -135,8 +148,6 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
   let priorMisses = 0
 
   let stream: MediaStream | null = null
-  let worker: Tesseract.Worker | null = null
-  let workerInit: Promise<Tesseract.Worker> | null = null
   // Set once the composable's component unmounts, so a late async resolution disposes its
   // resource instead of touching a torn-down component.
   let disposed = false
@@ -144,18 +155,10 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
   // resolves late can tell it was superseded and stop the now-orphaned stream (getUserMedia
   // has no cancellation) rather than going live on a dead component.
   let generation = 0
-  // Reusable scratch canvases — avoid churning DOM nodes per captured frame. `frameCanvas`
-  // holds the (downscaled) video frame we detect in; `cropCanvas` holds the warped card;
-  // `ocrCanvas` holds the upscaled set-line strip handed to Tesseract.
-  const makeCanvas = () =>
-    typeof document !== 'undefined' ? document.createElement('canvas') : null
-  const frameCanvas = makeCanvas()
-  const cropCanvas = makeCanvas()
-  const ocrCanvas = makeCanvas()
-  // Holds each rotated/inset variant while its fingerprint is computed.
-  const variantCanvas = makeCanvas()
+  // Reused scratch canvases — avoid churning DOM nodes per captured frame.
+  const frames = createFrameGrabber()
   // Small canvas the live detection loop reads (downscaled to DETECT_MAX).
-  const detectCanvas = makeCanvas()
+  const detectCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null
 
   // The loaded OpenCV runtime (null until ready), a guard so it's only loaded once, and
   // the live detection loop's timer.
@@ -247,8 +250,9 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
         return
       }
       status.value = 'ready'
+      controls.attach(media.getVideoTracks()[0])
       // Warm the OCR worker so the first real scan isn't stalled behind the download.
-      void ensureWorker().catch(() => {})
+      setLineReader.warm()
       // The scanner page starts warming OpenCV on mount. Retry here if that attempt failed;
       // detection waits for the normal warm-up and only degrades after an actual load failure.
       ensureCv()
@@ -279,6 +283,8 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
     // Invalidate any in-flight start() so its late getUserMedia resolution cleans itself up.
     generation++
     stopDetectLoop()
+    controls.detach()
+    frames.release()
     if (stream) {
       for (const track of stream.getTracks()) {
         track.removeEventListener('ended', onTrackEnded)
@@ -302,48 +308,6 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
       stop()
       await start()
     }
-  }
-
-  async function ensureWorker(): Promise<Tesseract.Worker> {
-    if (worker) return worker
-    if (!workerInit) {
-      ocrLoading.value = true
-      workerInit = import('tesseract.js')
-        .then(({ createWorker, OEM }) =>
-          // Explicit same-origin asset paths — the files the tesseractAssets() plugin in
-          // vite.config.ts publishes under /tesseract/ — instead of tesseract.js's
-          // cdn.jsdelivr.net defaults, so no third-party-served code ever runs with the
-          // app origin's privileges (issue #451). OEM.LSTM_ONLY is the library default,
-          // but it's load-bearing here: only the LSTM cores and traineddata are
-          // published. workerBlobURL: false makes the worker a plain same-origin script
-          // instead of a Blob wrapper, so a `worker-src 'self'` CSP (#450) can hold.
-          createWorker('eng', OEM.LSTM_ONLY, {
-            workerPath: `${import.meta.env.BASE_URL}tesseract/worker.min.js`,
-            corePath: `${import.meta.env.BASE_URL}tesseract/core`,
-            langPath: `${import.meta.env.BASE_URL}tesseract/lang`,
-            workerBlobURL: false,
-          }),
-        )
-        .then((created) => {
-          // Torn down while the worker warmed up — dispose it instead of leaking a thread.
-          if (disposed) {
-            void created.terminate()
-            throw new Error('scanner disposed')
-          }
-          worker = created
-          return created
-        })
-        .catch((err) => {
-          // Don't cache a failed warm-up (e.g. the model download blipped): null the promise
-          // so the next capture retries rather than reusing a permanently-rejected one.
-          workerInit = null
-          throw err
-        })
-        .finally(() => {
-          ocrLoading.value = false
-        })
-    }
-    return workerInit
   }
 
   /** Scale a normalised quad (0..1) up to the pixel coords of a `w`×`h` frame. */
@@ -434,7 +398,44 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
       raw = q ? (q.map((p) => ({ x: p.x / dw, y: p.y / dh })) as Quad) : null
     }
     rawMisses = raw ? 0 : rawMisses + 1
-    detectedQuad.value = lock.update(raw, performance.now())
+    const nowMs = performance.now()
+    const shown = lock.update(raw, nowMs)
+    // The tracker hands back the very same quad while it bridges a dropout (or refuses an
+    // outlier), and a new one whenever a detection moved it.
+    // (Compared outside `detectedQuad`, whose deep ref would hand back a proxy.)
+    const supported = shown !== null && shown !== lastShown
+    lastShown = shown
+    detectedQuad.value = shown
+    if (supported) lastSeenQuad = shown
+    const watched = presence.needsHash() ? (raw ? supported && shown : lastSeenQuad) : null
+    presence.observe({
+      nowMs,
+      outline: shown,
+      detected: raw !== null,
+      supported,
+      hash: watched ? hashLive(ctx, watched, dw, dh) : null,
+    })
+    updateAutoReady()
+  }
+
+  function updateAutoReady(): void {
+    autoReady.value = !capturing && status.value === 'ready' && presence.ready()
+  }
+
+  /** Fingerprint what the live frame shows inside a normalised quad. */
+  function hashLive(
+    context: CanvasRenderingContext2D,
+    quad: Quad,
+    width: number,
+    height: number,
+  ): Uint8Array {
+    const corners = denormalizeQuad(quad, width, height)
+    const frame = context.getImageData(0, 0, width, height)
+    return phashFromRgba(
+      warpToRect(frame.data, width, height, corners, LIVE_W, LIVE_H),
+      LIVE_W,
+      LIVE_H,
+    )
   }
 
   // A chained timeout, not an interval: a detection tick that overruns its budget on a
@@ -464,25 +465,14 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
     rawMisses = 0
     priorMisses = 0
     detectedQuad.value = null
+    presence.interrupted()
+    updateAutoReady()
   }
 
   /** Read one current video frame at the bounded capture resolution. */
   function readFrame(): ImageData | null {
     const el = video.value
-    if (!frameCanvas || status.value !== 'ready' || !el) return null
-    const vw = el.videoWidth
-    const vh = el.videoHeight
-    if (!vw || !vh) return null
-
-    const scale = Math.min(1, FRAME_MAX / Math.max(vw, vh))
-    const width = Math.max(1, Math.round(vw * scale))
-    const height = Math.max(1, Math.round(vh * scale))
-    frameCanvas.width = width
-    frameCanvas.height = height
-    const context = frameCanvas.getContext('2d', { willReadFrequently: true })
-    if (!context) return null
-    context.drawImage(el, 0, 0, width, height)
-    return context.getImageData(0, 0, width, height)
+    return status.value === 'ready' && el ? frames.grab(el) : null
   }
 
   /** Detect a fresh normalised quad on the capture-resolution frame. With a prior (the
@@ -540,158 +530,85 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
     detectedQuad.value = null
   }
 
-  /** Warp one captured frame with an already validated normalised quad. */
-  function warpFrame(frame: ImageData, quad: Quad): Uint8ClampedArray {
-    return warpToRect(
-      frame.data,
-      frame.width,
-      frame.height,
-      denormalizeQuad(quad, frame.width, frame.height),
-      WARP_W,
-      WARP_H,
-    )
-  }
-
-  // Draw the deskewed crop onto `cropCanvas` — the shared source for the variant
-  // fingerprints and the set-line OCR. Copies into a fresh ArrayBuffer-backed array,
-  // since `ImageData` needs `Uint8ClampedArray<ArrayBuffer>`, not the warp buffer's
-  // `ArrayBufferLike`.
-  function drawCropToCanvas(rgba: Uint8ClampedArray): boolean {
-    if (!cropCanvas) return false
-    cropCanvas.width = WARP_W
-    cropCanvas.height = WARP_H
-    const ctx = cropCanvas.getContext('2d')
-    if (!ctx) return false
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), WARP_W, WARP_H), 0, 0)
-    return true
-  }
-
-  // Fingerprint the crop on `cropCanvas` plus a grid of rotation × inset (zoom) variants,
-  // so a residually-rotated or slightly-loose scan still matches its tight, upright
-  // reference (the server keeps the closest). The base crop (rot 0, inset 0) is included.
-  function variantFingerprints(baseFingerprint?: Uint8Array): Uint8Array[] {
-    const out: Uint8Array[] = []
-    if (!cropCanvas || !variantCanvas) return out
-    variantCanvas.width = WARP_W
-    variantCanvas.height = WARP_H
-    const ctx = variantCanvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) return out
-    for (const inset of VARIANT_INSETS) {
-      const sx = inset * WARP_W
-      const sy = inset * WARP_H
-      const sw = WARP_W - 2 * sx
-      const sh = WARP_H - 2 * sy
-      for (const rot of VARIANT_ROTATIONS) {
-        if (inset === 0 && rot === 0 && baseFingerprint) {
-          out.push(baseFingerprint)
-          continue
-        }
-        ctx.save()
-        ctx.clearRect(0, 0, WARP_W, WARP_H)
-        if (rot !== 0) {
-          ctx.translate(WARP_W / 2, WARP_H / 2)
-          ctx.rotate((rot * Math.PI) / 180)
-          ctx.translate(-WARP_W / 2, -WARP_H / 2)
-        }
-        // Draw the inset source region to the full canvas (zoom), under the rotation.
-        ctx.drawImage(cropCanvas, sx, sy, sw, sh, 0, 0, WARP_W, WARP_H)
-        ctx.restore()
-        out.push(phashFromRgba(ctx.getImageData(0, 0, WARP_W, WARP_H).data, WARP_W, WARP_H))
-      }
+  /** Cut the tiny-print strips out of the native frame, for the card as it lies or — with
+   * its corners relabelled — as if it were upside down. */
+  function cutStrips(native: PixelSource, quad: Quad): CardStrips {
+    const setLine = warpCardRegion(native, quad, SET_REGION, SET_LINE_CARD_WIDTH)
+    return {
+      setLine: setLine && enhanceForOcr(setLine),
+      star: cv ? warpCardRegion(native, quad, STAR_REGION, STAR_CARD_WIDTH) : null,
     }
-    return out
   }
 
-  // Copy the validated first crop's set/collector strip before later burst frames reuse
-  // cropCanvas. The small upscaled, high-contrast region reads much better than raw video.
-  function prepareSetLine(): boolean {
-    if (!cropCanvas || !ocrCanvas) return false
-    const rect = regionInRect(SET_REGION, { left: 0, top: 0, width: WARP_W, height: WARP_H })
-    const scale = 2
-    ocrCanvas.width = Math.max(1, Math.round(rect.width * scale))
-    ocrCanvas.height = Math.max(1, Math.round(rect.height * scale))
-    const context = ocrCanvas.getContext('2d')
-    if (!context) return false
-    context.filter = 'grayscale(1) contrast(1.5) brightness(1.05)'
-    context.drawImage(
-      cropCanvas,
-      rect.left,
-      rect.top,
-      rect.width,
-      rect.height,
-      0,
-      0,
-      ocrCanvas.width,
-      ocrCanvas.height,
-    )
-    return true
-  }
-
-  // Look for the printed foil star on the validated first crop (still on cropCanvas, before
-  // the burst loop reuses it). OpenCV-only and best-effort: a not-yet-loaded runtime, a
-  // missing canvas, or any detector error just means "no star" (a regular copy), never a throw
+  // Look for the printed foil star. OpenCV-only and best-effort: a not-yet-loaded runtime, a
+  // missing strip, or any detector error just means "no star" (a regular copy), never a throw
   // on the capture path.
-  function detectStarFromCrop(): boolean {
-    if (!cv || !cropCanvas) return false
-    const context = cropCanvas.getContext('2d', { willReadFrequently: true })
-    if (!context) return false
+  function hasFoilStar(strip: Pixels | null): boolean {
+    if (!cv || !strip) return false
     try {
       // The loaded runtime is fully-featured; opencvDetect's `Cv` types only the calls it
-      // makes, so widen it to the (larger) surface detectFoilStar needs.
-      const runtime = cv as unknown as Parameters<typeof detectFoilStar>[0]
-      return detectFoilStar(runtime, context.getImageData(0, 0, WARP_W, WARP_H))
+      // makes, so widen it to the (larger) surface detectFoilStarInStrip needs.
+      const runtime = cv as unknown as Parameters<typeof detectFoilStarInStrip>[0]
+      return detectFoilStarInStrip(runtime, strip)
     } catch {
       return false
     }
   }
 
-  async function recognizeSetLine(): Promise<string> {
-    if (!ocrCanvas) return ''
-    const activeWorker = await ensureWorker()
-    const { PSM } = await import('tesseract.js')
-    await activeWorker.setParameters({
-      // A block for the two-line set/collector strip (number over set code / language).
-      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-      tessedit_char_whitelist: SET_WHITELIST,
-    })
-    const { data } = await activeWorker.recognize(ocrCanvas)
-    return data.text ?? ''
-  }
-
-  /** Wait for the next animation frame so the camera can advance between burst grabs. */
-  function nextFrame(): Promise<void> {
-    return new Promise((resolve) => {
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve())
-      else setTimeout(resolve, 30)
-    })
+  function pause(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
   }
 
   /** A full capture for committing a match: validate the green lock at capture resolution,
-   * include only burst frames that remain the same card, then OCR the validated first crop.
-   * Null means the first frame became clipped or no longer agrees with the displayed lock. */
+   * include only burst frames that remain the same card, and OCR the validated first frame.
+   * Null means the first frame became clipped or no longer agrees with the displayed lock;
+   * the card then has to be held steady again before `autoReady` returns. */
   async function capture(): Promise<ScanCapture | null> {
+    capturing = true
+    updateAutoReady()
+    try {
+      const captured = await captureLocked()
+      if (!captured) presence.rejected()
+      return captured
+    } finally {
+      capturing = false
+      updateAutoReady()
+    }
+  }
+
+  async function captureLocked(): Promise<ScanCapture | null> {
     const tracked = detectedQuad.value
-    const firstFrame = readFrame()
-    if (!tracked || !firstFrame) return null
-    const firstQuad = detectCaptureQuad(firstFrame, tracked)
+    const el = video.value
+    const startedAt = performance.now()
+    const first = status.value === 'ready' && el ? frames.grabWithNative(el) : null
+    if (!tracked || !first) return null
+    const firstQuad = detectCaptureQuad(first.frame, tracked)
     if (!firstQuad || !captureQuadAgrees(tracked, firstQuad)) {
       invalidateLock()
       return null
     }
 
-    const validatedRgba = warpFrame(firstFrame, firstQuad)
-    const referenceFingerprint = phashFromRgba(validatedRgba, WARP_W, WARP_H)
-    if (!drawCropToCanvas(validatedRgba)) return null
-    const setLineReady = prepareSetLine()
-    // Read the foil star off this first crop before the burst loop overwrites cropCanvas.
-    const foil = detectStarFromCrop()
-    const fingerprints = variantFingerprints(referenceFingerprint)
-    // Fallback if canvas variants were unavailable: keep the geometry-validated base crop.
-    if (fingerprints.length === 0) fingerprints.push(referenceFingerprint)
+    // Everything the native frame is needed for happens before the first await: its canvas
+    // is reused, and the strips must show the same instant the quad was validated on.
+    const upright = cutStrips(first.native, firstQuad)
+    const turned = cutStrips(first.native, flipQuad(firstQuad))
+    const hashes = hashFrame(first.frame, firstQuad)
+    if (!hashes) return null
+    const [reference] = hashes.plain
+    // From here the capture always succeeds. Consume the card now rather than at the end,
+    // so a replacement dropped while the burst and OCR run is noticed as one.
+    const fresh = presence.fresh()
+    presence.captured(hashes.plain)
+
+    // The worker thread reads the line while this thread hashes the burst.
+    const reading = readEitherWay(async (flipped) => {
+      const strip = (flipped ? turned : upright).setLine
+      return strip ? setLineReader.read(strip) : ''
+    })
 
     let burstPrior = firstQuad
     for (let f = 1; f < BURST_FRAMES; f++) {
-      await nextFrame()
+      await pause(startedAt + f * BURST_SPACING_MS - performance.now())
       const frame = readFrame()
       if (!frame) break
       // ROI around the previous accepted quad; agreement stays anchored to the FIRST
@@ -699,22 +616,24 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
       const quad = detectCaptureQuad(frame, burstPrior)
       if (!quad || !captureQuadAgrees(firstQuad, quad)) break
       burstPrior = quad
-      const rgba = warpFrame(frame, quad)
-      const fingerprint = phashFromRgba(rgba, WARP_W, WARP_H)
-      if (hamming(referenceFingerprint, fingerprint) > CAPTURE_SAME_CARD_MAX_DISTANCE) break
-      if (!drawCropToCanvas(rgba)) break
-      for (const variant of variantFingerprints(fingerprint)) fingerprints.push(variant)
+      const pooled = hashFrame(
+        frame,
+        quad,
+        (plain) => hamming(reference, plain) <= CAPTURE_SAME_CARD_MAX_DISTANCE,
+      )
+      if (!pooled) break
+      hashes.upright.push(...pooled.upright)
+      hashes.flipped.push(...pooled.flipped)
     }
 
-    let setText = ''
-    if (setLineReady) {
-      try {
-        setText = await recognizeSetLine()
-      } catch {
-        setText = ''
-      }
+    const { text, flipped } = await reading
+    return {
+      fingerprints: [...hashes.upright, ...hashes.flipped],
+      setText: text,
+      // The star sits on the same line, so it is read from whichever way up the line was.
+      foil: hasFoilStar((flipped ? turned : upright).star),
+      fresh,
     }
-    return { fingerprints, setText, foil }
   }
 
   // `/scan` is a dedicated scanner route, so begin the essential detector download as soon as
@@ -725,24 +644,21 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
   onBeforeUnmount(() => {
     disposed = true
     stop()
-    const active = worker
-    const pending = workerInit
-    worker = null
-    workerInit = null
-    if (active) void active.terminate()
-    // A worker still warming up: terminate it once it resolves (the disposed check above
-    // also disposes it and rejects, which the catch swallows) so it never leaks.
-    else if (pending) void pending.then((w) => w.terminate()).catch(() => {})
+    setLineReader.dispose()
   })
 
   return {
     status,
     errorMessage,
     facingMode,
-    ocrLoading,
+    ocrLoading: setLineReader.loading,
     cvStatus,
     interrupted,
     detectedQuad,
+    autoReady,
+    torchSupported: controls.torchSupported,
+    torchOn: controls.torchOn,
+    toggleTorch: controls.toggleTorch,
     start,
     stop,
     switchCamera,

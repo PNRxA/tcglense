@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import { onBeforeRouteLeave } from 'vue-router'
 import { TriangleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Switch } from '@/components/ui/switch'
-import CardImage from '@/components/cards/CardImage.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import QuickAddBox from '@/components/collection/QuickAddBox.vue'
+import ScanCandidateStrip from '@/components/collection/ScanCandidateStrip.vue'
 import ScanCameraSurface from '@/components/collection/ScanCameraSurface.vue'
 import ScanCaptureDock from '@/components/collection/ScanCaptureDock.vue'
 import ScanCommitNotice from '@/components/collection/ScanCommitNotice.vue'
 import ScanDestinationPicker from '@/components/collection/ScanDestinationPicker.vue'
 import ScanMatchPanel from '@/components/collection/ScanMatchPanel.vue'
+import ScanModeSwitches from '@/components/collection/ScanModeSwitches.vue'
 import ScanSessionList from '@/components/collection/ScanSessionList.vue'
 import { useCardScanner } from '@/composables/useCardScanner'
 import { onPageHidden } from '@/composables/usePageHidden'
 import { useScanSession } from '@/composables/useScanSession'
+import { SCAN_PROBLEM_COPY } from '@/composables/scan/scanProblem'
+import { useAutoCapture, type CaptureResult } from '@/composables/scan/useAutoCapture'
 import { useScanDestinationChoice } from '@/composables/scan/useScanDestinationChoice'
+import { useScanReviewScroll } from '@/composables/scan/useScanReviewScroll'
 import { useScanStatusCopy } from '@/composables/scan/useScanStatusCopy'
-import { printingMetadataLabel } from '@/lib/printings'
 import { usePageMeta } from '@/lib/seo'
 import { useScanPreferencesStore } from '@/stores/scanPreferences'
 
@@ -26,9 +29,10 @@ import { useScanPreferencesStore } from '@/stores/scanPreferences'
 // default, or the wish list, a binder or a deck (the picker; `?to=` deep links). A capture
 // identifies the card visually and uses OCR to pin its printing. The current match remains
 // tentative until it is confirmed, scanning advances to another card, or the session ends.
+// Hands-free, each new card held still is captured without a tap.
 usePageMeta({ title: 'Scan cards', canonicalPath: '/scan', noindex: true })
 
-const scanPrefs = useScanPreferencesStore()
+const { autoScrollToReview, handsFree } = storeToRefs(useScanPreferencesStore())
 const game = ref('mtg')
 const video = ref<HTMLVideoElement | null>(null)
 const videoAspect = ref(3 / 4)
@@ -39,6 +43,10 @@ const {
   cvStatus,
   interrupted,
   detectedQuad,
+  autoReady,
+  torchSupported,
+  torchOn,
+  toggleTorch,
   start,
   stop,
   switchCamera,
@@ -50,7 +58,10 @@ const { binders, decks } = choice
 // A deep link or remembered binder/deck that no longer exists (or is deleted mid-session) falls
 // back to the collection — the session retries it until it lands, without committing to the
 // gone place.
-const session = useScanSession(game, choice.key, { destinationInvalid: choice.invalid })
+const session = useScanSession(game, choice.key, {
+  destinationInvalid: choice.invalid,
+  handsFree,
+})
 const {
   match,
   prints,
@@ -74,7 +85,10 @@ const {
   candidates,
   log,
   addedCount,
-  unrecognized,
+  scanProblem,
+  copyOffer,
+  uncertain,
+  pendingCopies,
   commitProblem,
   undoProblems,
   destinationNotice,
@@ -128,27 +142,70 @@ const { successMessage, activityLabel, statusHint, captureLabel, confirmLabel, b
     captureRejected,
     commitProblem,
     ownedError,
-    unrecognized,
+    scanProblem,
+    selectedCard,
+    pendingCopies,
+    copyOffered: computed(() => copyOffer.value !== null),
+    handsFree,
+    uncertain,
   })
 
-async function captureNow() {
-  if (!captureEnabled.value) return
+const cameraSection = ref<HTMLElement | null>(null)
+const reviewSection = ref<HTMLElement | null>(null)
+const scroll = useScanReviewScroll(cameraSection, reviewSection, {
+  autoScroll: autoScrollToReview,
+  handsFree,
+})
+
+async function captureNow(auto = false): Promise<CaptureResult> {
+  if (!captureEnabled.value) return null
   reading.value = true
   captureRejected.value = false
   try {
     const captured = await capture()
     if (!captured) {
       captureRejected.value = true
-      return
+      return null
     }
-    // Only a fresh card ('matched') swaps in a new panel to review; a re-scan of the same
-    // card, an unrecognised frame, or a busy loop leaves the review section unchanged, so
-    // there's nothing new to scroll to.
-    const outcome = await handleCapture(captured)
-    if (outcome === 'matched' && shouldAutoScroll()) reviewMatch({ focus: false })
+    let outcome = await handleCapture(captured, { auto, canRetake: auto })
+    if (outcome === 'unsure') {
+      // One more look at the same card may settle it; if it moved on, the first read stands.
+      const again = await capture()
+      outcome = await handleCapture(again && !again.fresh ? again : captured, { auto })
+    }
+    // A short buzz says "got it" to someone watching the cards, not the screen; a double one
+    // says "look".
+    if (outcome === 'unsure' || (outcome === 'matched' && uncertain.value)) {
+      navigator.vibrate?.([60, 80, 60])
+    } else if (outcome === 'matched' || outcome === 'copy') navigator.vibrate?.(40)
+    // Only a new card swaps in a panel to review; any other outcome leaves it unchanged.
+    if (outcome === 'matched') scroll.afterScan()
+    return outcome
   } finally {
     reading.value = false
   }
+}
+
+const autoCapture = useAutoCapture({
+  enabled: handsFree,
+  ready: autoReady,
+  captureEnabled,
+  blocked: computed(
+    () =>
+      commitProblem.value !== null ||
+      ownedError.value ||
+      uncertain.value ||
+      scanProblem.value === 'unavailable' ||
+      scanProblem.value === 'uncertain',
+  ),
+  hasMatch: computed(() => match.value !== null),
+  cardDetected,
+  capture: () => captureNow(true),
+})
+
+function scanByHand() {
+  autoCapture.forget()
+  void captureNow()
 }
 
 async function stopScanning() {
@@ -180,53 +237,43 @@ onPageHidden(() => {
   })
 })
 
+/** Wait for a capture in flight: its card is saved by the same leave, and hands-free captures
+ * start on their own, so refusing the navigation would look like a dead link. */
+function captureSettled(): Promise<void> {
+  const busy = () => reading.value || resolving.value
+  if (!busy()) return Promise.resolve()
+  return new Promise((resolve) => {
+    const unwatch = watch([reading, resolving], () => {
+      if (busy()) return
+      unwatch()
+      resolve()
+    })
+  })
+}
+
 onBeforeRouteLeave(async () => {
-  if (reading.value || resolving.value) return false
+  await captureSettled()
   if (!(await finalizeCurrent())) return false
   discardCurrent()
   return true
 })
 
-const cameraSection = ref<HTMLElement | null>(null)
-const reviewSection = ref<HTMLElement | null>(null)
-
-function scrollSectionIntoView(section: HTMLElement | null, { focus = false } = {}) {
-  if (!section) return
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  section.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
-  if (focus) section.focus({ preventScroll: true })
-}
-
-// `focus` moves keyboard focus onto the results — right for the explicit "Review" tap, but
-// the automatic post-scan scroll only brings the panel into view (stealing focus each scan
-// would break the rapid "Add & scan next" rhythm; the live region announces the match).
-function reviewMatch({ focus = true }: { focus?: boolean } = {}) {
-  scrollSectionIntoView(reviewSection.value, { focus })
-}
-
-// Auto-scroll only helps the single-column (mobile/tablet) layout, where the review section
-// sits below the camera and off-screen; on lg+ it's already beside the camera.
-function shouldAutoScroll() {
-  if (!scanPrefs.autoScrollToReview) return false
-  return !window.matchMedia('(min-width: 1024px)').matches
-}
-
-// Finishing with a match ("Add card" / "Discard") puts the camera back on screen — only once
-// the panel actually cleared (a failed save keeps the match to retry).
+// Finishing with a match returns to the camera only once the panel actually cleared (a failed
+// save keeps the match to retry).
 async function confirmAndReturn() {
   await confirmCurrent()
-  if (!match.value && shouldAutoScroll()) scrollSectionIntoView(cameraSection.value)
+  if (!match.value) scroll.backToCamera()
 }
 
 function discardAndReturn() {
   discardCurrent()
-  if (!match.value && shouldAutoScroll()) scrollSectionIntoView(cameraSection.value)
+  if (!match.value) scroll.backToCamera()
 }
 
 // The pick-only box clears its term only on a yes — a busy session refuses the pick.
 async function pickByName(name: string): Promise<boolean> {
   const accepted = await session.startNamedMatch(name)
-  if (accepted && shouldAutoScroll()) reviewMatch({ focus: false })
+  if (accepted) scroll.afterPick()
   return accepted
 }
 </script>
@@ -254,8 +301,13 @@ async function pickByName(name: string): Promise<boolean> {
         class="text-muted-foreground mt-1 max-w-2xl text-sm sm:text-base"
         :class="{ 'hidden lg:block': status !== 'idle' }"
       >
-        Fit one card inside the guide and tap Scan. Review the match; scanning the next card adds
-        the previous one to {{ destinationInfo.phrase }}.
+        {{
+          handsFree
+            ? 'Hold one card at a time inside the guide; it scans by itself.'
+            : 'Fit one card inside the guide and tap Scan. Review the match;'
+        }}
+        {{ handsFree ? 'Scanning' : 'scanning' }} the next card adds the previous one to
+        {{ destinationInfo.phrase }}.
       </p>
     </header>
 
@@ -274,20 +326,7 @@ async function pickByName(name: string): Promise<boolean> {
       @change="session.switchDestination"
     />
 
-    <!-- Auto-scroll toggle: only the single-column layout moves between the camera and the
-         review, so the control lives here and is hidden on the two-column (lg+) layout where
-         both are always visible — matching where the behaviour itself applies. -->
-    <div class="mb-3 flex items-center gap-2 lg:mb-6 lg:hidden">
-      <Switch
-        id="scan-auto-scroll"
-        :checked="scanPrefs.autoScrollToReview"
-        aria-label="Auto-scroll between camera and review"
-        @update:checked="scanPrefs.setAutoScrollToReview"
-      />
-      <label for="scan-auto-scroll" class="cursor-pointer text-sm select-none">
-        Auto-scroll between camera and review
-      </label>
-    </div>
+    <ScanModeSwitches class="mb-3 lg:mb-6" />
 
     <p class="sr-only" aria-live="polite">
       {{ isReady || successMessage ? statusHint : '' }}
@@ -309,8 +348,11 @@ async function pickByName(name: string): Promise<boolean> {
           :processing="processing"
           :activity-label="activityLabel"
           :status-hint="statusHint"
+          :torch-supported="torchSupported"
+          :torch-on="torchOn"
+          @toggle-torch="toggleTorch"
           @start="start"
-          @capture="captureNow"
+          @capture="scanByHand"
         />
       </section>
 
@@ -325,10 +367,12 @@ async function pickByName(name: string): Promise<boolean> {
         :stopping="stopping"
         :match-name="match?.name ?? null"
         :added-count="addedCount"
-        @capture="captureNow"
+        :copy-offer="copyOffer"
+        @add-copy="session.addAnotherCopy"
+        @capture="scanByHand"
         @switch-camera="switchCamera"
         @stop="stopScanning"
-        @review="reviewMatch"
+        @review="scroll.review"
       />
 
       <section
@@ -358,14 +402,11 @@ async function pickByName(name: string): Promise<boolean> {
         </div>
 
         <div
-          v-if="unrecognized"
+          v-if="scanProblem"
           class="border-warning/40 bg-warning/5 flex items-start gap-2 rounded-lg border px-3 py-2 text-sm"
         >
           <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-          <span>
-            That card wasn't recognised. Keep it flat, fill the guide, and use a contrasting
-            background — or add it by name below.
-          </span>
+          <span>{{ SCAN_PROBLEM_COPY[scanProblem].notice }}</span>
         </div>
 
         <!-- Put the result before fallback tools so the card just scanned is the next thing read. -->
@@ -386,6 +427,7 @@ async function pickByName(name: string): Promise<boolean> {
             :owned="owned"
             :target="target"
             :ready="ready"
+            :uncertain="uncertain"
             :resolving="resolving"
             :owned-error="ownedError"
             :candidates="candidates"
@@ -403,41 +445,14 @@ async function pickByName(name: string): Promise<boolean> {
           />
         </div>
 
-        <div v-if="match && candidates.length > 1" class="rounded-xl border p-3">
-          <p class="text-muted-foreground mb-2 text-xs font-medium">
-            Closest visual matches — choose the right artwork
-          </p>
-          <div class="flex gap-2 overflow-x-auto pb-1">
-            <button
-              v-for="candidate in candidates"
-              :key="candidate.card.id"
-              type="button"
-              class="group w-24 shrink-0 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
-              :aria-label="`Pick ${candidate.card.name}, ${printingMetadataLabel(candidate.card)}`"
-              :aria-pressed="candidate.card.id === selectedId"
-              :disabled="locked"
-              @click="session.pickCandidate(candidate.card)"
-            >
-              <CardImage
-                :game="game"
-                :id="candidate.card.id"
-                :name="candidate.card.name"
-                :has-image="candidate.card.has_image"
-                size="small"
-                class="w-full rounded-md ring-2 transition"
-                :class="
-                  candidate.card.id === selectedId
-                    ? 'ring-primary'
-                    : 'ring-transparent group-hover:ring-muted-foreground/40'
-                "
-              />
-              <span class="mt-1 block truncate text-xs font-medium">{{ candidate.card.name }}</span>
-              <span class="text-muted-foreground block truncate text-[0.6875rem]">
-                {{ printingMetadataLabel(candidate.card) }}
-              </span>
-            </button>
-          </div>
-        </div>
+        <ScanCandidateStrip
+          v-if="match && candidates.length > 1"
+          :game="game"
+          :candidates="candidates"
+          :selected-id="selectedId"
+          :disabled="locked"
+          @pick="session.pickCandidate"
+        />
 
         <div
           v-else-if="isReady && !match"

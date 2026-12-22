@@ -25,9 +25,8 @@
 /** The minimal OpenCV.js surface this detector needs. The runtime is fully-featured; each
  * scanner module types just the calls it makes (as `opencvDetect.ts` does). */
 interface StarCv {
-  matFromImageData: (data: ImageData) => StarMat
+  matFromImageData: (data: { data: Uint8ClampedArray; width: number; height: number }) => StarMat
   Size: new (w: number, h: number) => unknown
-  Rect: new (x: number, y: number, w: number, h: number) => unknown
   MatVector: new () => StarMatVector
   Mat: new () => StarMat
   cvtColor: (src: StarMat, dst: StarMat, code: number) => void
@@ -64,7 +63,6 @@ interface StarMat {
   cols: number
   data: Uint8Array
   data32S: Int32Array
-  roi: (rect: unknown) => StarMat
   delete: () => void
 }
 interface StarMatVector {
@@ -275,28 +273,41 @@ function stripHasStar(cv: StarCv, strip: StarMat, invert: boolean): boolean {
 
 /**
  * Whether the warped card crop carries a printed foil star. `crop` is the upright, deskewed
- * card (any resolution — the star strip is canonical-scaled internally). Runs both Otsu
- * polarities so a star on a light border (dark-on-light) is found as well as the common
- * light-on-dark case. All OpenCV mats are freed; returns false on any degenerate input.
+ * card (any resolution — the star strip is canonical-scaled internally). Returns false on any
+ * degenerate input.
  */
 export function detectFoilStar(cv: StarCv, crop: ImageData): boolean {
-  const src = cv.matFromImageData(crop)
+  const left = Math.round(STAR_REGION.left * crop.width)
+  const top = Math.round(STAR_REGION.top * crop.height)
+  const width = Math.round(STAR_REGION.width * crop.width)
+  const height = Math.round(STAR_REGION.height * crop.height)
+  if (width < 1 || height < 1) return false
+  const strip = new Uint8ClampedArray(width * height * 4)
+  for (let row = 0; row < height; row++) {
+    const start = ((top + row) * crop.width + left) * 4
+    strip.set(crop.data.subarray(start, start + width * 4), row * width * 4)
+  }
+  return detectFoilStarInStrip(cv, { data: strip, width, height })
+}
+
+/**
+ * The same test on pixels that already are the {@link STAR_REGION} strip — what the scanner
+ * uses, warping just that strip from the full-resolution frame. Runs both Otsu polarities so
+ * a star on a light border (dark-on-light) is found as well as the common light-on-dark case.
+ * All OpenCV mats are freed.
+ */
+export function detectFoilStarInStrip(
+  cv: StarCv,
+  pixels: { data: Uint8ClampedArray; width: number; height: number },
+): boolean {
+  const src = cv.matFromImageData(pixels)
   const gray = new cv.Mat()
   const strip = new cv.Mat()
   try {
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY)
-    const rx = Math.round(STAR_REGION.left * gray.cols)
-    const ry = Math.round(STAR_REGION.top * gray.rows)
-    const rw = Math.round(STAR_REGION.width * gray.cols)
-    const rh = Math.round(STAR_REGION.height * gray.rows)
-    if (rw < 1 || rh < 1) return false
-    const roi = gray.roi(new cv.Rect(rx, ry, rw, rh))
-    try {
-      const canonWidth = Math.max(1, Math.round((rw * CANON_HEIGHT) / rh))
-      cv.resize(roi, strip, new cv.Size(canonWidth, CANON_HEIGHT), 0, 0, cv.INTER_CUBIC)
-    } finally {
-      roi.delete()
-    }
+    if (gray.cols < 1 || gray.rows < 1) return false
+    const canonWidth = Math.max(1, Math.round((gray.cols * CANON_HEIGHT) / gray.rows))
+    cv.resize(gray, strip, new cv.Size(canonWidth, CANON_HEIGHT), 0, 0, cv.INTER_CUBIC)
     return stripHasStar(cv, strip, false) || stripHasStar(cv, strip, true)
   } finally {
     src.delete()

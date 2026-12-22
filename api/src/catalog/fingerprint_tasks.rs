@@ -26,7 +26,7 @@ use crate::state::AppState;
 /// outage during a full build can't flood the log with one line per card.
 const FINGERPRINT_SOURCE_SIZE: &str = "small";
 
-/// Cards read per DB batch while walking for un-fingerprinted cards (bounded + resumable).
+/// Cards read per DB batch while walking for un-fingerprinted faces (bounded + resumable).
 const FINGERPRINT_BATCH: u64 = 200;
 
 /// Republish the in-memory match index after this many new fingerprints during a build,
@@ -77,10 +77,11 @@ async fn reload_fingerprint_index(
     }
 }
 
-/// Walk the catalogue once, fetching + hashing the `small` image of every card that
-/// still lacks a current-version front-face fingerprint, and upserting the result. The
+/// Walk the catalogue once, fetching + hashing the `small` image of every card face that
+/// still lacks a current-version fingerprint, and upserting the result. The
 /// image bytes are dropped immediately after hashing — nothing is written to the image
-/// cache. Resumable by the `cards.id` cursor; per-card failures are logged and skipped.
+/// cache. Resumable by the `cards.id` cursor; a face that fails is logged and skipped
+/// until the next pass (one attempt per face per pass, front or back).
 /// Publishes the match index every [`FINGERPRINT_INDEX_REFRESH_EVERY`] new fingerprints
 /// so the scanner comes online progressively. Returns how many fingerprints were built.
 async fn run_fingerprint_pass(
@@ -105,21 +106,21 @@ async fn run_fingerprint_pass(
         // isn't rate-limited), and the network round-trip dominates, so this is ~8× the
         // serial throughput. Decode+hash is cheap and done inline; the bytes are dropped
         // as soon as the hash is computed.
-        let hashed = futures_util::future::join_all(batch.cards.into_iter().map(|pending| {
+        let hashed = futures_util::future::join_all(batch.faces.into_iter().map(|pending| {
             let images = cfg.images.clone();
             async move {
                 match images.fetch_bytes(&pending.image_url).await {
                     Ok(bytes) => match fingerprints::hash_image_bytes(&bytes) {
                         Some(hash) => {
-                            Some((pending.external_id, hash, hex::encode(Sha256::digest(&bytes))))
+                            Some((pending, hash, hex::encode(Sha256::digest(&bytes))))
                         }
                         None => {
-                            tracing::debug!(id = %pending.external_id, "fetched image did not decode; skipping");
+                            tracing::debug!(id = %pending.external_id, face = pending.face_index, "fetched image did not decode; skipping");
                             None
                         }
                     },
                     Err(err) => {
-                        tracing::debug!(id = %pending.external_id, error = %err, "fingerprint image fetch failed; skipping");
+                        tracing::debug!(id = %pending.external_id, face = pending.face_index, error = %err, "fingerprint image fetch failed; skipping");
                         None
                     }
                 }
@@ -128,12 +129,12 @@ async fn run_fingerprint_pass(
         .await;
         // Upsert serially — the SQLite pool is single-writer anyway, and the writes are
         // fast relative to the network fetches above.
-        for (external_id, hash, source_hash) in hashed.into_iter().flatten() {
+        for (face, hash, source_hash) in hashed.into_iter().flatten() {
             match fingerprints::upsert(
                 db,
                 game,
-                &external_id,
-                0,
+                &face.external_id,
+                face.face_index,
                 cfg.algo_version,
                 &hash,
                 FINGERPRINT_SOURCE_SIZE,
@@ -143,7 +144,7 @@ async fn run_fingerprint_pass(
             {
                 Ok(()) => built += 1,
                 Err(err) => {
-                    tracing::warn!(id = %external_id, error = %err, "failed to store card fingerprint")
+                    tracing::warn!(id = %face.external_id, face = face.face_index, error = %err, "failed to store card fingerprint")
                 }
             }
         }
@@ -160,7 +161,7 @@ async fn run_fingerprint_pass(
 
 /// Spawn the detached, opt-in fingerprint build (only when `FINGERPRINT_BUILD_ENABLED`).
 /// Mirrors [`spawn_price_backfill`]: a long, polite background walk kept off the sync
-/// ticker, internally incremental (skips already-fingerprinted cards) and resumable, so
+/// ticker, internally incremental (skips already-fingerprinted faces) and resumable, so
 /// re-running after completion is cheap. After each pass it reloads the in-memory match
 /// index. With a periodic sync it re-scans every `rebuild_interval_hours` to pick up
 /// newly-synced cards; with periodic sync disabled it runs a single pass. Errors are

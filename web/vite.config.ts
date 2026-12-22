@@ -197,7 +197,7 @@ function seoDiscoveryFiles(): Plugin {
 // defaults download its worker, wasm core, and traineddata from cdn.jsdelivr.net at
 // runtime and run them with the app origin's privileges — a supply-chain exposure the
 // rest of the app doesn't have (the sibling OpenCV runtime is npm-bundled). Instead,
-// `useCardScanner.ts` points createWorker at the same-origin paths below, and this
+// `lib/scan/setLineReader.ts` points createWorker at the same-origin paths below, and this
 // plugin publishes the matching files from the lockfile-pinned packages: emitted into
 // the build for production, streamed straight out of node_modules in dev.
 //

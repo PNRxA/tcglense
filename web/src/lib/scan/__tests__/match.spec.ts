@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Card } from '@/lib/api'
-import { matchPrinting } from '../match'
+import { isUncertain, matchIdentity, matchPrinting, showsOtherPrinting } from '../match'
 
 function print(
   id: string,
@@ -252,5 +252,104 @@ describe('matchPrinting with a visual ranking', () => {
       { id: 'borderless', distance: 30 },
     ])
     expect(picked?.id).toBe('borderless')
+  })
+})
+
+describe('matchIdentity', () => {
+  const stranger = print('stranger', { name: 'Opt', set_code: 'xln', collector_number: '65' })
+  const bolt = print('bolt', { set_code: 'm10', collector_number: '146' })
+  const matches = (gap: number) => [
+    { card: stranger, distance: 70 },
+    { card: bolt, distance: 70 + gap },
+  ]
+
+  it('takes the closest match without a readable set line', () => {
+    expect(matchIdentity([], {})).toBeNull()
+    expect(matchIdentity(matches(4), {})?.card.id).toBe('stranger')
+  })
+
+  it('lets an exact set and number take the name from a near-tied stranger', () => {
+    const hint = { setCode: 'M10', collectorNumber: '146' }
+    expect(matchIdentity(matches(4), hint)?.card.id).toBe('bolt')
+    expect(matchIdentity(matches(24), hint)?.card.id).toBe('bolt')
+  })
+
+  it('refuses it to a far worse candidate — a misread digit', () => {
+    const hint = { setCode: 'M10', collectorNumber: '146' }
+    expect(matchIdentity(matches(25), hint)?.card.id).toBe('stranger')
+  })
+
+  it('never changes the name on a set code or a number alone, or a near-miss code', () => {
+    expect(matchIdentity(matches(1), { setCode: 'M10' })?.card.id).toBe('stranger')
+    expect(matchIdentity(matches(1), { collectorNumber: '146' })?.card.id).toBe('stranger')
+    expect(matchIdentity(matches(1), { setCode: 'MI0', collectorNumber: '146' })?.card.id).toBe(
+      'stranger',
+    )
+  })
+
+  it('does not guess when two candidates carry the same key', () => {
+    const twin = print('twin', { name: 'Shock', set_code: 'm10', collector_number: '146' })
+    const hint = { setCode: 'M10', collectorNumber: '146' }
+    expect(matchIdentity([...matches(2), { card: twin, distance: 73 }], hint)?.card.id).toBe(
+      'stranger',
+    )
+  })
+})
+
+describe('showsOtherPrinting', () => {
+  const [clu, neo] = prints as [Card, Card, Card, Card]
+  const base = { selectedId: 'a', prints, name: 'Lightning Bolt' }
+  const ranked = (a: number, b: number) =>
+    [
+      { card: clu, distance: a },
+      { card: neo, distance: b },
+    ].sort((x, y) => x.distance - y.distance)
+
+  it('is true when the set line exactly names another printing', () => {
+    const hint = { setCode: 'NEO', collectorNumber: '133' }
+    expect(showsOtherPrinting({ ...base, hint, matches: ranked(20, 24) })).toBe(true)
+  })
+
+  it('is true when the artwork is clearly another one', () => {
+    expect(showsOtherPrinting({ ...base, hint: {}, matches: ranked(70, 20) })).toBe(true)
+  })
+
+  it('is false for the same printing, a set code alone, or a jittering near-tie', () => {
+    const same = { setCode: 'CLU', collectorNumber: '141' }
+    expect(showsOtherPrinting({ ...base, hint: same, matches: ranked(24, 20) })).toBe(false)
+    expect(showsOtherPrinting({ ...base, hint: { setCode: 'NEO' }, matches: ranked(24, 20) })).toBe(
+      false,
+    )
+    expect(showsOtherPrinting({ ...base, hint: {}, matches: ranked(24, 20) })).toBe(false)
+  })
+
+  it('is false when the fingerprint contradicts the number it read', () => {
+    const hint = { setCode: 'NEO', collectorNumber: '133' }
+    expect(showsOtherPrinting({ ...base, hint, matches: ranked(20, 80) })).toBe(false)
+  })
+})
+
+describe('isUncertain', () => {
+  const chosen = { card: print('bolt', { set_code: 'm10', collector_number: '146' }), distance: 50 }
+  const reprint = { card: print('re', { set_code: 'clu', collector_number: '141' }), distance: 51 }
+  const stranger = (distance: number) => ({
+    card: print('opt', { name: 'Opt', set_code: 'xln', collector_number: '65' }),
+    distance,
+  })
+
+  it('needs a lead of six bits over the nearest other name', () => {
+    expect(isUncertain([chosen, stranger(55)], chosen, {})).toBe(true)
+    expect(isUncertain([chosen, stranger(56)], chosen, {})).toBe(false)
+  })
+
+  it('ignores reprints, and is sure when no other card is in the list', () => {
+    expect(isUncertain([chosen, reprint], chosen, {})).toBe(false)
+    expect(isUncertain([chosen, reprint, stranger(60)], chosen, {})).toBe(false)
+  })
+
+  it('trusts a set line that exactly keys the chosen card, not a set code alone', () => {
+    const near = [stranger(48), chosen]
+    expect(isUncertain(near, chosen, { setCode: 'M10', collectorNumber: '146' })).toBe(false)
+    expect(isUncertain(near, chosen, { setCode: 'M10' })).toBe(true)
   })
 })
