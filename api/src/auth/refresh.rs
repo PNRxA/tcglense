@@ -82,7 +82,9 @@ async fn insert_token<C: ConnectionTrait>(
 
 /// Acquire the portable per-account session lock. A no-op update takes a row
 /// lock on Postgres and SQLite's writer lock without backend-specific SQL.
-/// Callers must keep the surrounding transaction open.
+/// Callers must keep the surrounding transaction open, and call this **before** inserting any
+/// row that references `users`: an account deletion waits for such inserts while queued for
+/// this same row (`handlers::account::sweep`), so asking for it afterwards would deadlock.
 pub async fn lock_user_session_state<C: ConnectionTrait>(
     db: &C,
     user_id: i32,
@@ -96,6 +98,20 @@ pub async fn lock_user_session_state<C: ConnectionTrait>(
         .exec(db)
         .await?;
     Ok(locked.rows_affected == 1)
+}
+
+/// [`lock_user_session_state`] for a write that only needs the account to still exist: `401`
+/// when it was deleted (the caller's transaction then rolls back). What a writer of a per-user
+/// table with **no foreign key to `users`** calls first, so it can't leave a row behind an
+/// account deletion (`handlers::account::sweep`) that commits meanwhile.
+pub async fn require_live_account<C: ConnectionTrait>(
+    db: &C,
+    user_id: i32,
+) -> Result<(), AppError> {
+    if lock_user_session_state(db, user_id).await? {
+        return Ok(());
+    }
+    Err(AppError::Unauthorized("user no longer exists".to_string()))
 }
 
 /// Issue a fresh family root atomically under the same per-user lock as rotation

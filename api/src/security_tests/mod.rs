@@ -14,6 +14,7 @@
 
 mod harness;
 
+mod account_deletion;
 mod alerts;
 mod almanac;
 mod api_keys;

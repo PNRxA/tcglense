@@ -29,8 +29,9 @@ pub struct Model {
     pub code: String,
     /// Game discriminator, e.g. `"mtg"`.
     pub game: String,
-    /// The account that opened the table. FK-less and orphan-tolerant on purpose (the same
-    /// call `life_session_players.deck_id` makes): the room outlives the account row.
+    /// The account that opened the table. FK-less, so nothing removes the room with the
+    /// account by itself: deleting an account closes the tables it hosts explicitly
+    /// (`handlers::tools::play::account`).
     pub host_user_id: i32,
     /// Optional table label ("Friday pod"); `""` when the host didn't name it.
     pub label: String,

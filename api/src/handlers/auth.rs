@@ -210,9 +210,9 @@ fn validate_password(password: &str) -> Result<(), AppError> {
     validate_password_max(password)
 }
 
-/// The maximum applies to both password creation and login. Keeping its message
-/// here prevents the two endpoints' validation contract from drifting.
-fn validate_password_max(password: &str) -> Result<(), AppError> {
+/// The maximum applies to password creation, login and the account-deletion confirmation.
+/// Keeping its message here prevents the endpoints' validation contract from drifting.
+pub(crate) fn validate_password_max(password: &str) -> Result<(), AppError> {
     (password.len() <= MAX_PASSWORD_LEN)
         .then_some(())
         .ok_or_else(|| {
@@ -262,7 +262,7 @@ fn spa_link(state: &AppState, path: &str, token: &str, redirect: Option<&str>) -
 /// must not). One residual remains: token issuance is a DB write that runs on-path
 /// only when the account exists, a sub-millisecond timing difference that sits behind
 /// the CAPTCHA + per-IP limit (see docs/tradeoffs.md, §Transactional email).
-fn spawn_send(state: &AppState, email: OutgoingEmail) {
+pub(crate) fn spawn_send(state: &AppState, email: OutgoingEmail) {
     let emailer = state.email.clone();
     tokio::spawn(async move {
         if let Err(err) = emailer.send(email).await {
