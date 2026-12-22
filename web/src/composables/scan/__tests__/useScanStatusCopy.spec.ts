@@ -39,6 +39,8 @@ function statusWith(overrides: Partial<ScanStatusInput>) {
           copyOffered: ref(false),
           handsFree: ref(false),
           uncertain: ref(false),
+          held: ref(false),
+          printsError: ref(false),
           ...overrides,
         })
         return () => null
@@ -77,6 +79,40 @@ describe('useScanStatusCopy', () => {
     expect(statusWith({ ...matched, uncertain, handsFree: ref(true) })).toBe(
       'Not sure about this one: Sol Ring (C21 #263). Check the match, then add or discard it to go on.',
     )
+  })
+
+  it('hands-free, never promises to add what the next card will not add', () => {
+    const handsFree = ref(true)
+    expect(statusWith({ ...matched, handsFree, pendingCopies: ref(0) })).toBe(
+      'Sol Ring (C21 #263). No copies to add. Show the next card.',
+    )
+    expect(statusWith({ ...matched, handsFree, selectedCard: ref(null) })).toBe(
+      "No printings found for Sol Ring, so it won't be added. Discard it or add it by name.",
+    )
+  })
+
+  it.each([true, false])('says when the printings failed to load (hands-free %s)', (on) => {
+    const hint = statusWith({
+      ...matched,
+      selectedCard: ref(null),
+      advanceReady: ref(false),
+      printsError: ref(true),
+      handsFree: ref(on),
+    })
+    expect(hint).toBe(
+      "Couldn't load the printings of Sol Ring. Open the review to retry or discard it.",
+    )
+  })
+
+  it('promises to check a held card only while it is in view', () => {
+    const scanProblem = ref('uncertain' as const)
+    const held = statusWith({ ...matched, scanProblem, held: ref(true) })
+    const gone = statusWith({ ...matched, scanProblem, held: ref(false) })
+    expect(held).toContain('to check it')
+    expect(gone).toContain('then show it again')
+    expect(
+      statusWith({ ...matched, handsFree: ref(true), held: ref(true), pendingCopies: ref(1) }),
+    ).toBe('Sol Ring (C21 #263). Add or discard it, and the card in view is scanned next.')
   })
 
   it('says a repeat scan was not counted', () => {

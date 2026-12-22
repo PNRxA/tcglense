@@ -1484,8 +1484,8 @@ set_code?: string, collector_number?: string }`: 1–64 fingerprints of exactly 
 each (client-computed 256-bit pHashes of the cropped card and small geometric variants of it —
 only these small, non-reversible vectors are uploaded, never the image). Returns
 `{ data: ScanMatch[] }`, `ScanMatch = { card: Card, face_index, distance }`, nearest first, one
-per printing (`distance` = the mean Hamming distance over the four closest variants, rounded and the printing's
-faces, 0..256; smaller is a closer visual match; `face_index` = the face that matched, `0` the
+per printing (`distance` = the rounded mean Hamming distance over the four closest variants, for
+the printing's best-matching face, 0..256; smaller is a closer visual match; `face_index` = the face that matched, `0` the
 front, else its position in `card.faces`). Empty `data` = no card within the confidence radius
 (`FINGERPRINT_MAX_DISTANCE`). `set_code` + `collector_number` are an optional **hint** read off
 the card (any case, zero padding ignored; one without the other is ignored): when the printing

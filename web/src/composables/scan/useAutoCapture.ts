@@ -1,4 +1,4 @@
-import { ref, watch, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import type { CaptureOutcome } from '@/composables/useScanSession'
 
 // Hands-free scanning: capture each new card once it is held steady, without a tap. The camera
@@ -6,9 +6,17 @@ import type { CaptureOutcome } from '@/composables/useScanSession'
 // whether it may, and never tries twice for one signal — `ready` has to drop and come back, so
 // a card that was rejected or not recognised waits to be moved or re-shown instead of being
 // scanned in a loop.
+//
+// The camera counts a card as captured even when the session didn't take the read in. Such a card
+// is *owed* (the session's word, and it ends when the user counts the card some other way). The
+// only way it is tried again is to give it back to the camera (`release`), which offers it like
+// a new card, so every rule above still holds:
+// - the panel was busy for a moment: at once, since nothing can capture until it settles;
+// - it waits on the card on screen (a save that failed, a doubtful read): once that card is
+//   finished — not merely corrected, which would only repeat the refusal — if it is still there.
 
 /** What the page's capture came to: the session's outcome, or null when the camera refused the
- * frame (clipped, moving). */
+ * frame (clipped, moving) and so consumed nothing. */
 export type CaptureResult = CaptureOutcome | null
 
 export interface AutoCaptureOptions {
@@ -23,21 +31,31 @@ export interface AutoCaptureOptions {
   blocked: Ref<boolean>
   /** A card is on screen in the review panel. */
   hasMatch: Ref<boolean>
-  /** A card is in view at all. */
-  cardDetected: Ref<boolean>
+  /** The card last captured hasn't left the view. */
+  capturedInView: Readonly<Ref<boolean>>
+  /** That card was new and its read was not taken in, nor has the user counted it since. */
+  owed: Readonly<Ref<boolean>>
   capture: () => Promise<CaptureResult>
+  /** Give the captured card back to the camera as one not captured yet. */
+  release: () => void
 }
 
 export function useAutoCapture(options: AutoCaptureOptions) {
-  const { enabled, ready, captureEnabled, blocked, hasMatch, cardDetected } = options
+  const { enabled, ready, captureEnabled, blocked, hasMatch, capturedInView, owed } = options
   let armed = true
   let running = false
-  // The card now in view was read but not taken in — the previous card's save refused to land, or
-  // the read was too doubtful to act on over it — and the camera counts it as captured. Take it again once the user has dealt with
-  // the previous one (the panel is clear), as long as it never left the view.
-  const retake = ref(false)
-  // Why: a doubtful read is dropped once the user has dealt with it some other way.
-  let doubtful = false
+  const waiting = ref(false)
+  /** The card in view is owed and waits for the one on screen to be finished. */
+  const held = computed(() => waiting.value && owed.value && capturedInView.value)
+
+  /** Note what a capture came to, the user's own included. */
+  function record(result: CaptureResult) {
+    // Nothing new was learnt about the card in view, so it waits on if it was waiting.
+    if (result === null || result === 'unmatched') return
+    // Already gone, it can't be waiting — and the next card captured must not inherit the wait.
+    waiting.value = (result === 'refused' || result === 'unsure') && capturedInView.value
+    if (result === 'busy' && owed.value) options.release()
+  }
 
   // Sync: a drop and return inside one flush is still a new signal.
   watch(
@@ -50,39 +68,28 @@ export function useAutoCapture(options: AutoCaptureOptions) {
 
   async function run() {
     if (!enabled.value || running || blocked.value || !captureEnabled.value) return
-    if (ready.value && armed) armed = false
-    else if (!retake.value || hasMatch.value) return
-    retake.value = false
+    if (!ready.value || !armed) return
+    armed = false
     running = true
-    let result: CaptureResult = null
     try {
-      result = await options.capture()
+      record(await options.capture())
     } finally {
       running = false
     }
-    doubtful = result === 'unsure'
-    // Only behind a card on screen: with nothing to wait for, it would run again at once.
-    retake.value = (doubtful || result === 'busy') && hasMatch.value && cardDetected.value
     // Whatever changed while the capture ran was ignored above.
     void run()
   }
 
-  watch(cardDetected, (seen) => {
-    if (!seen) retake.value = false
+  // Once it left the view the wait is over, whatever the camera captures next.
+  watch(capturedInView, (inView) => {
+    if (!inView) waiting.value = false
   })
-  // Unblocked with the same card still on screen: the user counted or waved off the doubtful
-  // read there, so taking it again later would count it twice.
-  watch([blocked, hasMatch], ([isBlocked, has]) => {
-    if (doubtful && !isBlocked && has) retake.value = false
+  watch([held, hasMatch], ([isHeld, has]) => {
+    if (!isHeld || has) return
+    waiting.value = false
+    options.release()
   })
-  watch([enabled, ready, captureEnabled, blocked, hasMatch, retake], () => void run(), {
-    immediate: true,
-  })
+  watch([enabled, ready, captureEnabled, blocked, hasMatch], () => void run(), { immediate: true })
 
-  /** The user scanned by hand, which takes over whatever was waiting to be taken again. */
-  function forget() {
-    retake.value = false
-  }
-
-  return { forget }
+  return { held, record }
 }

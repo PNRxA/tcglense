@@ -2,7 +2,7 @@
 //!
 //! `POST /api/games/{game}/scan` — the browser detects + crops a card, computes its
 //! 256-bit pHash on-device (`web/src/lib/scan/phash.ts`, the byte-for-byte twin of the
-//! reference hasher) and sends **only** that 32-byte fingerprint — never the image. The
+//! reference hasher) and sends **only** such fingerprints (and the set line it read) — never the image. The
 //! server runs a Hamming scan against the in-memory fingerprint index
 //! ([`crate::catalog::fingerprints`]) and returns the nearest catalog printings, ranked.
 //! A fingerprint is a small, non-reversible vector, so the photo never leaves the device.

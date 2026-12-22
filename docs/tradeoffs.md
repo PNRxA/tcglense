@@ -4179,8 +4179,8 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   resolving many images from bulk-data URIs. So the build applies no artificial
   per-request delay — the shared 8-way concurrency cap is its only politeness bound.
 - **Privacy.** Matching is server-side but the photo never leaves the device: the browser
-  computes the 32-byte fingerprint locally and uploads only that (a small, non-reversible
-  vector) to `POST /api/games/{game}/scan`. The endpoint is auth-gated (scanning builds a
+  computes its fingerprints locally and uploads only those (at most 64 small, non-reversible
+  32-byte vectors) and, when it could read them, the card's set code and collector number, to `POST /api/games/{game}/scan`. The endpoint is auth-gated (scanning builds a
   signed-in user's collection) and `no-store`.
 - **Crop correctness wins at the frame edge.** A clipped card cannot produce the tight
   full-card crop that pHash and printing OCR need, so both browser detectors reject contours
@@ -4342,6 +4342,9 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   read back. On 60 *simulated* 1080p landscape captures a slightly soft card's set + number
   read went from 11 to 41. The contrast lift is done on pixels, not `ctx.filter`, so it doesn't
   depend on browser support for that filter.
+- **The set line can't hold a scan up.** It only ever helps, so a read waits at most 10 s for a
+  loading OCR worker and 6 s per strip (a stuck worker is replaced), then the scan goes on
+  without it. A failed load is retried after 10 s.
 - **Upside-down cards are asked about, not detected.** A turned card is 112–136 bits from its
   reference (radius 96), so a capture also sends 180° hashes: 2 frames × 14 variants ×
   both ways up = 56, under the endpoint's 64. `hashFrame` reverses each sampled luma plane, which is byte-exact;
@@ -4381,8 +4384,12 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   and then waits for a pick, an edit, Add or Discard.
 - **A doubtful hands-free read never acts on the card already on screen.** It could be that card
   misread, a second copy or a new card, so nothing is committed or counted. The page says so,
-  pauses, and scans the card again once the one on screen is finished, unless the user counted
-  it there or scanned by hand.
+  pauses, and gives the card back to the camera (`release()`) once the one on screen is
+  finished, if it is still in view. Correcting the card on screen does not cancel that; only
+  counting the held card does (Add another copy, a + on the same-card offer, adding by name, or
+  a scan by hand). A card refused by a failed save waits the same way; one met by a busy panel
+  is given back at once. Leaving waits at most 5 s for a capture in flight, and an offline scan
+  fails at once instead of being held.
 - **A scan that finds no card says why** (`scanProblem.ts`): unrecognised, offline, server,
   rate-limited or no index. All leave the card on screen untouched. The empty-index 404 carries
   `code: "scanner_unavailable"`, so a client never mistakes an unknown game for it.

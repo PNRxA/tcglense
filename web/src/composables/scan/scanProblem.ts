@@ -69,6 +69,16 @@ const HANDS_FREE_HINT: Partial<Record<ScanProblemCode, string>> = {
   rate_limited: 'Too many scans at once. Wait a minute, then tap Scan for that card.',
 }
 
+/** A held read is only checked next while its card is still under the camera. */
+export function heldReadCopy(inView: boolean): { hint: string; notice: string } {
+  if (inView) return SCAN_PROBLEM_COPY.uncertain
+  return {
+    hint: 'Not sure about that last card, so it was not counted. Add or discard the one on screen, then show it again.',
+    notice:
+      "Not sure about that last card, so it wasn't counted. Add or discard the card below, then show that card again.",
+  }
+}
+
 export function scanProblemHint(code: ScanProblemCode, handsFree: boolean): string {
   return (handsFree && HANDS_FREE_HINT[code]) || SCAN_PROBLEM_COPY[code].hint
 }

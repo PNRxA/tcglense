@@ -100,7 +100,7 @@ export function matchIdentity<T extends ScanCandidate>(
  * Least lead (in Hamming bits) the chosen card needs over the nearest card of *another* name to
  * be believed. Distance alone says little — a card missing from the index still finds some
  * neighbour within the server's radius — but that neighbour rarely leads the next stranger:
- * measured on 469 real scans, a lead of 6 accepts 97.7% of them, none wrong, and only 4.6% of
+ * measured on 469 simulated scans, a lead of 6 accepts 97.7% of them, none wrong, and only 4.6% of
  * cards the index doesn't hold.
  */
 const CONFIDENT_LEAD_BITS = 6
@@ -136,6 +136,9 @@ export interface RescanEvidence {
   matches: readonly ScanCandidate[]
   /** The card's name. */
   name: string
+  /** An earlier scan ranked the printing on screen, so the server is known to hold its
+   * fingerprint. Only then does its absence from `matches` say anything. */
+  selectedRanked?: boolean
 }
 
 /**
@@ -143,13 +146,15 @@ export interface RescanEvidence {
  * printing from the one on screen. Clearly means one of:
  *
  * - the set line exactly keys another printing, and the fingerprint doesn't contradict it;
- * - the fingerprint ranks another printing closer by more than a tie (different artwork).
+ * - the fingerprint ranks another printing closer by more than a tie (different artwork) —
+ *   including when the one on screen fell off the ranked list altogether, which is what
+ *   usually happens to a different artwork: the server only answers its nearest few.
  *
  * Anything less — a set code alone, two printings of one artwork — is false: identical copies
  * jitter between same-art reprints from one capture to the next.
  */
 export function showsOtherPrinting(evidence: RescanEvidence): boolean {
-  const { selectedId, prints, hint, matches, name } = evidence
+  const { selectedId, prints, hint, matches, name, selectedRanked } = evidence
   const own = matches.filter((match) => match.card.name === name)
   const known = [...prints]
   for (const { card } of own) if (!known.some((c) => c.id === card.id)) known.push(card)
@@ -160,7 +165,17 @@ export function showsOtherPrinting(evidence: RescanEvidence): boolean {
   if (keyedBy(resolved, hint)) return true
   const best = visual[0]
   const selected = visual.find((rank) => rank.id === selectedId)
-  return !!best && !!selected && selected.distance - best.distance > VISUAL_TIE_BITS
+  if (!best) return false
+  const distance = selected?.distance ?? (selectedRanked ? unlistedDistance(matches, hint) : null)
+  return distance !== null && distance - best.distance > VISUAL_TIE_BITS
+}
+
+/** The least distance an indexed printing missing from the list can have: whether the count or
+ * the radius cut it off, it is no closer than the last row. A row the server appended for the
+ * set line sits past that cut, and can only be the last one of a scan that sent a full hint. */
+function unlistedDistance(matches: readonly ScanCandidate[], hint: SetHint): number | null {
+  const ranked = hint.setCode && hint.collectorNumber ? matches.slice(0, -1) : matches
+  return ranked[ranked.length - 1]?.distance ?? null
 }
 
 /** How much of the set line was read: nothing, the set, or the exact printing. */

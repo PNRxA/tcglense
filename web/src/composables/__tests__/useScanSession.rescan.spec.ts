@@ -463,3 +463,202 @@ describe('useScanSession — an uncertain match', () => {
     expect(m.save).toHaveBeenCalledOnce()
   })
 })
+
+describe('useScanSession — correcting a card after counting copies', () => {
+  const counted = async () => {
+    handsFree.value = true
+    mountOn()
+    await shoot([[clu, 40]], { fresh: true })
+    await shoot([[clu, 40]], { fresh: true })
+    await shoot([[clu, 40]], { fresh: true, foil: true })
+    expect(session.target).toEqual({ quantity: 4, foil_quantity: 1 })
+  }
+
+  it.each([
+    ['printing', () => session.selectId('m10')],
+    ['candidate', () => session.pickCandidate(m10)],
+    ['name', () => session.setName('Opt')],
+    ['other card', () => session.pickCandidate(opt)],
+    [
+      'printing, twice at once',
+      () => {
+        session.selectId('m10')
+        session.selectId('clu')
+      },
+    ],
+  ])('keeps them and their finishes: %s', async (_label, correct) => {
+    await counted()
+    pick<Card[]>('printings').value = [m10, clu, opt]
+    correct()
+    await flushPromises()
+    expect(session.target).toEqual({ quantity: 4, foil_quantity: 1 })
+    expect(session.pendingCopies.value).toBe(3)
+  })
+
+  it('starts the next card from one copy', async () => {
+    await counted()
+    session.selectId('m10')
+    session.discardCurrent()
+    await flushPromises()
+    await shoot([[clu, 40]], { fresh: true })
+    expect(session.pendingCopies.value).toBe(1)
+  })
+})
+
+describe('useScanSession — a card owed by a capture that was not taken in', () => {
+  const DOUBT: Ranked = [
+    [clu, 60],
+    [opt, 62],
+  ]
+  const auto = { auto: true, fresh: true }
+  async function holdBehind(read: Ranked = DOUBT) {
+    handsFree.value = true
+    mountOn()
+    await shoot([[clu, 40]], auto)
+    expect(await shoot(read, auto)).toBe('unsure')
+    expect(session.readOwed.value).toBe(true)
+  }
+
+  it.each([
+    ['printing', () => session.selectId('m10')],
+    ['candidate', () => session.pickCandidate(m10)],
+    ['name', () => session.setName('Opt')],
+    ['fewer copies', () => session.adjust('quantity', -1)],
+  ])('is still owed, and said so, after correcting the one on screen: %s', async (_l, act) => {
+    await holdBehind()
+    act()
+    await flushPromises()
+    expect(session.readOwed.value).toBe(true)
+    expect(session.scanProblem.value).toBe('uncertain')
+  })
+
+  it('is still owed after one more copy of a different card', async () => {
+    await holdBehind([
+      [opt, 60],
+      [clu, 62],
+    ])
+    session.adjust('quantity', 1)
+    expect(session.readOwed.value).toBe(true)
+    expect(session.scanProblem.value).toBe('uncertain')
+  })
+
+  it.each([
+    ['Add another copy', () => session.addAnotherCopy()],
+    ['the stepper', () => session.adjust('foil_quantity', 1)],
+    ['a name pick', () => session.startNamedMatch('Lightning Bolt')],
+    [
+      'the quick-add box',
+      () =>
+        session.logManualEntry(
+          { card: m10, quantity: 1, foil_quantity: 0, previous: { quantity: 0, foil_quantity: 0 } },
+          'collection',
+        ),
+    ],
+  ])('is settled when the user counts it: %s', async (_l, act) => {
+    await holdBehind()
+    await act()
+    await flushPromises()
+    expect(session.readOwed.value).toBe(false)
+    expect(session.scanProblem.value).toBeNull()
+  })
+
+  it('counts as a copy when a tap then reads it clearly', async () => {
+    await holdBehind()
+    expect(await shoot([[clu, 40]], { fresh: false })).toBe('copy')
+    expect(session.target.quantity).toBe(4)
+    expect(session.readOwed.value).toBe(false)
+  })
+
+  it('is owed when a save refused it, but not when it was no new card', async () => {
+    handsFree.value = true
+    mountOn()
+    await shoot([[clu, 40]], auto)
+    m.save.mockRejectedValue(new TypeError('Failed to fetch'))
+    expect(await shoot([[opt, 40]], { fresh: false })).toBe('refused')
+    expect(session.readOwed.value).toBe(false)
+    expect(await shoot([[opt, 40]], auto)).toBe('refused')
+    expect(session.readOwed.value).toBe(true)
+  })
+})
+
+describe('useScanSession — writing each physical card once', () => {
+  const DOUBT: Ranked = [
+    [clu, 60],
+    [opt, 62],
+  ]
+
+  it.each([
+    ['hands-free, another card replaced it', true, true],
+    ['by hand, whatever the camera says', false, false],
+  ])('saves an unchecked doubtful card before the next: %s', async (_l, hands, fresh) => {
+    handsFree.value = hands
+    mountOn()
+    await shoot(DOUBT, { fresh: true })
+    expect(session.uncertain.value).toBe(true)
+    expect(await shoot([[opt, 30]], { fresh })).toBe('matched')
+    expect(m.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'clu' }))
+  })
+
+  it('does not move a written copy to another printing on a better read', async () => {
+    mountOn()
+    await shoot([[clu, 40]])
+    await session.commitCurrent()
+    await shoot([[clu, 40]], { setText: '146/249 R M10 EN' })
+    expect(session.selectedId.value).toBe('clu')
+    await session.finalizeCurrent()
+    expect(m.save).toHaveBeenCalledOnce()
+  })
+
+  it('lets a save started while the scan was out land before acting on the answer', async () => {
+    mountOn()
+    await shoot([[clu, 40]])
+    let answer!: (value: unknown) => void
+    let saved!: () => void
+    m.scan.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    m.save.mockReturnValueOnce(new Promise((resolve) => (saved = resolve)))
+    const capturing = session.handleCapture({
+      fingerprints: [],
+      setText: '146/249 R M10 EN',
+      foil: false,
+      fresh: false,
+    })
+    const leaving = session.finalizeCurrent()
+    answer({ data: [{ card: clu, distance: 40, face_index: 0 }] })
+    await flushPromises()
+    saved()
+    await Promise.all([capturing, leaving])
+    await flushPromises()
+    expect(session.selectedId.value).toBe('clu')
+    await session.finalizeCurrent()
+    expect(m.save).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useScanSession — another artwork that pushed the one on screen off the list', () => {
+  // A full answer whose far end is well behind the winner: `clu` is not in it.
+  const crowded: Ranked = [
+    [m10, 20],
+    ...Array.from({ length: 24 }, (_, i): [Card, number] => [
+      makeCard(`far${i}`, { name: `Far ${i}` }),
+      60 + i,
+    ]),
+  ]
+
+  it('is its own card when an earlier scan had listed that printing', async () => {
+    handsFree.value = true
+    mountOn()
+    await shoot([[clu, 20]], { fresh: true })
+    expect(await shoot(crowded, { fresh: true })).toBe('matched')
+    expect(m.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'clu' }))
+    expect(session.selectedId.value).toBe('m10')
+  })
+
+  it('is another copy when the server may not know that printing at all', async () => {
+    handsFree.value = true
+    mountOn()
+    await shoot([[bolt('unloaded', 'xyz', '9'), 20]], { fresh: true })
+    session.selectId('clu')
+    await flushPromises()
+    expect(await shoot(crowded, { fresh: true })).toBe('copy')
+  })
+})

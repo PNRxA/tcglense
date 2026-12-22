@@ -12,8 +12,9 @@ use reqwest::Client;
 use sea_orm::DatabaseConnection;
 use sha2::{Digest, Sha256};
 
-use crate::catalog::fingerprints::FingerprintIndex;
+use crate::catalog::fingerprints::{FingerprintIndex, PendingFace};
 use crate::catalog::images::ImageCache;
+use crate::phash::PHASH_BYTES;
 use crate::state::AppState;
 
 /// Image size the fingerprint build fetches: the smallest useful crop (146×204), so a
@@ -77,6 +78,63 @@ async fn reload_fingerprint_index(
     }
 }
 
+/// One fetched and hashed card face, ready to store.
+struct HashedFace {
+    face: PendingFace,
+    hash: [u8; PHASH_BYTES],
+    /// Digest of the source image, stored beside the hash.
+    source_hash: String,
+}
+
+/// Hash one face's fetched image; `None` (logged) when it isn't an image.
+fn hash_face(face: PendingFace, bytes: &[u8]) -> Option<HashedFace> {
+    let Some(hash) = crate::catalog::fingerprints::hash_image_bytes(bytes) else {
+        tracing::debug!(id = %face.external_id, face = face.face_index, "fetched image did not decode; skipping");
+        return None;
+    };
+    Some(HashedFace {
+        face,
+        hash,
+        source_hash: hex::encode(Sha256::digest(bytes)),
+    })
+}
+
+/// Store a batch's hashes, each under its own face; a failed write is logged and left for the
+/// next pass. Returns how many were stored.
+async fn store_hashed_faces(
+    db: &DatabaseConnection,
+    game: &str,
+    algo_version: i32,
+    hashed: impl IntoIterator<Item = HashedFace>,
+) -> u64 {
+    let mut stored = 0;
+    for HashedFace {
+        face,
+        hash,
+        source_hash,
+    } in hashed
+    {
+        match crate::catalog::fingerprints::upsert(
+            db,
+            game,
+            &face.external_id,
+            face.face_index,
+            algo_version,
+            &hash,
+            FINGERPRINT_SOURCE_SIZE,
+            &source_hash,
+        )
+        .await
+        {
+            Ok(()) => stored += 1,
+            Err(err) => {
+                tracing::warn!(id = %face.external_id, face = face.face_index, error = %err, "failed to store card fingerprint")
+            }
+        }
+    }
+    stored
+}
+
 /// Walk the catalogue once, fetching + hashing the `small` image of every card face that
 /// still lacks a current-version fingerprint, and upserting the result. The
 /// image bytes are dropped immediately after hashing — nothing is written to the image
@@ -110,15 +168,7 @@ async fn run_fingerprint_pass(
             let images = cfg.images.clone();
             async move {
                 match images.fetch_bytes(&pending.image_url).await {
-                    Ok(bytes) => match fingerprints::hash_image_bytes(&bytes) {
-                        Some(hash) => {
-                            Some((pending, hash, hex::encode(Sha256::digest(&bytes))))
-                        }
-                        None => {
-                            tracing::debug!(id = %pending.external_id, face = pending.face_index, "fetched image did not decode; skipping");
-                            None
-                        }
-                    },
+                    Ok(bytes) => hash_face(pending, &bytes),
                     Err(err) => {
                         tracing::debug!(id = %pending.external_id, face = pending.face_index, error = %err, "fingerprint image fetch failed; skipping");
                         None
@@ -129,25 +179,7 @@ async fn run_fingerprint_pass(
         .await;
         // Upsert serially — the SQLite pool is single-writer anyway, and the writes are
         // fast relative to the network fetches above.
-        for (face, hash, source_hash) in hashed.into_iter().flatten() {
-            match fingerprints::upsert(
-                db,
-                game,
-                &face.external_id,
-                face.face_index,
-                cfg.algo_version,
-                &hash,
-                FINGERPRINT_SOURCE_SIZE,
-                &source_hash,
-            )
-            .await
-            {
-                Ok(()) => built += 1,
-                Err(err) => {
-                    tracing::warn!(id = %face.external_id, face = face.face_index, error = %err, "failed to store card fingerprint")
-                }
-            }
-        }
+        built += store_hashed_faces(db, game, cfg.algo_version, hashed.into_iter().flatten()).await;
         after_id = last_id;
         // Publish partial progress so the scanner recognises the cards done so far while
         // the rest of the (long) first pass keeps running.
@@ -286,4 +318,78 @@ pub(crate) fn spawn_fingerprint_import(db: DatabaseConnection, cfg: FingerprintI
             .await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::fingerprints::{load_index, pending_batch};
+    use crate::entities::{card, prelude::Card};
+    use image::{ExtendedColorType, ImageEncoder};
+    use sea_orm::EntityTrait;
+
+    /// A small PNG whose picture depends on `seed`.
+    fn image(seed: u32) -> Vec<u8> {
+        let picture = image::RgbaImage::from_fn(48, 64, |x, y| {
+            let v = ((x * (3 + seed * 8) + y * (5 + seed * 3)) % 256) as u8;
+            image::Rgba([v, v, v, 255])
+        });
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(picture.as_raw(), 48, 64, ExtendedColorType::Rgba8)
+            .expect("encode png");
+        png
+    }
+
+    #[tokio::test]
+    async fn each_face_of_a_card_is_stored_under_its_own_index() {
+        let db = crate::test_support::migrated_memory_db().await;
+        let model = card::Model {
+            image_small: None,
+            card_faces: Some(r#"[{"image_small":"front"},{"image_small":"back"}]"#.into()),
+            ..crate::test_support::card_model(1)
+        };
+        let external_id = model.external_id.clone();
+        Card::insert(card::ActiveModel::from(model))
+            .exec(&db)
+            .await
+            .expect("insert card");
+
+        let pending = pending_batch(&db, "mtg", 1, 0, 10).await.expect("pending");
+        assert_eq!(pending.faces.len(), 2);
+        let hashed: Vec<HashedFace> = pending
+            .faces
+            .into_iter()
+            .filter_map(|face| {
+                let bytes = image(u32::from(face.image_url == "back"));
+                hash_face(face, &bytes)
+            })
+            .collect();
+        let (front, back) = (hashed[0].hash, hashed[1].hash);
+        assert_ne!(front, back);
+        assert_eq!(store_hashed_faces(&db, "mtg", 1, hashed).await, 2);
+
+        let index = load_index(&db, 1).await.expect("load");
+        let stored: Vec<_> = index
+            .export_entries("mtg")
+            .iter()
+            .map(|e| (e.external_id.to_string(), e.face_index, *e.hash))
+            .collect();
+        assert_eq!(
+            stored,
+            [(external_id.clone(), 0, front), (external_id, 1, back)]
+        );
+        let left = pending_batch(&db, "mtg", 1, 0, 10).await.expect("pending");
+        assert!(left.faces.is_empty(), "nothing to refetch on the next pass");
+    }
+
+    #[test]
+    fn a_response_that_is_no_image_is_skipped() {
+        let face = PendingFace {
+            external_id: "x".into(),
+            face_index: 1,
+            image_url: "back".into(),
+        };
+        assert!(hash_face(face, b"<html>").is_none());
+    }
 }

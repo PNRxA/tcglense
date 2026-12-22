@@ -253,7 +253,7 @@ describe('useScanSession — binder', () => {
       foil: false,
       fresh: false,
     })
-    expect(outcome).toBe('busy')
+    expect(outcome).toBe('refused')
     expect(session.match.value?.name).toBe('Sol Ring')
   })
 })

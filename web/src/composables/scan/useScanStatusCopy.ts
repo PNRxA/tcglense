@@ -3,7 +3,7 @@ import type { SessionEntry } from '@/composables/scan/useScanLog'
 import type { ScanCommitProblem } from '@/composables/useScanSession'
 import type { ScanMatch } from '@/composables/scan/useScanPrinting'
 import type { ScanDestinationInfo } from '@/composables/scan/types'
-import { scanProblemHint, type ScanProblemCode } from '@/composables/scan/scanProblem'
+import { heldReadCopy, scanProblemHint, type ScanProblemCode } from '@/composables/scan/scanProblem'
 import type { Card } from '@/lib/api'
 
 // The scan page's status wording — the camera's hint line, the busy label, the capture
@@ -38,6 +38,10 @@ export interface ScanStatusInput {
   handsFree: Ref<boolean>
   /** The match on screen is too close to call and the user hasn't checked it. */
   uncertain: Ref<boolean>
+  /** The card in view was captured but waits for the one on screen (`useAutoCapture`). */
+  held: Readonly<Ref<boolean>>
+  /** The match's printings failed to load and none is selected. */
+  printsError: Ref<boolean>
 }
 
 export function useScanStatusCopy(input: ScanStatusInput) {
@@ -100,10 +104,17 @@ export function useScanStatusCopy(input: ScanStatusInput) {
     }
     if (problem) return problem.message
     if (input.ownedError.value) return "Couldn't load the count for this printing."
+    const match = input.match.value
+    if (match && input.printsError.value) {
+      return `Couldn't load the printings of ${match.name}. Open the review to retry or discard it.`
+    }
+    if (input.scanProblem.value === 'uncertain') return heldReadCopy(input.held.value).hint
     if (input.scanProblem.value) {
       return scanProblemHint(input.scanProblem.value, input.handsFree.value)
     }
-    const match = input.match.value
+    if (match && input.advanceReady.value && !input.selectedCard.value) {
+      return `No printings found for ${match.name}, so it won't be added. Discard it or add it by name.`
+    }
     if (match && input.uncertain.value) {
       const next = input.handsFree.value ? ', then add or discard it to go on' : ''
       return `Not sure about this one: ${matchLabel.value}. Check the match${next}.`
@@ -114,9 +125,13 @@ export function useScanStatusCopy(input: ScanStatusInput) {
     // Hands-free, the previous card's "Added" would hide the one that replaced it, and the
     // status line is where the user checks what was recognised.
     if (match && input.handsFree.value) {
-      return input.advanceReady.value
-        ? `${matchLabel.value}. Show the next card to add ${input.pendingCopies.value > 1 ? 'them' : 'it'}.`
-        : `${match.name}. Finding the printing…`
+      if (!input.advanceReady.value) return `${match.name}. Finding the printing…`
+      if (input.held.value) {
+        return `${matchLabel.value}. Add or discard it, and the card in view is scanned next.`
+      }
+      const copies = input.pendingCopies.value
+      if (copies === 0) return `${matchLabel.value}. No copies to add. Show the next card.`
+      return `${matchLabel.value}. Show the next card to add ${copies > 1 ? 'them' : 'it'}.`
     }
     if (successMessage.value) return successMessage.value
     if (match && !input.advanceReady.value) return 'Finishing the current match…'

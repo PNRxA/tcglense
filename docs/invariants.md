@@ -1542,7 +1542,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   of the nearest other name, not keyed by the set line) included, until the user picks, edits,
   adds or discards it. A doubtful **automatic** read with a card on screen commits and counts
   nothing (outcome `unsure`), and a doubtful read never adds a copy in any mode; Stop, leave and
-  page-hide still save the card on screen.
+  page-hide still save the card on screen. A card
+  captured but not taken in is `owed` (`scan/useScanCapture.ts`) until it is taken in or the user
+  counts it; it is retried only through the camera's `release()`, never captured again directly,
+  and never for a read that wasn't fresh. Pending copies and their finish survive a printing or
+  name correction.
 - **The scanner writes through one destination seam** (`web/src/composables/scan/`): the
   session (`useScanSession`) owns the rapid-add rhythm — a match is tentative until the next
   scan, Stop, navigation or page-hide commits it, one shared in-flight commit, a failed save

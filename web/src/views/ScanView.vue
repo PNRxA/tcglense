@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { onBeforeRouteLeave } from 'vue-router'
 import { TriangleAlert } from '@lucide/vue'
@@ -17,9 +17,9 @@ import ScanSessionList from '@/components/collection/ScanSessionList.vue'
 import { useCardScanner } from '@/composables/useCardScanner'
 import { onPageHidden } from '@/composables/usePageHidden'
 import { useScanSession } from '@/composables/useScanSession'
-import { SCAN_PROBLEM_COPY } from '@/composables/scan/scanProblem'
-import { useAutoCapture, type CaptureResult } from '@/composables/scan/useAutoCapture'
+import { heldReadCopy, SCAN_PROBLEM_COPY } from '@/composables/scan/scanProblem'
 import { useScanDestinationChoice } from '@/composables/scan/useScanDestinationChoice'
+import { useScanLoop } from '@/composables/scan/useScanLoop'
 import { useScanReviewScroll } from '@/composables/scan/useScanReviewScroll'
 import { useScanStatusCopy } from '@/composables/scan/useScanStatusCopy'
 import { usePageMeta } from '@/lib/seo'
@@ -36,6 +36,7 @@ const { autoScrollToReview, handsFree } = storeToRefs(useScanPreferencesStore())
 const game = ref('mtg')
 const video = ref<HTMLVideoElement | null>(null)
 const videoAspect = ref(3 / 4)
+const scanner = useCardScanner(video)
 const {
   status,
   errorMessage,
@@ -43,15 +44,13 @@ const {
   cvStatus,
   interrupted,
   detectedQuad,
-  autoReady,
   torchSupported,
   torchOn,
   toggleTorch,
   start,
   stop,
   switchCamera,
-  capture,
-} = useCardScanner(video)
+} = scanner
 
 const choice = useScanDestinationChoice(game)
 const { binders, decks } = choice
@@ -100,18 +99,12 @@ const {
   addToCollection,
   countMode,
 } = session
-const { handleCapture, finalizeCurrent, confirmCurrent, discardCurrent } = session
+const { finalizeCurrent, confirmCurrent, discardCurrent } = session
 
-const reading = ref(false)
 const stopping = ref(false)
-const captureRejected = ref(false)
 const isReady = computed(() => status.value === 'ready')
 const cardDetected = computed(() => detectedQuad.value !== null)
 const locked = computed(() => finalizing.value || resolving.value || undoing.value)
-const processing = computed(() => reading.value || locked.value || stopping.value)
-const captureEnabled = computed(
-  () => isReady.value && cardDetected.value && advanceReady.value && !processing.value,
-)
 // Where the add-by-name box writes: the twin surfaces through its own dialog (logged as a
 // manual add), a binder or deck by starting a tentative match in the review panel.
 const holdingsList = computed(() => {
@@ -119,11 +112,23 @@ const holdingsList = computed(() => {
   return kind === 'collection' || kind === 'wishlist' ? kind : null
 })
 
-watch([status, cardDetected], ([nextStatus, hasCard]) => {
-  if (captureRejected.value && (nextStatus !== 'ready' || hasCard)) {
-    captureRejected.value = false
-  }
+const cameraSection = ref<HTMLElement | null>(null)
+const reviewSection = ref<HTMLElement | null>(null)
+const scroll = useScanReviewScroll(cameraSection, reviewSection, {
+  autoScroll: autoScrollToReview,
+  handsFree,
 })
+
+// Taking captures, by tap or hands-free, and what becomes of each.
+const { reading, captureRejected, processing, captureEnabled, held, scanByHand, captureSettled } =
+  useScanLoop({
+    scanner,
+    session,
+    handsFree,
+    locked,
+    stopping,
+    onNewMatch: scroll.afterScan,
+  })
 
 const { successMessage, activityLabel, statusHint, captureLabel, confirmLabel, breadcrumbs } =
   useScanStatusCopy({
@@ -148,65 +153,15 @@ const { successMessage, activityLabel, statusHint, captureLabel, confirmLabel, b
     copyOffered: computed(() => copyOffer.value !== null),
     handsFree,
     uncertain,
+    held,
+    printsError: computed(() => printsError.value && !selectedCard.value),
   })
 
-const cameraSection = ref<HTMLElement | null>(null)
-const reviewSection = ref<HTMLElement | null>(null)
-const scroll = useScanReviewScroll(cameraSection, reviewSection, {
-  autoScroll: autoScrollToReview,
-  handsFree,
+const problemNotice = computed(() => {
+  if (!scanProblem.value) return ''
+  if (scanProblem.value === 'uncertain') return heldReadCopy(held.value).notice
+  return SCAN_PROBLEM_COPY[scanProblem.value].notice
 })
-
-async function captureNow(auto = false): Promise<CaptureResult> {
-  if (!captureEnabled.value) return null
-  reading.value = true
-  captureRejected.value = false
-  try {
-    const captured = await capture()
-    if (!captured) {
-      captureRejected.value = true
-      return null
-    }
-    let outcome = await handleCapture(captured, { auto, canRetake: auto })
-    if (outcome === 'unsure') {
-      // One more look at the same card may settle it; if it moved on, the first read stands.
-      const again = await capture()
-      outcome = await handleCapture(again && !again.fresh ? again : captured, { auto })
-    }
-    // A short buzz says "got it" to someone watching the cards, not the screen; a double one
-    // says "look".
-    if (outcome === 'unsure' || (outcome === 'matched' && uncertain.value)) {
-      navigator.vibrate?.([60, 80, 60])
-    } else if (outcome === 'matched' || outcome === 'copy') navigator.vibrate?.(40)
-    // Only a new card swaps in a panel to review; any other outcome leaves it unchanged.
-    if (outcome === 'matched') scroll.afterScan()
-    return outcome
-  } finally {
-    reading.value = false
-  }
-}
-
-const autoCapture = useAutoCapture({
-  enabled: handsFree,
-  ready: autoReady,
-  captureEnabled,
-  blocked: computed(
-    () =>
-      commitProblem.value !== null ||
-      ownedError.value ||
-      uncertain.value ||
-      scanProblem.value === 'unavailable' ||
-      scanProblem.value === 'uncertain',
-  ),
-  hasMatch: computed(() => match.value !== null),
-  cardDetected,
-  capture: () => captureNow(true),
-})
-
-function scanByHand() {
-  autoCapture.forget()
-  void captureNow()
-}
 
 async function stopScanning() {
   // Stopping follows the same loss-prevention contract as navigation: wait for any printing
@@ -236,20 +191,6 @@ onPageHidden(() => {
     if (saved && match.value === pending) discardCurrent()
   })
 })
-
-/** Wait for a capture in flight: its card is saved by the same leave, and hands-free captures
- * start on their own, so refusing the navigation would look like a dead link. */
-function captureSettled(): Promise<void> {
-  const busy = () => reading.value || resolving.value
-  if (!busy()) return Promise.resolve()
-  return new Promise((resolve) => {
-    const unwatch = watch([reading, resolving], () => {
-      if (busy()) return
-      unwatch()
-      resolve()
-    })
-  })
-}
 
 onBeforeRouteLeave(async () => {
   await captureSettled()
@@ -326,7 +267,7 @@ async function pickByName(name: string): Promise<boolean> {
       @change="session.switchDestination"
     />
 
-    <ScanModeSwitches class="mb-3 lg:mb-6" />
+    <ScanModeSwitches :compact="status !== 'idle'" class="mb-3 lg:mb-6" />
 
     <p class="sr-only" aria-live="polite">
       {{ isReady || successMessage ? statusHint : '' }}
@@ -406,7 +347,7 @@ async function pickByName(name: string): Promise<boolean> {
           class="border-warning/40 bg-warning/5 flex items-start gap-2 rounded-lg border px-3 py-2 text-sm"
         >
           <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-          <span>{{ SCAN_PROBLEM_COPY[scanProblem].notice }}</span>
+          <span>{{ problemNotice }}</span>
         </div>
 
         <!-- Put the result before fallback tools so the card just scanned is the next thing read. -->

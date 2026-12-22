@@ -67,6 +67,11 @@ export interface CardPresence {
   ready: () => boolean
   /** The card in view was captured; `hashes` are its fingerprint each way up. */
   captured: (hashes: readonly Uint8Array[]) => void
+  /** Whether this picture (a plain hash) still shows the captured card. */
+  shows: (hash: Uint8Array) => boolean
+  /** Count the captured card as new again, because what was captured wasn't used. It has to be
+   * held still afresh, so the signal drops before it can rise. */
+  release: () => void
   /** A capture was refused: nothing consumed, but stillness has to be earned again. */
   rejected: () => void
   /** The camera stopped. Timers restart; a captured card stays captured, so resuming over
@@ -92,7 +97,7 @@ export function createCardPresence(options: CardPresenceOptions = {}): CardPrese
   let changes = 0
   let changedHash: Uint8Array | null = null
 
-  const release = () => {
+  const forget = () => {
     consumed = null
     absentFor = 0
     changes = 0
@@ -120,7 +125,7 @@ export function createCardPresence(options: CardPresenceOptions = {}): CardPrese
     if (tick.outline && tick.supported) absentFor = 0
     else if (!tick.detected) {
       absentFor = tick.hash && looksCaptured(tick.hash) ? 0 : absentFor + elapsed
-      if (absentFor >= absentNeeded) release()
+      if (absentFor >= absentNeeded) forget()
     }
     // A stray, unconfirmed quad says nothing either way.
   }
@@ -135,7 +140,7 @@ export function createCardPresence(options: CardPresenceOptions = {}): CardPrese
     const settled = changedHash !== null && hamming(changedHash, tick.hash) <= settledDistance
     changes = settled ? changes + 1 : 1
     changedHash = tick.hash
-    if (changes >= changedTicks) release()
+    if (changes >= changedTicks) forget()
   }
 
   return {
@@ -151,8 +156,14 @@ export function createCardPresence(options: CardPresenceOptions = {}): CardPrese
     fresh: () => consumed === null,
     ready: () => consumed === null && supported && steadyFor >= steadyNeeded,
     captured(hashes) {
-      release()
+      forget()
       consumed = hashes
+    },
+    shows: (hash) => consumed !== null && looksCaptured(hash),
+    release() {
+      forget()
+      anchor = null
+      steadyFor = 0
     },
     rejected() {
       anchor = null

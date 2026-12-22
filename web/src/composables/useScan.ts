@@ -15,6 +15,9 @@ export interface ScanVars extends ScanCardOptions {
 /** A mutation that identifies a scanned card from its fingerprint variants. */
 export function useScanMutation() {
   return useAuthedMutation<ScanResponse, ScanVars>({
+    // Offline, fail at once so the page can say so: the default holds the request until the
+    // connection is back, with the scanner locked meanwhile.
+    networkMode: 'always',
     mutationFn: (token, { game, fingerprints, ...options }) =>
       scanCard(token, game, fingerprints, options),
   })

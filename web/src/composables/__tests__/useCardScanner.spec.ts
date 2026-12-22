@@ -2,6 +2,7 @@ import { defineComponent, ref, type Ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Quad } from '@/lib/scan/detect'
+import type { FrameHashes } from '@/lib/scan/variantHasher'
 
 const mocks = vi.hoisted(() => {
   const worker = {
@@ -29,6 +30,11 @@ const mocks = vi.hoisted(() => {
       ) => Quad | null
     >(() => null),
     hamming: vi.fn<(a: Uint8Array, b: Uint8Array) => number>(() => 0),
+    // Null = the real thing; the upside-down specs hand out recognisable hashes instead.
+    hashFrame: vi.fn<() => FrameHashes | null>(() => null),
+    detectFoilStarInStrip: vi.fn<(cv: unknown, strip: unknown) => boolean>(() => false),
+    /** Every strip cut from a native frame, with the outline it was cut along. */
+    strips: [] as { quad: Quad; region: unknown; strip: unknown }[],
   }
 })
 
@@ -48,6 +54,27 @@ vi.mock('@/lib/scan/phash', async (importOriginal) => {
   return { ...actual, hamming: mocks.hamming }
 })
 
+vi.mock('@/lib/scan/variantHasher', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/scan/variantHasher')>()
+  const hashFrame: typeof actual.hashFrame = (...args) =>
+    mocks.hashFrame() ?? actual.hashFrame(...args)
+  return { ...actual, hashFrame }
+})
+vi.mock('@/lib/scan/foilStar', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/scan/foilStar')>()
+  return { ...actual, detectFoilStarInStrip: mocks.detectFoilStarInStrip }
+})
+vi.mock('@/lib/scan/stripWarp', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/scan/stripWarp')>()
+  const warpCardRegion: typeof actual.warpCardRegion = (source, quad, region, width) => {
+    const strip = actual.warpCardRegion(source, quad, region, width)
+    mocks.strips.push({ quad, region, strip })
+    return strip
+  }
+  return { ...actual, warpCardRegion }
+})
+
+import { STAR_REGION } from '@/lib/scan/foilStar'
 import { useCardScanner } from '../useCardScanner'
 
 function mountScanner(video: Ref<HTMLVideoElement | null> = ref(null)) {
@@ -92,6 +119,9 @@ afterEach(() => {
   mocks.loadOpenCv.mockImplementation(() => new Promise<never>(() => {}))
   mocks.detectCardQuadCv.mockReturnValue(null)
   mocks.hamming.mockReturnValue(0)
+  mocks.hashFrame.mockReset().mockReturnValue(null)
+  mocks.detectFoilStarInStrip.mockReset().mockReturnValue(false)
+  mocks.strips.length = 0
   vi.useRealTimers()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(navigator, 'mediaDevices')
@@ -290,8 +320,11 @@ describe('useCardScanner live detection loop', () => {
   }
 
   /** Run a capture through to the end: its second frame waits on the (fake) clock. */
-  async function captureNow(scanner: ReturnType<typeof useCardScanner>) {
-    const captured = scanner.capture()
+  async function captureNow(
+    scanner: ReturnType<typeof useCardScanner>,
+    options?: { sameCardOnly?: boolean },
+  ) {
+    const captured = scanner.capture(options)
     await vi.advanceTimersByTimeAsync(90)
     return captured
   }
@@ -692,6 +725,89 @@ describe('useCardScanner live detection loop', () => {
       wrapper.unmount()
     })
 
+    it('offers a released card again, as new, once it has been held still anew', async () => {
+      const { scanner, wrapper } = await lockSteady()
+      vi.advanceTimersByTime(960)
+      expect(scanner.capturedInView.value).toBe(false)
+      expect((await captureNow(scanner))!.fresh).toBe(true)
+      expect(scanner.capturedInView.value).toBe(true)
+
+      scanner.release()
+      expect(scanner.capturedInView.value).toBe(false)
+      expect(scanner.autoReady.value).toBe(false)
+      vi.advanceTimersByTime(480)
+      expect(scanner.autoReady.value).toBe(false)
+      vi.advanceTimersByTime(240)
+      expect(scanner.autoReady.value).toBe(true)
+      expect((await captureNow(scanner))!.fresh).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('keeps the captured card in view through a lost lock and a stop, until it is gone', async () => {
+      const { scanner, wrapper } = await lockSteady()
+      vi.advanceTimersByTime(960)
+      await captureNow(scanner)
+
+      // Nothing detected, but the picture there is still the card.
+      mocks.detectCardQuadCv.mockReturnValue(null)
+      vi.advanceTimersByTime(3000)
+      expect(scanner.detectedQuad.value).toBeNull()
+      expect(scanner.capturedInView.value).toBe(true)
+      scanner.stop()
+      expect(scanner.capturedInView.value).toBe(true)
+      await scanner.start()
+      await flushPromises()
+
+      mocks.hamming.mockReturnValue(120)
+      vi.advanceTimersByTime(480)
+      expect(scanner.capturedInView.value).toBe(true)
+      vi.advanceTimersByTime(360)
+      expect(scanner.capturedInView.value).toBe(false)
+      wrapper.unmount()
+    })
+
+    describe('sameCardOnly', () => {
+      it('takes a second look at the captured card', async () => {
+        const { scanner, wrapper } = await lockSteady()
+        vi.advanceTimersByTime(960)
+        await captureNow(scanner)
+        const again = await captureNow(scanner, { sameCardOnly: true })
+        expect(again!.fresh).toBe(false)
+        wrapper.unmount()
+      })
+
+      it('leaves a card not captured yet alone, still ready', async () => {
+        const { scanner, wrapper } = await lockSteady()
+        vi.advanceTimersByTime(960)
+        expect(await scanner.capture({ sameCardOnly: true })).toBeNull()
+        expect(scanner.autoReady.value).toBe(true)
+        expect((await captureNow(scanner))!.fresh).toBe(true)
+        wrapper.unmount()
+      })
+
+      it('sees a replacement the live loop has not called yet, and does not consume it', async () => {
+        const { scanner, wrapper } = await lockSteady()
+        vi.advanceTimersByTime(960)
+        await captureNow(scanner)
+
+        // Another card, dropped on top just now.
+        const live = new Set<Uint8Array>()
+        mocks.hamming.mockImplementation((a, b) => {
+          live.add(b)
+          return live.has(a) ? 0 : 120
+        })
+        expect(scanner.capturedInView.value).toBe(true)
+        expect(await scanner.capture({ sameCardOnly: true })).toBeNull()
+
+        vi.advanceTimersByTime(960)
+        expect(scanner.capturedInView.value).toBe(false)
+        expect(scanner.autoReady.value).toBe(true)
+        mocks.hamming.mockReturnValue(0)
+        expect((await captureNow(scanner))!.fresh).toBe(true)
+        wrapper.unmount()
+      })
+    })
+
     it('a refused capture consumes nothing but has to be held steady again', async () => {
       const { scanner, wrapper } = await lockSteady()
       vi.advanceTimersByTime(960)
@@ -726,6 +842,65 @@ describe('useCardScanner live detection loop', () => {
     expect((await captureNow(scanner))!.setText).toBe('R 0247 NEO EN')
     expect(mocks.worker.recognize).toHaveBeenCalledTimes(3)
     wrapper.unmount()
+  })
+
+  describe('a card held upside down', () => {
+    const outline = quadAt(0.2, 0.15)
+    const hash = (tag: number) => new Uint8Array(32).fill(tag)
+    /** One frame's hashes, each recognisable: 1x upright, 2x turned, 3x plain. */
+    const frameHashes = (n: number) => ({
+      upright: [hash(10 + n), hash(12 + n)],
+      flipped: [hash(20 + n), hash(22 + n)],
+      plain: [hash(30), hash(31)] as const,
+    })
+
+    async function lockWithHashes() {
+      vi.useFakeTimers()
+      mockBurstFrameEnvironment()
+      const live = await startLive()
+      mocks.detectCardQuadCv.mockReturnValue(outline)
+      mocks.hashFrame.mockReturnValueOnce(frameHashes(0)).mockReturnValueOnce(frameHashes(1))
+      vi.advanceTimersByTime(240)
+      return live
+    }
+
+    it('is asked about: every frame upright, then every frame turned', async () => {
+      const { scanner, wrapper } = await lockWithHashes()
+      const { fingerprints } = (await captureNow(scanner))!
+      expect(fingerprints.map((f) => f[0])).toEqual([10, 12, 11, 13, 20, 22, 21, 23])
+      wrapper.unmount()
+    })
+
+    it('is not a new card when a captured one is turned in place', async () => {
+      const { scanner, wrapper } = await lockWithHashes()
+      await captureNow(scanner)
+      // The live picture now matches only the captured card's turned hash, and itself.
+      mocks.hamming.mockImplementation((a) => (a[0] === 30 ? 120 : 0))
+      vi.advanceTimersByTime(1200)
+      expect(scanner.capturedInView.value).toBe(true)
+      expect(scanner.autoReady.value).toBe(false)
+      wrapper.unmount()
+    })
+
+    it.each([
+      ['its own end', 'R 0247 NEO EN', '', outline[0]],
+      ['the far end when only that one reads', 'TOLB', 'R 0247 NEO EN', outline[2]],
+    ])('has its foil star read from %s', async (_name, upright, turned, corner) => {
+      const { scanner, wrapper } = await lockWithHashes()
+      mocks.worker.recognize
+        .mockResolvedValueOnce({ data: { text: upright } })
+        .mockResolvedValueOnce({ data: { text: turned } })
+      mocks.detectFoilStarInStrip.mockReturnValue(true)
+      expect((await captureNow(scanner))!.foil).toBe(true)
+
+      expect(mocks.detectFoilStarInStrip).toHaveBeenCalledTimes(1)
+      const read = mocks.detectFoilStarInStrip.mock.calls[0]![1]
+      const cut = mocks.strips.find(({ strip }) => strip === read)!
+      expect(cut.region).toBe(STAR_REGION)
+      expect(cut.quad[0]).toEqual(corner)
+      mocks.worker.recognize.mockReset().mockResolvedValue({ data: { text: '' } })
+      wrapper.unmount()
+    })
   })
 
   it('stop() forgets the track — no stale outline can survive a restart', async () => {

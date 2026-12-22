@@ -323,6 +323,36 @@ describe('showsOtherPrinting', () => {
     expect(showsOtherPrinting({ ...base, hint: {}, matches: ranked(24, 20) })).toBe(false)
   })
 
+  describe('with the printing on screen missing from the list', () => {
+    const opt = print('opt', { name: 'Opt', set_code: 'xln', collector_number: '65' })
+    const listed = (last: number) => [
+      { card: neo, distance: 50 },
+      { card: opt, distance: last },
+    ]
+    const absent = { ...base, hint: {}, selectedRanked: true }
+
+    it('is true when even the last row is more than a tie behind', () => {
+      expect(showsOtherPrinting({ ...absent, matches: listed(67) })).toBe(true)
+      expect(showsOtherPrinting({ ...absent, matches: listed(66) })).toBe(false)
+    })
+
+    it('is false when that printing may simply not be indexed', () => {
+      const unknown = { ...absent, selectedRanked: undefined }
+      expect(showsOtherPrinting({ ...unknown, matches: listed(90) })).toBe(false)
+    })
+
+    it('does not take a row appended for the set line as the cut-off', () => {
+      const hint = { setCode: 'ZZZ', collectorNumber: '9' }
+      const matches = [...listed(60), { card: opt, distance: 90 }]
+      expect(showsOtherPrinting({ ...absent, hint, matches })).toBe(false)
+      expect(showsOtherPrinting({ ...absent, matches })).toBe(true)
+    })
+
+    it('still never splits copies when nothing else of the card was ranked', () => {
+      expect(showsOtherPrinting({ ...absent, matches: [{ card: opt, distance: 90 }] })).toBe(false)
+    })
+  })
+
   it('is false when the fingerprint contradicts the number it read', () => {
     const hint = { setCode: 'NEO', collectorNumber: '133' }
     expect(showsOtherPrinting({ ...base, hint, matches: ranked(20, 80) })).toBe(false)

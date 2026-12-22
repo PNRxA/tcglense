@@ -157,6 +157,7 @@ export function useScanSession(
   function selectId(id: string) {
     if (actionsLocked()) return
     markReviewed()
+    if (id !== selectedId.value) carryPending()
     printingChosen = true
     printing.applySelectedId(id)
   }
@@ -164,7 +165,8 @@ export function useScanSession(
   // Seed the target counts off the settled baseline: the base counts plus the scanned copy,
   // routed to foil when the scanner's visual detector found a printed foil star (else regular).
   // The user still sees both steppers and can correct it before it commits.
-  // `delta` (the fallback's carried-over pending edit) replaces the default scanned copy.
+  // `delta` (the pending copies of the same card, carried over from another printing or
+  // destination) replaces the default scanned copy.
   function seedTarget(delta?: CollectionQuantities) {
     const base = countMode.value === 'absolute' ? targets.baseline.value : ZERO
     seedBase.quantity = base.quantity
@@ -176,11 +178,11 @@ export function useScanSession(
     }
     target.quantity = seedBase.quantity + add.quantity
     target.foil_quantity = seedBase.foil_quantity + add.foil_quantity
-    countsEdited = delta !== undefined
+    if (!delta) countsEdited = false
     seeded.value = true
   }
 
-  // The pending edit to carry across a fallback re-seed (consumed by the next seed).
+  // The pending copies to carry across a re-seed of the same card (consumed by the next seed).
   let carriedDelta: CollectionQuantities | undefined
 
   function seedIfReady() {
@@ -194,18 +196,40 @@ export function useScanSession(
   // cleared and picked again within one flush looks unchanged to `selectedId`.
   watch([selectedId, ownedReady, seeded], seedIfReady, { immediate: true })
 
-  /** The user has looked at the card on screen and acted on it, so neither it nor a doubtful
-   * read held behind it needs them any more. */
+  /** Correcting the printing or name says which card it is, not how many: keep the pending copies
+   * and their finish. Nothing pending (or a correction still seeding) leaves things as they are. */
+  function carryPending() {
+    if (!seeded.value) return
+    const delta = pendingDelta()
+    carriedDelta = delta.quantity + delta.foil_quantity > 0 ? delta : undefined
+  }
+
+  function pendingDelta(): CollectionQuantities {
+    return {
+      quantity: Math.max(0, target.quantity - seedBase.quantity),
+      foil_quantity: Math.max(0, target.foil_quantity - seedBase.foil_quantity),
+    }
+  }
+
+  /** The user has looked at the card on screen and acted on it. A read held behind it is another
+   * matter: only counting that card settles it (`settleHeld`). */
   function markReviewed() {
     uncertain.value = false
-    if (scanProblem.value === 'uncertain') {
-      scanProblem.value = null
-      capturing.settleOwed()
-    }
+  }
+
+  function dropHeldNotice() {
+    if (scanProblem.value === 'uncertain') scanProblem.value = null
+  }
+
+  /** The user counted the captured card that never reached the panel, so it is owed no more. */
+  function settleHeld() {
+    dropHeldNotice()
+    capturing.settleOwed()
   }
 
   function startMatch(next: ScanMatch, doubtful = false) {
     match.value = next
+    carriedDelta = undefined
     uncertain.value = doubtful
     scanProblem.value = null
     copyOffer.value = null
@@ -219,6 +243,7 @@ export function useScanSession(
     if (actionsLocked()) return
     if (!match.value || name === match.value.name) return
     markReviewed()
+    carryPending()
     match.value = { ...match.value, name }
     printingChosen = false
     printing.selectedName.value = name
@@ -232,6 +257,7 @@ export function useScanSession(
     if (!match.value) return
     markReviewed()
     if (card.name !== match.value.name) setName(card.name)
+    else if (card.id !== selectedId.value) carryPending()
     printingChosen = true
     printing.applySelectedId(card.id)
   }
@@ -241,6 +267,9 @@ export function useScanSession(
     markReviewed()
     target[which] = Math.max(0, target[which] + delta)
     countsEdited = true
+    if (delta <= 0) return
+    // With a same-card scan waiting for an answer, one more copy is the answer.
+    if (copyOffer.value) settleHeld()
     copyOffer.value = null
   }
 
@@ -256,16 +285,16 @@ export function useScanSession(
   function addAnotherCopy() {
     if (!copyOffer.value || !seeded.value || actionsLocked()) return
     markReviewed()
+    settleHeld()
     addCopy(copyOffer.value.foil)
   }
 
   /** Copies the next commit would add, for the status line. */
-  const pendingCopies = computed(() =>
-    seeded.value
-      ? Math.max(0, target.quantity - seedBase.quantity) +
-        Math.max(0, target.foil_quantity - seedBase.foil_quantity)
-      : 0,
-  )
+  const pendingCopies = computed(() => {
+    if (!seeded.value) return 0
+    const { quantity, foil_quantity } = pendingDelta()
+    return quantity + foil_quantity
+  })
 
   function clearProblem() {
     commitError.value = false
@@ -297,7 +326,9 @@ export function useScanSession(
 
   function clearCurrent() {
     match.value = null
+    carriedDelta = undefined
     markReviewed()
+    dropHeldNotice()
     printing.selectedName.value = ''
     printing.applySelectedId('')
     seeded.value = false
@@ -428,6 +459,9 @@ export function useScanSession(
    * destination (and the box has unmounted). */
   function logManualEntry(manual: ManualAdd, surface: 'collection' | 'wishlist'): void {
     if (sameCounts(manual.previous, manual)) return
+    // Typed because the camera didn't take it: scanning that card again would count it twice.
+    const { quantity, foil_quantity, previous } = manual
+    if (quantity + foil_quantity > previous.quantity + previous.foil_quantity) settleHeld()
     rebaseTentative(manual.card, manual, surface)
     logManual(manual, holdingsDestinationInfo(surface), surface, game.value)
   }
@@ -525,12 +559,7 @@ export function useScanSession(
   async function fallBackFromInvalid(): Promise<void> {
     const gone = destination.value.kind
     if (gone !== 'binder' && gone !== 'deck') return
-    const delta = seeded.value
-      ? {
-          quantity: Math.max(0, target.quantity - seedBase.quantity),
-          foil_quantity: Math.max(0, target.foil_quantity - seedBase.foil_quantity),
-        }
-      : undefined
+    const delta = seeded.value ? pendingDelta() : undefined
     const hadMatch = match.value !== null
     // Unseed in the same tick as the switch, so no commit can send the old additive panel to
     // the collection's absolute write; hold the seed watcher until the baseline query has seen
@@ -573,7 +602,7 @@ export function useScanSession(
     if (match.value && !(await finalizeCurrent())) return false
     clearCurrent()
     // Typed because the camera missed it, so a retry of that capture is not a second copy.
-    capturing.settleOwed()
+    settleHeld()
     startMatch({ ocrName: name, hint: {}, candidates: [name], name, source: 'manual' })
     return true
   }
@@ -687,6 +716,7 @@ export function useScanSession(
     scanProblem,
     copyOffer,
     uncertain,
+    readOwed: capturing.owed,
     pendingCopies,
     commitError,
     commitProblem,

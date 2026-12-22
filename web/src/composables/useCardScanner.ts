@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { onBeforeUnmount, readonly, ref, watch, type Ref } from 'vue'
 import { onPageHidden } from '@/composables/usePageHidden'
 import { createCardLock } from '@/lib/scan/cardLock'
 import { createCardPresence } from '@/lib/scan/cardPresence'
@@ -22,7 +22,7 @@ import { hashFrame } from '@/lib/scan/variantHasher'
 // a perceptual-hash **fingerprint** of the deskewed card (which drives the visual match),
 // plus an OCR read of the bottom-left set/collector line (which pins the exact printing).
 // Everything CV-heavy is client-side — the photo never leaves the browser; only the
-// 32-byte fingerprint is later sent to the match endpoint.
+// 32-byte fingerprints and the set line as read are later sent to the match endpoint.
 //
 // The card is auto-detected and perspective-warped to a fixed upright crop (see
 // `lib/scan/detect`); capture revalidates the live lock at higher resolution and refuses
@@ -134,6 +134,9 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
   /** True once a card not captured yet has been locked and held still for ~half a second:
    * the moment to capture hands-free. False again as soon as a capture starts. */
   const autoReady = ref(false)
+  /** True from a capture until its card has left, was replaced, or is given back with
+   * `release()`. Unlike `detectedQuad` it survives a lost lock, and stopping the camera. */
+  const capturedInView = ref(false)
   let capturing = false
   // The last outline a detection supported — where to look for a card the detector lost.
   let lastSeenQuad: Quad | null = null
@@ -415,11 +418,19 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
       supported,
       hash: watched ? hashLive(ctx, watched, dw, dh) : null,
     })
-    updateAutoReady()
+    updatePresence()
   }
 
-  function updateAutoReady(): void {
+  function updatePresence(): void {
     autoReady.value = !capturing && status.value === 'ready' && presence.ready()
+    capturedInView.value = !presence.fresh()
+  }
+
+  /** Un-consume the card in view: what was captured of it wasn't used. It counts as a card not
+   * captured yet again, so `autoReady` rises once it has been held still anew. */
+  function release(): void {
+    presence.release()
+    updatePresence()
   }
 
   /** Fingerprint what the live frame shows inside a normalised quad. */
@@ -466,7 +477,7 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
     priorMisses = 0
     detectedQuad.value = null
     presence.interrupted()
-    updateAutoReady()
+    updatePresence()
   }
 
   /** Read one current video frame at the bounded capture resolution. */
@@ -562,21 +573,27 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
   /** A full capture for committing a match: validate the green lock at capture resolution,
    * include only burst frames that remain the same card, and OCR the validated first frame.
    * Null means the first frame became clipped or no longer agrees with the displayed lock;
-   * the card then has to be held steady again before `autoReady` returns. */
-  async function capture(): Promise<ScanCapture | null> {
+   * the card then has to be held steady again before `autoReady` returns.
+   *
+   * `sameCardOnly` is for a second look at the card last captured: if another one has taken its
+   * place (or none was captured) it answers null and leaves that card alone — not consumed, and
+   * free to be offered by `autoReady`. */
+  async function capture(options: { sameCardOnly?: boolean } = {}): Promise<ScanCapture | null> {
+    const sameCardOnly = options.sameCardOnly === true
+    if (sameCardOnly && presence.fresh()) return null
     capturing = true
-    updateAutoReady()
+    updatePresence()
     try {
-      const captured = await captureLocked()
+      const captured = await captureLocked(sameCardOnly)
       if (!captured) presence.rejected()
       return captured
     } finally {
       capturing = false
-      updateAutoReady()
+      updatePresence()
     }
   }
 
-  async function captureLocked(): Promise<ScanCapture | null> {
+  async function captureLocked(sameCardOnly: boolean): Promise<ScanCapture | null> {
     const tracked = detectedQuad.value
     const el = video.value
     const startedAt = performance.now()
@@ -595,10 +612,13 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
     const hashes = hashFrame(first.frame, firstQuad)
     if (!hashes) return null
     const [reference] = hashes.plain
+    // The live loop needs a few ticks to call a card replaced; this frame may show it already.
+    if (sameCardOnly && !presence.shows(reference)) return null
     // From here the capture always succeeds. Consume the card now rather than at the end,
     // so a replacement dropped while the burst and OCR run is noticed as one.
     const fresh = presence.fresh()
     presence.captured(hashes.plain)
+    updatePresence()
 
     // The worker thread reads the line while this thread hashes the burst.
     const reading = readEitherWay(async (flipped) => {
@@ -656,6 +676,7 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
     interrupted,
     detectedQuad,
     autoReady,
+    capturedInView: readonly(capturedInView),
     torchSupported: controls.torchSupported,
     torchOn: controls.torchOn,
     toggleTorch: controls.toggleTorch,
@@ -663,5 +684,6 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
     stop,
     switchCamera,
     capture,
+    release,
   }
 }

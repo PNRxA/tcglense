@@ -1,4 +1,4 @@
-import type { Ref } from 'vue'
+import { readonly, ref, type Ref } from 'vue'
 import type { ScanMatch as ApiScanMatch } from '@/lib/api'
 import type { ScanCapture } from '@/composables/useCardScanner'
 import { useScanMutation } from '@/composables/useScan'
@@ -34,10 +34,18 @@ export interface CaptureContext {
 }
 
 /** `matched` = a new card is on screen; `copy` = one more pending copy of the one already there;
- * `same` = that card again, nothing counted; `unmatched` = no card (see `scanProblem`); `busy` =
- * the capture was not taken in and the card on screen stands; `unsure` = the same, because an
- * automatic capture came out doubtful. */
-export type CaptureOutcome = 'matched' | 'copy' | 'same' | 'unmatched' | 'busy' | 'unsure'
+ * `same` = that card again, nothing counted; `unmatched` = no card (see `scanProblem`); the
+ * rest were not taken in and leave the card on screen as it was — `busy` because the panel was in
+ * the middle of something, `refused` because the card on screen couldn't be saved, `unsure`
+ * because an automatic capture came out doubtful. */
+export type CaptureOutcome =
+  | 'matched'
+  | 'copy'
+  | 'same'
+  | 'unmatched'
+  | 'busy'
+  | 'refused'
+  | 'unsure'
 
 /** The session's state and steps a capture works through. */
 export interface ScanCaptureSession {
@@ -87,9 +95,14 @@ export function useScanCapture(session: ScanCaptureSession) {
   const { seeded, resolving, finalizing, undoing, currentSettled, commitError } = session
   const scanMutation = useScanMutation()
 
-  // The last fresh capture never reached the panel (offline, a save in the way), so a retry of
-  // the same physical card still counts as fresh.
-  let freshOwed = false
+  // A fresh card was captured but never reached the panel (offline, a save in the way, too
+  // doubtful), so it is still owed: a retry of the same physical card counts as fresh, and
+  // hands-free scans it again (`useAutoCapture`). Ends when a capture is taken in, or when the
+  // user counts the card some other way.
+  const owed = ref(false)
+  // Every printing a scan of this session listed: the server holds a fingerprint for these, so one
+  // of them missing from a later answer means it looked worse, not that it is unknown.
+  const ranked = new Set<string>()
 
   /**
    * The card on screen, seen again. Better evidence — more of the set line read, or a closer
@@ -152,6 +165,7 @@ export function useScanCapture(session: ScanCaptureSession) {
         hint,
         matches,
         name: current.name,
+        selectedRanked: ranked.has(printing.selectedId.value),
       })
       if (other) return null
       session.addCopy(hint.foil === true)
@@ -172,9 +186,9 @@ export function useScanCapture(session: ScanCaptureSession) {
     capture: ScanCapture,
     context: CaptureContext = {},
   ): Promise<CaptureOutcome> {
-    const fresh = capture.fresh || freshOwed
+    const fresh = capture.fresh || owed.value
     const outcome = await resolveCapture(capture, fresh, context)
-    freshOwed = fresh && ['unmatched', 'busy', 'unsure'].includes(outcome)
+    owed.value = fresh && ['unmatched', 'busy', 'refused', 'unsure'].includes(outcome)
     return outcome
   }
 
@@ -198,6 +212,7 @@ export function useScanCapture(session: ScanCaptureSession) {
           collectorNumber: hint.collectorNumber,
         })
         matches = res.data
+        for (const { card } of matches) ranked.add(card.id)
       } catch (error) {
         // Say which failure it was and leave the current card untouched; the next capture
         // retries.
@@ -233,7 +248,7 @@ export function useScanCapture(session: ScanCaptureSession) {
       // losing) it; the next capture retries the commit. Leave candidates untouched so the
       // strip keeps showing the retained match, not the (not yet committed) new scan.
       if (commitError.value) {
-        if (match.value) return 'busy'
+        if (match.value) return 'refused'
         // Nothing to lose: an old error (a failed undo) must not refuse every scan after it.
         session.clearProblem()
       }
@@ -250,8 +265,8 @@ export function useScanCapture(session: ScanCaptureSession) {
 
   /** The fresh card a capture owed has been dealt with some other way. */
   function settleOwed() {
-    freshOwed = false
+    owed.value = false
   }
 
-  return { handleCapture, settleOwed }
+  return { handleCapture, owed: readonly(owed), settleOwed }
 }

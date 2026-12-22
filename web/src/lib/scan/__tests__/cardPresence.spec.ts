@@ -170,6 +170,30 @@ describe('a captured card', () => {
     expect(presence.fresh()).toBe(false)
   })
 
+  it('counts as new again once released, after being held still anew', () => {
+    const { presence, ticks } = captured()
+    ticks(6)
+    presence.release()
+    expect(presence.fresh()).toBe(true)
+    expect(presence.needsHash()).toBe(false)
+    expect(presence.ready()).toBe(false)
+    ticks(5)
+    expect(presence.ready()).toBe(false)
+    ticks(1)
+    expect(presence.ready()).toBe(true)
+  })
+
+  it('can tell its own picture, either way up, from another', () => {
+    const { presence } = harness()
+    expect(presence.shows(CARD)).toBe(false) // nothing captured yet
+    presence.captured([CARD, OTHER])
+    expect(presence.shows(hashOf(67))).toBe(true)
+    expect(presence.shows(hashOf(190))).toBe(true)
+    expect(presence.shows(hashOf(200))).toBe(false)
+    presence.release()
+    expect(presence.shows(CARD)).toBe(false)
+  })
+
   it('is still captured after the camera stopped and resumed over it', () => {
     const { presence, ticks, gone } = captured()
     ticks(4, gone)

@@ -3,8 +3,8 @@ import type { ScanResponse } from './generated'
 
 // ---------- Visual card scanner (authed) ----------
 //
-// Identify a photographed card from its client-computed 256-bit perceptual hash. Only
-// the 32-byte fingerprint is sent — never the image — so the photo never leaves the
+// Identify a photographed card from its client-computed 256-bit perceptual hashes. Only
+// those and the set line as read are sent — never the image — so the photo never leaves the
 // device (see `lib/scan/phash.ts`). The wire types are generated from the Rust DTOs.
 
 export type { ScanMatch, ScanResponse } from './generated'
@@ -27,7 +27,7 @@ export interface ScanCardOptions {
 
 /**
  * Identify a card from its fingerprint variants (the deskewed crop plus a few small
- * geometric corrections; the server keeps each card's closest). Returns the ranked
+ * geometric corrections; the server scores each card on the mean of its four closest). Returns the ranked
  * matches, nearest first (`distance` = Hamming distance; smaller is closer). An empty
  * `data` means nothing was within the confidence radius (card not recognised); a `404` with
  * code {@link SCANNER_UNAVAILABLE} means this instance has no fingerprint index yet.
