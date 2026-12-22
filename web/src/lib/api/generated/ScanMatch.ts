@@ -19,4 +19,10 @@ face_index: number,
  * over the four closest fingerprints sent, rounded; smaller is a closer visual match. Surfaced so the client can flag a low-confidence
  * result or present a chooser among near-ties.
  */
-distance: number, };
+distance: number, 
+/**
+ * Hamming distance (0..=256) between this card's fingerprint and the request's
+ * `printing_fingerprints` — the mean over the closest two, rounded. Absent when the
+ * request sent none. Only comparable with other matches' `printing_distance`.
+ */
+printing_distance?: number, };

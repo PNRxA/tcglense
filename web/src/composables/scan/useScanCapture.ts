@@ -207,6 +207,7 @@ export function useScanCapture(session: ScanCaptureSession) {
         const res = await scanMutation.mutateAsync({
           game: game.value,
           fingerprints: capture.fingerprints,
+          printingFingerprints: capture.printingFingerprints,
           topK: MATCH_LIMIT,
           setCode: hint.setCode,
           collectorNumber: hint.collectorNumber,

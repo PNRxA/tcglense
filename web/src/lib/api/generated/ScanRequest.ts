@@ -13,6 +13,14 @@ export type ScanRequest = {
  */
 fingerprints: Array<Array<number>>, 
 /**
+ * Up to 16 more hashes of the same card, for telling its printings apart. The scanner
+ * contrast-equalises `fingerprints`, which finds the card in a poor photo but washes out
+ * the faint differences between printings of one artwork; these are plain. Each match
+ * then carries a `printing_distance`; which matches come back, their `distance` and their
+ * order are the same with or without them.
+ */
+printing_fingerprints: Array<Array<number>> | null, 
+/**
  * How many ranked matches to return (clamped to `[1, 25]`); absent = the server
  * default (`FINGERPRINT_TOP_K`).
  */

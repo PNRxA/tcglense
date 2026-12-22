@@ -393,3 +393,57 @@ async fn a_malformed_set_line_hint_is_422() {
         );
     }
 }
+
+#[tokio::test]
+async fn printing_fingerprints_score_the_matches_without_reordering_them() {
+    let app = test_app_with_catalog().await;
+    let (token, _) = register(&app, "scanner@example.com", "password123").await;
+    let near = hint_printing(&app, "1", Some("o"), Some(10)).await;
+    let far = hint_printing(&app, "2", Some("o"), Some(20)).await;
+    let send_scan = async |extra: Value| {
+        let mut body = scan_body(&[0u8; 32]);
+        for (key, value) in extra.as_object().expect("object") {
+            body[key] = value.clone();
+        }
+        let request = json_with_bearer("POST", "/api/games/mtg/scan", &token, body);
+        let (status, _, body) = send(&app, request).await;
+        (status, body)
+    };
+
+    // The printing hashes sit on the farther match, yet the ranking stays as it was.
+    let (status, scored) =
+        send_scan(json!({ "printing_fingerprints": [hash_at(20), hash_at(20), hash_at(200)] }))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{scored:?}");
+    let rows = |body: &Value| -> Vec<(String, u64, Option<u64>)> {
+        let row = |m: &Value| {
+            (
+                m["card"]["id"].as_str().unwrap().to_string(),
+                m["distance"].as_u64().unwrap(),
+                m.get("printing_distance").map(|d| d.as_u64().unwrap()),
+            )
+        };
+        body["data"].as_array().unwrap().iter().map(row).collect()
+    };
+    assert_eq!(
+        rows(&scored),
+        [(near.clone(), 10, Some(10)), (far.clone(), 20, Some(0))]
+    );
+
+    // Not sent (or empty): the same answer, without the field.
+    for extra in [json!({}), json!({ "printing_fingerprints": [] })] {
+        let (_, plain) = send_scan(extra).await;
+        assert_eq!(
+            rows(&plain),
+            [(near.clone(), 10, None), (far.clone(), 20, None)]
+        );
+    }
+
+    let full = vec![vec![0u8; 32]; 16];
+    let (status, _) = send_scan(json!({ "printing_fingerprints": full })).await;
+    assert_eq!(status, StatusCode::OK);
+    for bad in [vec![vec![0u8; 32]; 17], vec![vec![0u8; 16]]] {
+        let (status, body) = send_scan(json!({ "printing_fingerprints": bad })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
+    }
+}

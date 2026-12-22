@@ -563,6 +563,7 @@ describe('useCardScanner live detection loop', () => {
     expect(captured).not.toBeNull()
     // 2 frames × 14 variants × both ways up — inside the match endpoint's cap of 64.
     expect(captured!.fingerprints).toHaveLength(56)
+    expect(captured!.printingFingerprints).toHaveLength(8)
     // Every pooled frame has fresh high-resolution geometry; the live tracked quad is
     // only the initial reference and cannot mutate the in-progress burst.
     expect(mocks.detectCardQuadCv).toHaveBeenCalledTimes(callsBeforeCapture + 2)
@@ -852,6 +853,7 @@ describe('useCardScanner live detection loop', () => {
       upright: [hash(10 + n), hash(12 + n)],
       flipped: [hash(20 + n), hash(22 + n)],
       plain: [hash(30), hash(31)] as const,
+      printing: [hash(40 + n), hash(50 + n)],
     })
 
     async function lockWithHashes() {
@@ -866,8 +868,10 @@ describe('useCardScanner live detection loop', () => {
 
     it('is asked about: every frame upright, then every frame turned', async () => {
       const { scanner, wrapper } = await lockWithHashes()
-      const { fingerprints } = (await captureNow(scanner))!
+      const { fingerprints, printingFingerprints } = (await captureNow(scanner))!
       expect(fingerprints.map((f) => f[0])).toEqual([10, 12, 11, 13, 20, 22, 21, 23])
+      // Every frame's plain hashes, both ways up, apart from the ones that name the card.
+      expect(printingFingerprints.map((f) => f[0])).toEqual([40, 50, 41, 51])
       wrapper.unmount()
     })
 

@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import type { Card } from '@/lib/api'
-import { isUncertain, matchIdentity, matchPrinting, showsOtherPrinting } from '../match'
+import {
+  isUncertain,
+  matchIdentity,
+  matchPrinting,
+  printingRanks,
+  showsOtherPrinting,
+} from '../match'
 
 function print(
   id: string,
@@ -381,5 +387,57 @@ describe('isUncertain', () => {
     const near = [stranger(48), chosen]
     expect(isUncertain(near, chosen, { setCode: 'M10', collectorNumber: '146' })).toBe(false)
     expect(isUncertain(near, chosen, { setCode: 'M10' })).toBe(true)
+  })
+})
+
+describe('printingRanks', () => {
+  const [a, b, c] = prints as [Card, Card, Card, Card]
+  const other = print('x', { set_code: 'neo', collector_number: '1', name: 'Shock' })
+  const match = (card: Card, distance: number, printing_distance?: number) => ({
+    card,
+    distance,
+    ...(printing_distance === undefined ? {} : { printing_distance }),
+  })
+  const ids = (matches: ReturnType<typeof match>[]) =>
+    printingRanks(matches, 'Lightning Bolt').map((rank) => [rank.id, rank.distance])
+
+  it("orders one card's printings by the plain hashes while they are clear", () => {
+    const matches = [match(a, 40, 30), match(other, 41, 1), match(b, 42, 12), match(c, 44, 30)]
+    // Equal plain distances keep the scan's order, and other cards are left out.
+    expect(ids(matches)).toEqual([
+      ['b', 12],
+      ['a', 30],
+      ['c', 30],
+    ])
+    const ranks = printingRanks(matches, 'Lightning Bolt')
+    expect(matchPrinting(prints, {}, ranks)?.id).toBe('b')
+  })
+
+  it("keeps the scan's order when no printing comes close on the plain hashes", () => {
+    expect(ids([match(a, 40, 60), match(b, 42, 46)])).toEqual([
+      ['a', 40],
+      ['b', 42],
+    ])
+    expect(ids([match(a, 40, 60), match(b, 42, 45)])[0]).toEqual(['b', 45])
+  })
+
+  it("keeps the scan's order when any printing has no plain distance", () => {
+    expect(ids([match(a, 40), match(b, 42)])).toEqual([
+      ['a', 40],
+      ['b', 42],
+    ])
+    expect(ids([match(a, 40), match(b, 42, 3)])[0]).toEqual(['a', 40])
+    expect(ids([])).toEqual([])
+  })
+
+  it('never decides the name, the doubt, or whether a second copy is another printing', () => {
+    // On the plain hashes the stranger is exact and `b` leads `a` by 40 bits.
+    const matches = [match(a, 40, 40), match(b, 42, 0), match(other, 60, 0)]
+    const chosen = matchIdentity(matches, {})!
+    expect(chosen.card.id).toBe('a')
+    expect(isUncertain(matches, chosen, {})).toBe(false)
+    expect(
+      showsOtherPrinting({ selectedId: 'a', prints, hint: {}, matches, name: 'Lightning Bolt' }),
+    ).toBe(false)
   })
 })

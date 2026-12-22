@@ -8,6 +8,7 @@ import {
   exportCards,
   getCardPrintingsByName,
   priceHistoryPath,
+  scanCard,
   setCardExportPath,
   setIconUrl,
 } from '../api'
@@ -189,5 +190,25 @@ describe('searchPath', () => {
     // A name full of punctuation binds safely into the query string.
     expect(searchPath('mtg', "Krark's Thumb")).toContain('q=Krark%27s+Thumb')
     expect(searchPath('a/b', 'x')).toContain('/api/games/a%2Fb/search')
+  })
+})
+
+describe('scanCard', () => {
+  const sent = async (options?: Parameters<typeof scanCard>[3]) => {
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () =>
+      Response.json({ data: [] }),
+    )
+    vi.stubGlobal('fetch', fetch)
+    await scanCard('token', 'mtg', [Uint8Array.of(1, 2)], options)
+    return JSON.parse(fetch.mock.calls[0]![1].body as string)
+  }
+
+  it('sends the printing hashes beside the ones that name the card, and only when it has any', async () => {
+    expect(await sent({ printingFingerprints: [Uint8Array.of(3), Uint8Array.of(4)] })).toEqual({
+      fingerprints: [[1, 2]],
+      printing_fingerprints: [[3], [4]],
+    })
+    expect(await sent({ printingFingerprints: [] })).toEqual({ fingerprints: [[1, 2]] })
+    expect(await sent()).toEqual({ fingerprints: [[1, 2]] })
   })
 })

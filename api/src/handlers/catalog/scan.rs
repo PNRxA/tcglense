@@ -32,6 +32,10 @@ const MAX_SCAN_TOP_K: u32 = 25;
 /// per-request match work (index × N, ~20 ms).
 const MAX_SCAN_FINGERPRINTS: usize = 64;
 
+/// Hard cap on the printing fingerprints of one scan — the client sends 8 (two frames, two
+/// framings, both ways up).
+const MAX_PRINTING_FINGERPRINTS: usize = 16;
+
 /// Longest set code / collector number a printing hint may carry — comfortably past any
 /// stored one, so a longer value is garbage rather than a misread.
 const MAX_HINT_CHARS: usize = 16;
@@ -50,6 +54,13 @@ pub struct ScanRequest {
     /// reference. The server scores each card on the mean of its four closest ones (all of
     /// them, when there are fewer), so several near variants count for more than one lucky one.
     pub fingerprints: Vec<Vec<u8>>,
+    /// Up to 16 more hashes of the same card, for telling its printings apart. The scanner
+    /// contrast-equalises `fingerprints`, which finds the card in a poor photo but washes out
+    /// the faint differences between printings of one artwork; these are plain. Each match
+    /// then carries a `printing_distance`; which matches come back, their `distance` and their
+    /// order are the same with or without them.
+    #[serde(default)]
+    pub printing_fingerprints: Option<Vec<Vec<u8>>>,
     /// How many ranked matches to return (clamped to `[1, 25]`); absent = the server
     /// default (`FINGERPRINT_TOP_K`).
     #[serde(default)]
@@ -80,6 +91,12 @@ pub struct ScanMatch {
     /// over the four closest fingerprints sent, rounded; smaller is a closer visual match. Surfaced so the client can flag a low-confidence
     /// result or present a chooser among near-ties.
     pub distance: u32,
+    /// Hamming distance (0..=256) between this card's fingerprint and the request's
+    /// `printing_fingerprints` — the mean over the closest two, rounded. Absent when the
+    /// request sent none. Only comparable with other matches' `printing_distance`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub printing_distance: Option<u32>,
 }
 
 /// The scan response: ranked matches, nearest first — empty when nothing is within the
@@ -88,6 +105,19 @@ pub struct ScanMatch {
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ScanResponse {
     pub data: Vec<ScanMatch>,
+}
+
+/// Check the byte length of each fingerprint sent.
+fn parse_fingerprints(sent: &[Vec<u8>]) -> Result<Vec<[u8; PHASH_BYTES]>, AppError> {
+    sent.iter()
+        .map(|fp| {
+            fp.as_slice().try_into().map_err(|_| {
+                AppError::Validation(format!(
+                    "each fingerprint must be exactly {PHASH_BYTES} bytes"
+                ))
+            })
+        })
+        .collect()
 }
 
 /// A set code + collector number read off the card, as the printing lookup compares them.
@@ -221,15 +251,14 @@ pub async fn scan_cards(
             "send between 1 and {MAX_SCAN_FINGERPRINTS} fingerprints"
         )));
     }
-    let mut queries: Vec<[u8; PHASH_BYTES]> = Vec::with_capacity(payload.fingerprints.len());
-    for fp in &payload.fingerprints {
-        let arr: [u8; PHASH_BYTES] = fp.as_slice().try_into().map_err(|_| {
-            AppError::Validation(format!(
-                "each fingerprint must be exactly {PHASH_BYTES} bytes"
-            ))
-        })?;
-        queries.push(arr);
+    let queries = parse_fingerprints(&payload.fingerprints)?;
+    let printing_fingerprints = payload.printing_fingerprints.as_deref().unwrap_or_default();
+    if printing_fingerprints.len() > MAX_PRINTING_FINGERPRINTS {
+        return Err(AppError::Validation(format!(
+            "send at most {MAX_PRINTING_FINGERPRINTS} printing_fingerprints"
+        )));
     }
+    let printing_queries = parse_fingerprints(printing_fingerprints)?;
 
     let hint = PrintingHint::from_request(
         payload.set_code.as_deref(),
@@ -294,6 +323,7 @@ pub async fn scan_cards(
                 card: CardResponse::from(card),
                 face_index: hit.face_index,
                 distance: hit.distance,
+                printing_distance: hit.printing_distance(&printing_queries),
             })
         })
         .collect();

@@ -4179,7 +4179,7 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   resolving many images from bulk-data URIs. So the build applies no artificial
   per-request delay — the shared 8-way concurrency cap is its only politeness bound.
 - **Privacy.** Matching is server-side but the photo never leaves the device: the browser
-  computes its fingerprints locally and uploads only those (at most 64 small, non-reversible
+  computes its fingerprints locally and uploads only those (at most 80 small, non-reversible
   32-byte vectors) and, when it could read them, the card's set code and collector number, to `POST /api/games/{game}/scan`. The endpoint is auth-gated (scanning builds a
   signed-in user's collection) and `no-store`.
 - **Crop correctness wins at the frame edge.** A clipped card cannot produce the tight
@@ -4326,9 +4326,19 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   plain hash, so there is no `algo_version` bump or image refetch, and anything comparing two
   camera pictures (burst check, `cardPresence`) uses the plain hash too. On 960 *simulated*
   mixed/hard scans against 7,107 references, right-name-first went from 888 to 952 with the
-  mean-of-four score below. The cost is picture-only *printing* accuracy on clean scans
-  (89 → 82%), where the set line arbitrates. An index-side `algo_version` 2 (bigger hash, art
+  mean-of-four score below. An index-side `algo_version` 2 (bigger hash, art
   crop, chroma) added about 4 more in the same benchmark — not worth the refetch.
+- **Equalised hashes name the card; plain ones order its printings.** Equalising only the query
+  washes out the faint differences between printings of one artwork: right-printing-first on
+  clean, blurred, noisy and colour-cast scans fell from 381 to 357 of 420 (held-out simulated
+  scans of cards with two or more printings in the index, no set line). So a scan also sends 8
+  plain hashes (outline and 2.5% inset, two frames, both ways up) as `printing_fingerprints`,
+  the server returns each match's `printing_distance`, and `printingRanks` orders the chosen
+  card's printings on it: 382 of 420. When no printing comes within 45 bits the picture is too
+  poor for plain hashes and the equalised order stands, which keeps the mixed/hard gain (165 of
+  210, from 166). Names can't change: identity, the doubt check and the match order only read
+  `distance`. So does `showsOtherPrinting` — on the plain scale two captures of one card
+  jittered past the tie 0.8% of the time, splitting identical copies.
 - **A card is scored on its four closest variants, not its closest.** With dozens of variants
   the minimum is an extreme value one lucky variant can hand to a stranger, while the right
   card is close under several neighbours (952 vs 943). Ranking uses the exact mean; `distance`

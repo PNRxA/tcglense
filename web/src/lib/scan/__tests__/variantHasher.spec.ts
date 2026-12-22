@@ -46,6 +46,20 @@ describe('hashFrame', () => {
     expect(hamming(upright.plain[0], upright.plain[1])).toBeGreaterThan(60)
   })
 
+  it('also hashes the best-framed variants plain, both ways up', () => {
+    const { plain, printing } = hashFrame(frameOf(), quad)!
+    expect(printing).toHaveLength(4)
+    expect(printing.slice(0, 2)).toEqual([...plain])
+    // The other pair is the 2.5% inset: the plain hash of an outline drawn that much tighter.
+    const inset = quad.map((p) => ({
+      x: p.x + (0.5 - p.x) * 0.05,
+      y: p.y + (0.45 - p.y) * 0.05,
+    })) as Quad
+    const tighter = hashFrame(frameOf(), inset)!.plain
+    expect(hamming(printing[2]!, tighter[0])).toBeLessThan(6)
+    expect(hamming(printing[3]!, tighter[1])).toBeLessThan(6)
+  })
+
   it('undoes a small rotation the outline missed', () => {
     const reference = hashFrame(frameOf(), quad)!.upright[0]!
     // The picture turned 3° about the outline's centre, the outline left as it was.

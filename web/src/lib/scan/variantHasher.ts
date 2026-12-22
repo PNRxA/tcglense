@@ -30,6 +30,10 @@ const VARIANTS: readonly (readonly [inset: number, degrees: number])[] = [
   [0.1, 0],
 ]
 
+/** The unrotated corrections also hashed plain, to tell a card's printings apart. Measured, these
+ * two do as well as the whole grid would. */
+const PRINTING_INSETS: readonly number[] = [0, 0.025]
+
 /** Fingerprints per frame and way up. */
 export const VARIANTS_PER_FRAME = VARIANTS.length
 
@@ -41,6 +45,9 @@ export interface FrameHashes {
   /** The unmodified outline's plain pHash each way up, without the query's contrast
    * equalisation — for comparing one camera picture with another. */
   plain: readonly [upright: Uint8Array, flipped: Uint8Array]
+  /** Plain pHashes of the best-framed variants, both ways up: the equalised ones find the
+   * card, but wash out the faint differences between its printings. */
+  printing: Uint8Array[]
 }
 
 /** Any frame of RGBA pixels (an `ImageData`). */
@@ -75,6 +82,7 @@ export function hashFrame(
 
   const upright: Uint8Array[] = []
   const flipped: Uint8Array[] = []
+  const printing: Uint8Array[] = []
   let plain: [Uint8Array, Uint8Array] | null = null
   for (const [inset, degrees] of VARIANTS) {
     const crop = sampleVariant(luma, width, height, toFrame, inset, degrees)
@@ -84,11 +92,15 @@ export function hashFrame(
     // would be cheaper but only approximate: the floor-partitioned downsample boxes aren't
     // symmetric unless the size is a multiple of 32.)
     const turned = lumaGrid(crop.reverse(), CROP_W, CROP_H)
-    plain ??= [hashGrid(grid), hashGrid(turned)]
+    if (degrees === 0 && PRINTING_INSETS.includes(inset)) {
+      const pair: [Uint8Array, Uint8Array] = [hashGrid(grid), hashGrid(turned)]
+      plain ??= pair
+      printing.push(...pair)
+    }
     upright.push(hashGrid(equalizeGrid(grid)))
     flipped.push(hashGrid(equalizeGrid(turned)))
   }
-  return plain && { upright, flipped, plain }
+  return plain && { upright, flipped, plain, printing }
 }
 
 /** Bilinearly sample one variant of the card out of the frame's luma plane. Positions past

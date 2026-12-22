@@ -92,6 +92,9 @@ export interface ScanCapture {
    * a plain `phashFromRgba` of the same pixels; `[0]` is the first frame's unmodified
    * outline. The server scores a card on the closest few. At most 64, the endpoint's cap. */
   fingerprints: Uint8Array[]
+  /** Plain hashes of the same frames' best-framed variants, both ways up. The server only
+   * scores the printings it already found on these, to tell one artwork's reprints apart. */
+  printingFingerprints: Uint8Array[]
   /** Raw OCR of the bottom-left collector/set line — the printing hint. */
   setText: string
   /** Whether a printed foil star was found on the card's info line (see `lib/scan/foilStar`).
@@ -644,11 +647,13 @@ export function useCardScanner(video: Ref<HTMLVideoElement | null>) {
       if (!pooled) break
       hashes.upright.push(...pooled.upright)
       hashes.flipped.push(...pooled.flipped)
+      hashes.printing.push(...pooled.printing)
     }
 
     const { text, flipped } = await reading
     return {
       fingerprints: [...hashes.upright, ...hashes.flipped],
+      printingFingerprints: hashes.printing,
       setText: text,
       // The star sits on the same line, so it is read from whichever way up the line was.
       foil: hasFoilStar((flipped ? turned : upright).star),

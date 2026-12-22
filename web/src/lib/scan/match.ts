@@ -39,8 +39,8 @@ const VISUAL_TIE_BITS = 16
 
 /** One printing the visual scan ranked: its catalog id and Hamming distance to the scanned
  * card (smaller is closer). The narrow shape — rather than the API's `ScanMatch` — keeps
- * these rules testable without building whole card payloads. Callers pass these **in the
- * scan's own nearest-first order**, which is what settles exact distance ties. */
+ * these rules testable without building whole card payloads. Callers pass these **nearest
+ * first**, as {@link printingRanks} does; that order settles exact distance ties. */
 export interface VisualRank {
   id: string
   distance: number
@@ -64,6 +64,38 @@ const IDENTITY_GAP_BITS = 24
 export interface ScanCandidate {
   card: Card
   distance: number
+  /** The same card judged on the capture's plain hashes; see {@link printingRanks}. */
+  printing_distance?: number | null
+}
+
+/**
+ * How close (in Hamming bits) a card's nearest printing must come on the plain hashes for them
+ * to order its printings.
+ *
+ * `distance` comes from contrast-equalised hashes, which find the right *card* through glare
+ * and shade but wash out the faint differences between printings of one artwork. Plain hashes
+ * keep those while the picture is good; a poor picture pushes every printing far out, and there
+ * the equalised order is the better one. Chosen on simulated scans, where anything from 35 to
+ * 55 does about as well.
+ */
+const CLEAR_PRINTING_BITS = 45
+
+/**
+ * The scanned printings of the card called `name`, closest first — on the plain hashes when
+ * they are clear, else in the scan's own order. One scale for the whole list, never a mix.
+ */
+export function printingRanks(matches: readonly ScanCandidate[], name: string): VisualRank[] {
+  const own = matches.filter((match) => match.card.name === name)
+  const plain = own.map((match) => ({
+    id: match.card.id,
+    distance: match.printing_distance ?? Infinity,
+  }))
+  const scored = plain.every((rank) => rank.distance < Infinity)
+  if (scored && plain.some((rank) => rank.distance <= CLEAR_PRINTING_BITS)) {
+    // A stable sort: equal distances keep the scan's order.
+    return plain.sort((a, b) => a.distance - b.distance)
+  }
+  return own.map(({ card, distance }) => ({ id: card.id, distance }))
 }
 
 /** Whether the hint names this printing outright: the same set code, letter for letter, and
@@ -158,6 +190,8 @@ export function showsOtherPrinting(evidence: RescanEvidence): boolean {
   const own = matches.filter((match) => match.card.name === name)
   const known = [...prints]
   for (const { card } of own) if (!known.some((c) => c.id === card.id)) known.push(card)
+  // The scan's own distances, not `printingRanks`: the plain hashes tell reprints apart better,
+  // but jitter enough between two captures to call an identical copy another printing.
   const visual = own.map(({ card, distance }) => ({ id: card.id, distance }))
 
   const resolved = matchPrinting(known, hint, visual)

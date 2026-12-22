@@ -49,26 +49,40 @@ impl IndexEntry {
     /// hashes (all of them, when there are fewer). Comparable between entries for the same
     /// `queries`; [`pooled_distance`] turns it into a distance.
     fn score(&self, queries: &[[u8; PHASH_BYTES]]) -> u32 {
-        // Ascending; every slot a short query leaves unused stays at the sentinel.
-        let mut closest = [u32::MAX; POOLED_VARIANTS];
-        for query in queries {
-            // Insert by swapping down the slots, without a branch to mispredict: this runs
-            // for every variant of every printing, and costs barely more than a plain minimum.
-            let mut distance = hamming(&self.hash, query);
-            for slot in &mut closest {
-                (*slot, distance) = ((*slot).min(distance), (*slot).max(distance));
-            }
-        }
-        closest.iter().take(queries.len()).sum()
+        closest_sum::<POOLED_VARIANTS>(&self.hash, queries)
     }
+}
+
+/// The summed Hamming distance from `hash` to its `N` closest of `queries` (all of them, when
+/// there are fewer).
+fn closest_sum<const N: usize>(hash: &[u8; PHASH_BYTES], queries: &[[u8; PHASH_BYTES]]) -> u32 {
+    // Ascending; every slot a short query leaves unused stays at the sentinel.
+    let mut closest = [u32::MAX; N];
+    for query in queries {
+        // Insert by swapping down the slots, without a branch to mispredict: this runs
+        // for every variant of every printing, and costs barely more than a plain minimum.
+        let mut distance = hamming(hash, query);
+        for slot in &mut closest {
+            (*slot, distance) = ((*slot).min(distance), (*slot).max(distance));
+        }
+    }
+    closest.iter().take(queries.len()).sum()
 }
 
 /// The distance an [`IndexEntry::score`] over `query_count` variants stands for: their mean,
 /// rounded half up. A lone fingerprint's is its plain Hamming distance.
 fn pooled_distance(score: u32, query_count: usize) -> u32 {
-    let pooled = query_count.clamp(1, POOLED_VARIANTS) as u32;
-    (score + pooled / 2) / pooled
+    rounded_mean(score, query_count.clamp(1, POOLED_VARIANTS) as u32)
 }
+
+/// `sum / count`, rounded half up.
+fn rounded_mean(sum: u32, count: u32) -> u32 {
+    (sum + count / 2) / count
+}
+
+/// How many of a scan's printing hashes a match is judged on. Fewer than
+/// [`POOLED_VARIANTS`]: a scan sends only a handful, and half are the card the wrong way up.
+const POOLED_PRINTING_VARIANTS: usize = 2;
 
 /// A ranked match returned by [`FingerprintIndex::nearest`].
 pub struct ScanHit {
@@ -79,6 +93,21 @@ pub struct ScanHit {
     /// Hamming distance to the query (0 = identical; smaller is closer): the mean over its
     /// closest few variant hashes, rounded.
     pub distance: u32,
+    /// The matched face's reference hash.
+    hash: [u8; PHASH_BYTES],
+}
+
+impl ScanHit {
+    /// The distance between the matched face and a second set of hashes of the same scan: the
+    /// mean over its closest two, rounded. `None` without any. Says how the *listed* printings
+    /// compare; it takes no part in finding or ordering them.
+    pub fn printing_distance(&self, queries: &[[u8; PHASH_BYTES]]) -> Option<u32> {
+        let pooled = queries.len().min(POOLED_PRINTING_VARIANTS) as u32;
+        (pooled > 0).then(|| {
+            let sum = closest_sum::<POOLED_PRINTING_VARIANTS>(&self.hash, queries);
+            rounded_mean(sum, pooled)
+        })
+    }
 }
 
 /// One fingerprint borrowed from the live index for the dataset-mirror **export**
@@ -158,24 +187,25 @@ impl FingerprintIndex {
         }
         // Dedupe to the best face per printing. Equal faces keep the lower index, so the
         // reported face never depends on the order the rows were loaded in.
-        let mut best: HashMap<&str, (u32, i32)> = HashMap::new();
+        let mut best: HashMap<&str, (u32, i32, &[u8; PHASH_BYTES])> = HashMap::new();
         for entry in self.entries.iter().filter(|e| e.game == game) {
-            let candidate = (entry.score(queries), entry.face_index);
+            let candidate = (entry.score(queries), entry.face_index, &entry.hash);
             best.entry(entry.external_id.as_str())
                 .and_modify(|slot| *slot = candidate.min(*slot))
                 .or_insert(candidate);
         }
-        let mut ranked: Vec<(&str, (u32, i32))> = best.into_iter().collect();
-        ranked.sort_unstable_by(|(a_id, (a_score, _)), (b_id, (b_score, _))| {
+        let mut ranked: Vec<_> = best.into_iter().collect();
+        ranked.sort_unstable_by(|(a_id, (a_score, ..)), (b_id, (b_score, ..))| {
             a_score.cmp(b_score).then_with(|| a_id.cmp(b_id))
         });
         ranked.truncate(top_k);
         ranked
             .into_iter()
-            .map(|(external_id, (score, face_index))| ScanHit {
+            .map(|(external_id, (score, face_index, hash))| ScanHit {
                 external_id: external_id.to_string(),
                 face_index,
                 distance: pooled_distance(score, queries.len()),
+                hash: *hash,
             })
             .collect()
     }
@@ -195,12 +225,20 @@ impl FingerprintIndex {
         self.entries
             .iter()
             .filter(|e| e.game == game && external_ids.contains(&e.external_id))
-            .map(|e| (e.score(queries), e.external_id.as_str(), e.face_index))
+            .map(|e| {
+                (
+                    e.score(queries),
+                    e.external_id.as_str(),
+                    e.face_index,
+                    &e.hash,
+                )
+            })
             .min()
-            .map(|(score, external_id, face_index)| ScanHit {
+            .map(|(score, external_id, face_index, hash)| ScanHit {
                 external_id: external_id.to_string(),
                 face_index,
                 distance: pooled_distance(score, queries.len()),
+                hash: *hash,
             })
     }
 }
@@ -632,6 +670,30 @@ mod tests {
         // The closest four wherever they sit, repeats counted; the far ones don't matter.
         assert_eq!(distance(&[200, 40, 10, 256, 20, 10, 41]), 20);
         assert_eq!(distance(&[20, 10, 10, 40, 41, 200]), 20);
+    }
+
+    #[test]
+    fn a_printing_distance_judges_the_matched_face_on_its_two_closest() {
+        let mut back = entry("mtg", "dfc", bits(100));
+        back.face_index = 1;
+        let index = FingerprintIndex {
+            entries: vec![entry("mtg", "dfc", bits(0)), back],
+        };
+        // The scan matched the back, so the printing hashes are held against the back too.
+        let hits = index.nearest("mtg", &[bits(101)], 1);
+        assert_eq!((hits[0].face_index, hits[0].distance), (1, 1));
+        let against = |sent: &[usize]| {
+            let queries: Vec<_> = sent.iter().map(|&b| bits(b)).collect();
+            hits[0].printing_distance(&queries)
+        };
+        assert_eq!(against(&[]), None);
+        assert_eq!(against(&[90]), Some(10));
+        // 5 and 10 are the closest two, half up; the front's exact hash is nowhere near.
+        assert_eq!(against(&[0, 90, 200, 105]), Some(8));
+        // A hinted hit carries the same reference.
+        let only = HashSet::from(["dfc".to_string()]);
+        let hinted = index.nearest_among("mtg", &[bits(101)], &only).unwrap();
+        assert_eq!(hinted.printing_distance(&[bits(90)]), Some(10));
     }
 
     #[test]

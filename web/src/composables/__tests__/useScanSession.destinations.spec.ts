@@ -113,6 +113,7 @@ async function capture() {
   m.scan.mockResolvedValue({ data: [{ card: sol, distance: 0 }] })
   const outcome = await session.handleCapture({
     fingerprints: [new Uint8Array(32)],
+    printingFingerprints: [],
     setText: '',
     foil: false,
     fresh: false,
@@ -249,6 +250,7 @@ describe('useScanSession — binder', () => {
     m.scan.mockResolvedValue({ data: [{ card: makeCard('elf', { name: 'Elf' }), distance: 0 }] })
     const outcome = await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: '',
       foil: false,
       fresh: false,

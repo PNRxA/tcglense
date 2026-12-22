@@ -106,6 +106,7 @@ async function shoot(
   const outcome = await session.handleCapture(
     {
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText,
       foil,
       fresh,
@@ -321,19 +322,47 @@ describe('useScanSession — another copy', () => {
     mountOn()
     await shoot([[clu, 40]], { fresh: true })
     m.scan.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    await session.handleCapture({ fingerprints: [], setText: '', foil: false, fresh: true })
+    await session.handleCapture({
+      fingerprints: [],
+      printingFingerprints: [],
+      setText: '',
+      foil: false,
+      fresh: true,
+    })
     expect(await shoot([[clu, 40]], { fresh: false })).toBe('copy')
     expect(session.target.quantity).toBe(4)
   })
 })
 
 describe('useScanSession — a scan that finds no card', () => {
+  it('hands every kind of hash of the capture to the scan', async () => {
+    mountOn()
+    m.scan.mockResolvedValueOnce({ data: [] })
+    const [named, printing] = [[new Uint8Array(32)], [new Uint8Array(32).fill(1)]]
+    await session.handleCapture({
+      fingerprints: named,
+      printingFingerprints: printing,
+      setText: '',
+      foil: false,
+      fresh: true,
+    })
+    expect(m.scan).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fingerprints: named, printingFingerprints: printing }),
+    )
+  })
+
   it('says which failure it was, leaves the card alone, and clears on the next match', async () => {
     mountOn()
     await shoot([[clu, 40]])
     const fail = async (error: unknown) => {
       m.scan.mockRejectedValueOnce(error)
-      return session.handleCapture({ fingerprints: [], setText: '', foil: false, fresh: true })
+      return session.handleCapture({
+        fingerprints: [],
+        printingFingerprints: [],
+        setText: '',
+        foil: false,
+        fresh: true,
+      })
     }
     expect(await fail(new ApiError('no index', 404, 'scanner_unavailable'))).toBe('unmatched')
     expect(session.scanProblem.value).toBe('unavailable')
@@ -618,6 +647,7 @@ describe('useScanSession — writing each physical card once', () => {
     m.save.mockReturnValueOnce(new Promise((resolve) => (saved = resolve)))
     const capturing = session.handleCapture({
       fingerprints: [],
+      printingFingerprints: [],
       setText: '146/249 R M10 EN',
       foil: false,
       fresh: false,

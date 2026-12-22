@@ -1,7 +1,7 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import type { Card, ScanMatch as ApiScanMatch } from '@/lib/api'
 import { usePrintingPicker } from '@/composables/usePrintings'
-import { matchPrinting, type VisualRank } from '@/lib/scan/match'
+import { matchPrinting, printingRanks, type VisualRank } from '@/lib/scan/match'
 import type { SetHint } from '@/lib/scan/ocr'
 
 // Which printing the tentative match is: every printing of the chosen name (the shared visual
@@ -44,12 +44,10 @@ export function useScanPrinting(
   // The last capture's ranked fingerprint matches, narrowed to printings of the name in
   // play — the signal that decides *which artwork*, since printings of one card share a
   // release date and a name and so come back in an order that says nothing about treatment.
-  // Passed to matchPrinting, which weighs it against the OCR'd set line. `candidates` is
-  // already nearest-first, and filtering preserves that, so `visualRanks[0]` is the closest.
+  // Passed to matchPrinting, which weighs it against the OCR'd set line. Nearest first,
+  // so `visualRanks[0]` is the closest.
   const visualRanks = computed<VisualRank[]>(() =>
-    candidates.value
-      .filter((candidate) => candidate.card.name === selectedName.value)
-      .map((candidate) => ({ id: candidate.card.id, distance: candidate.distance })),
+    printingRanks(candidates.value, selectedName.value),
   )
   // The closest-ranked printing isn't in the loaded pages yet, so picking now would settle
   // for the best of an arbitrary prefix rather than the printing the camera actually saw.

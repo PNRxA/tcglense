@@ -134,6 +134,7 @@ async function mountSession() {
 
   await session.handleCapture({
     fingerprints: [new Uint8Array(32)],
+    printingFingerprints: [],
     setText: 'OLD • EN',
     foil: false,
     fresh: false,
@@ -277,6 +278,7 @@ describe('useScanSession printing resolution', () => {
     await expect(
       session.handleCapture({
         fingerprints: [new Uint8Array(32)],
+        printingFingerprints: [],
         setText: 'ALT • EN',
         foil: false,
         fresh: false,
@@ -304,6 +306,7 @@ describe('useScanSession printing resolution', () => {
 
     await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: 'OLD • EN',
       foil: false,
       fresh: false,
@@ -361,7 +364,7 @@ describe('useScanSession visual printing priority', () => {
   // none. The pagination path has to be exercised with no set code, or the pre-existing
   // set-code branch drives the loading and the visual wait is never actually tested.
   async function captureRanked(
-    ranked: Array<{ card: Card; distance: number }>,
+    ranked: Array<{ card: Card; distance: number; printing_distance?: number }>,
     { hasMore = false, setText = 'TLA • EN' } = {},
   ) {
     // Listing order puts the full-art treatment first, which used to become the pick.
@@ -384,6 +387,7 @@ describe('useScanSession visual printing priority', () => {
     wrapper = mount(Host)
     await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText,
       foil: false,
       fresh: false,
@@ -398,6 +402,23 @@ describe('useScanSession visual printing priority', () => {
       { card: fullArt, distance: 89 },
     ])
     expect(session.selectedId.value).toBe(normal.id)
+  })
+
+  it('opens on the printing the plain hashes put first, loading its page if need be', async () => {
+    const later = makeCard('tla-later', { set_code: 'tla', collector_number: '7' })
+    picker.loadMore.mockImplementation(async () => {
+      picker.printings.value = [...picker.printings.value, later]
+      picker.hasNextPage.value = false
+    })
+    await captureRanked(
+      [
+        { card: normal, distance: 30, printing_distance: 21 },
+        { card: later, distance: 33, printing_distance: 9 },
+      ],
+      { hasMore: true, setText: '' },
+    )
+    await flushPromises()
+    expect(session.selectedId.value).toBe(later.id)
   })
 
   it('paginates for the closest ranked printing even with no set code to go on', async () => {
@@ -437,6 +458,7 @@ describe('useScanSession visual printing priority', () => {
 
     await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: 'TLA • EN',
       foil: false,
       fresh: false,
@@ -470,6 +492,7 @@ describe('useScanSession foil detection', () => {
     wrapper = mount(Host)
     await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: 'NEO • EN',
       foil,
       fresh: false,
@@ -527,6 +550,7 @@ describe('useScanSession foil detection', () => {
     // Re-pointing the same card, now with the star detected, re-seeds onto foil.
     await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: 'NEO • EN',
       foil: true,
       fresh: false,
@@ -557,6 +581,7 @@ describe('useScanSession repeat commits', () => {
     wrapper = mount(Host)
     await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: 'NEO • EN',
       foil: false,
       fresh: false,
@@ -639,6 +664,7 @@ describe('useScanSession manual adds', () => {
     wrapper = mount(Host)
     await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: 'NEO • EN',
       foil: false,
       fresh: false,
