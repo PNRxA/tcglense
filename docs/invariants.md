@@ -3006,9 +3006,10 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   paired printer nobody holds a token for, which the user unpairs (`tradeoffs.md`).
 - **Password reset unpairs every device of every kind.** `devices::store::revoke_all_for_user`
   runs in the reset transaction beside the refresh-token, API-key and OAuth-grant sweeps: it
-  deletes the account's jobs, its life counters' remembered `change_id`s, its devices of every
-  kind (killing their tokens) and every pairing it approved — including one approved but not
-  yet collected, so the device's next poll is a 401.
+  deletes the account's jobs, its life counters' remembered `change_id`s, its card displays'
+  states (`card_display_states`), its devices of every kind (killing their tokens) and every
+  pairing it approved — including one approved but not yet collected, so the device's next poll
+  is a 401.
   Unpairing one printer (`DELETE /api/printers/{id}`) is the same delete scoped to it; both
   wake a waiting long poll (the sweep returns the removed printer ids, which the reset
   handler wakes once its transaction commits), which re-checks the printer and answers
@@ -3099,7 +3100,10 @@ and `api/src/handlers/devices/`; the wire contract in
   counters or card displays, 5 printers, counted per kind), its own pairing page, its own per-IP classes. A new kind is a
   `DeviceKind` variant and its routes — the shared tables never need a migration, though a kind
   may bring a table of its own (`life_device_changes`, `card_display_states`), which `unpair` and
-  `revoke_all_for_user` must then clear. The third is [Card displays](#card-displays).
+  `revoke_all_for_user` must then clear — **after** locking the device rows: every
+  multi-statement writer takes its row locks as pairings → devices → what hangs off a device (the
+  token exchange, a print, a card send, unpair, the sweep), and the opposite order deadlocks on
+  Postgres (pinned by `device_unpair_and_sweep_on_pg`). The third is [Card displays](#card-displays).
 - **The `tcgd_` token reaches its owner's `mtg` life-counter games and nothing else.**
   `life_devices::extractor::LifeCounterDevice` (over `devices::extractor::authenticate`, kind
   `life_counter`) is the four game routes' only credential: a session JWT, a `tcgl_` key, a
@@ -3217,7 +3221,9 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
   and rendered on the print's blocking pool and process-wide `RENDER_LIMIT`
   (`printers::print::on_render_pool`), with no DB connection held across the fetch or the render.
   The memo (64 rasters, cleared when full) is keyed on the versioned image URL, the panel and
-  `RENDER_VERSION`, and keeps only finished renders. A change to the rendered output bumps
+  `RENDER_VERSION`, and keeps only finished renders of the image that URL names: when the image
+  cache falls back to an older stored copy (`CachedImage::stale`, a failed refresh) the render is
+  served but not kept, or it would outlive the cache's own recovery. A change to the rendered output bumps
   `card_displays::render::RENDER_VERSION` (its own constant, not the printer's), which makes every
   display redraw. The tone and resampling shared with the print live in
   `printers::render::{art,dither}`: a change there that moves pixels bumps **both** versions.
@@ -3225,7 +3231,9 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
   image is **422** `no_image` — never a text stand-in. On the raster route anything that keeps a
   *current* card from being drawn (the fetch, the decode, a card the catalog has since dropped) is
   **503**, never 404: a 404 means "not the current version", and would send the device straight
-  back to `/state` for the same one.
+  back to `/state` for the same one. The render memo keeps nothing of a failure, but the image
+  cache's negative cache does: a transient failure is retried on the next request, a definitive
+  provider 4xx is answered from memory for up to 6 h (`images::NEGATIVE_TTL`, per process).
 - **The long poll is the shared one.** `state?wait=` (≤ 25 s, clamped) runs
   `devices::long_poll::long_poll` like the printer's and the life counter's: the device's
   `device_signals` handle armed **before** each look, a look at least every 5 s, no DB connection

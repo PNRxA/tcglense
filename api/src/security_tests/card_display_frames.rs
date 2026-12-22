@@ -416,6 +416,55 @@ async fn an_image_that_cannot_be_had_is_a_503_and_never_remembered() {
 }
 
 #[tokio::test]
+async fn a_raster_of_a_stale_image_is_served_but_never_pinned() {
+    let app = display_app().await;
+    let id = "cdf-stale";
+    seed_card(&app, id, 0).await;
+    let dir = app.state.config.data_dir.join("images/mtg/large");
+    let file = dir.join(format!("{id}.png"));
+    let url = format!("https://cards.scryfall.io/large/{id}.png?1700000000");
+    use sea_orm::{EntityTrait, sea_query::Expr};
+    crate::entities::prelude::Card::update_many()
+        .col_expr(card::Column::ImageLarge, Expr::value(url.as_str()))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    // The stored copy predates the URL's version, and refreshing it has just failed.
+    let stamp = |secs| {
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(secs);
+        let handle = std::fs::File::options().write(true).open(&file).unwrap();
+        handle.set_modified(time).unwrap();
+    };
+    stamp(1_600_000_000);
+    app.state
+        .images
+        .seed_failed_refresh("mtg", "large", id, &url);
+
+    let (session, _) = register(&app, "cdf-stale@example.com", PW).await;
+    let (display, token) = paired_display(&app, &session, "198.51.105.7").await;
+    send_card(&app, &session, display, id).await;
+    let current = version(&poll(&app, &token, "").await);
+    let (status, _, old) = raster(&app, &token, &current, "").await;
+    assert_eq!(status, StatusCode::OK, "an old image beats none");
+
+    // The image cache recovers: the same version now draws the current image…
+    app.state.images.forget_failures();
+    image::GrayImage::from_pixel(60, 84, image::Luma([255]))
+        .save(&file)
+        .unwrap();
+    stamp(1_700_000_000);
+    let (status, _, new) = raster(&app, &token, &current, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(new, old, "the stale render was not kept");
+    // …and that render is the one kept.
+    std::fs::remove_file(&file).unwrap();
+    app.state.images.seed_unavailable("mtg", "large", id, &url);
+    let (status, _, kept) = raster(&app, &token, &current, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(kept, new);
+}
+
+#[tokio::test]
 async fn a_preview_names_a_card_and_needs_no_check_in() {
     let app = display_app().await;
     seed_card(&app, "cdf-preview", 0).await;

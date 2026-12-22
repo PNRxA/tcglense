@@ -37,7 +37,8 @@
 //! window per process, and later views serve whatever the store holds: the refreshed copy
 //! once it is written, the stale one otherwise (an old image beats none) — a failed refresh
 //! or a failed store write therefore serves the stale copy until the window passes rather
-//! than re-downloading per view. Unversioned URLs (TCGplayer products) and set icons never
+//! than re-downloading per view, flagged [`CachedImage::stale`] so nothing derived from it is
+//! kept under the new version. Unversioned URLs (TCGplayer products) and set icons never
 //! refresh. See [`freshness`].
 
 pub mod bucket;
@@ -86,6 +87,10 @@ pub enum ImageError {
 pub struct CachedImage {
     pub bytes: Vec<u8>,
     pub content_type: &'static str,
+    /// The bytes are an **older** image version than the source URL asked for, served because
+    /// the refresh failed (or recently did). Whoever derives something from them must not keep
+    /// it under the URL: a later call may answer the current version.
+    pub stale: bool,
 }
 
 /// Where the cache keeps the bytes it fetched (see the module docs). Precedence, decided
@@ -220,6 +225,30 @@ impl ImageCache {
         self.record_negative(cache_identity(game, size, key, ext), StatusCode::FORBIDDEN);
     }
 
+    /// Test seam: record that refreshing the stored copy of `(game, size, key)` to the version
+    /// `source_url` carries just failed, as a provider failure would — so [`get`](Self::get)
+    /// serves a stale copy without a request.
+    #[cfg(test)]
+    pub(crate) fn seed_failed_refresh(&self, game: &str, size: &str, key: &str, source_url: &str) {
+        let (ext, _) = image_format(source_url);
+        let version = image_version(source_url).expect("a versioned URL");
+        let identity = cache_identity(game, size, key, ext);
+        self.record_negative(
+            freshness::refresh_key(&identity, version),
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
+    }
+
+    /// Test seam: forget [`seed_failed_refresh`](Self::seed_failed_refresh), as the end of the
+    /// negative-cache window would.
+    #[cfg(test)]
+    pub(crate) fn forget_failures(&self) {
+        self.negative
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
     /// Return a cached SVG (e.g. a set icon) under `<base>/<game>/<category>/`,
     /// downloading it from `source_url` on a miss. Same caching guarantees as
     /// [`get`]; the bytes are served as `image/svg+xml`.
@@ -282,6 +311,7 @@ impl ImageCache {
                 return Ok(CachedImage {
                     bytes,
                     content_type,
+                    stale: false,
                 });
             }
             ImageStore::Disk(base_dir) => base_dir,
@@ -291,13 +321,14 @@ impl ImageCache {
         let dir = base_dir.join(sanitize(game)).join(sanitize(category));
         let stem = sanitize(key);
         let path = dir.join(format!("{stem}.{ext}"));
-        let serve = |bytes| CachedImage {
+        let serve = |bytes, stale| CachedImage {
             bytes,
             content_type,
+            stale,
         };
 
         match disk::read(&path, version).await {
-            Some(DiskCopy::Fresh(bytes)) => return Ok(serve(bytes)),
+            Some(DiskCopy::Fresh(bytes)) => return Ok(serve(bytes, false)),
             Some(DiskCopy::Stale { bytes, current }) => {
                 let slot = DiskSlot {
                     dir: &dir,
@@ -305,10 +336,10 @@ impl ImageCache {
                     stem: &stem,
                     ext,
                 };
-                let bytes = self
+                let (bytes, stale) = self
                     .refresh_on_disk(slot, &neg_key, current, source_url, bytes)
                     .await;
-                return Ok(serve(bytes));
+                return Ok(serve(bytes, stale));
             }
             None => {}
         }
@@ -326,7 +357,7 @@ impl ImageCache {
         // Re-check: another task may have populated the cache — or recorded a failure —
         // while we waited on the permit. Only a fresh copy ends the miss here.
         if let Some(DiskCopy::Fresh(bytes)) = disk::read(&path, version).await {
-            return Ok(serve(bytes));
+            return Ok(serve(bytes, false));
         }
         if let Some(status) = self.negative_hit(&neg_key) {
             return Err(ImageError::Unavailable(status));
@@ -336,19 +367,20 @@ impl ImageCache {
 
         // If the rename lost to a concurrent fetch, reuse the winner's file.
         if let Err(err) = disk::publish(&dir, &path, &stem, ext, &bytes, version).await {
-            if let Ok(existing) = tokio::fs::read(&path).await {
-                return Ok(serve(existing));
-            }
-            return Err(err.into());
+            return match disk::read(&path, version).await {
+                Some(DiskCopy::Fresh(existing)) => Ok(serve(existing, false)),
+                Some(DiskCopy::Stale { bytes, .. }) => Ok(serve(bytes, true)),
+                None => Err(err.into()),
+            };
         }
-        Ok(serve(bytes))
+        Ok(serve(bytes, false))
     }
 
     /// Disk-store refresh of a copy older than `current` (see the module docs): under the
     /// `fetch_limit` permit, download through [`fetch_tracked`](Self::fetch_tracked) keyed by
     /// [`freshness::refresh_key`] and overwrite the file (temp + rename, marked with
-    /// `current`). Returns the bytes to serve — the new ones, or `stale` when the refresh
-    /// is negatively cached or fails in any way. Re-checks after the permit: another task
+    /// `current`). Returns the bytes to serve and whether they are the stale ones — the new
+    /// ones, or `stale` when the refresh is negatively cached or fails in any way. Re-checks after the permit: another task
     /// may have just refreshed it.
     async fn refresh_on_disk(
         &self,
@@ -357,20 +389,20 @@ impl ImageCache {
         current: u64,
         source_url: &str,
         stale: Vec<u8>,
-    ) -> Vec<u8> {
+    ) -> (Vec<u8>, bool) {
         let refresh_key = freshness::refresh_key(identity, current);
         if self.negative_hit(&refresh_key).is_some() {
-            return stale;
+            return (stale, true);
         }
         let _permit = self.fetch_limit.acquire().await.ok();
         if let Some(DiskCopy::Fresh(bytes)) = disk::read(slot.path, Some(current)).await {
-            return bytes;
+            return (bytes, false);
         }
         if self.negative_hit(&refresh_key).is_some() {
-            return stale;
+            return (stale, true);
         }
         let Some(fresh) = self.fetch_refresh(&refresh_key, source_url).await else {
-            return stale;
+            return (stale, true);
         };
         let written = disk::publish(
             slot.dir,
@@ -389,7 +421,7 @@ impl ImageCache {
                  file is served until the negative-cache window passes)"
             );
         }
-        fresh
+        (fresh, false)
     }
 
     /// Download a refreshed copy through [`fetch_tracked`](Self::fetch_tracked) under the
@@ -457,21 +489,23 @@ impl ImageCache {
                 return Ok(CachedImage {
                     bytes: object.bytes,
                     content_type,
+                    stale: false,
                 });
             };
-            let bytes = match self
+            let (bytes, stale) = match self
                 .refresh_from_provider(object_key, current, source_url)
                 .await
             {
                 Some(fresh) => {
                     self.spawn_put(bucket, object_key, content_type, &fresh, Some(current));
-                    fresh
+                    (fresh, false)
                 }
-                None => object.bytes,
+                None => (object.bytes, true),
             };
             return Ok(CachedImage {
                 bytes,
                 content_type,
+                stale,
             });
         }
 
@@ -493,6 +527,7 @@ impl ImageCache {
         Ok(CachedImage {
             bytes,
             content_type,
+            stale: false,
         })
     }
 

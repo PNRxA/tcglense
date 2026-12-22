@@ -26,8 +26,9 @@ use crate::{
 
 /// Rasters kept for reuse, so a chunked read (or a preview followed by the device's fetch)
 /// renders once. Keyed on the image's versioned provider URL — which names the card, the face
-/// and the image version at once — the panel and [`RENDER_VERSION`]. Only finished renders are
-/// kept, so a failed fetch is retried on the next call. Bounded by count (a raster is at most
+/// and the image version at once — the panel and [`RENDER_VERSION`]. Only finished renders of the
+/// image that URL names are kept: a failed fetch, and an older copy the image cache fell back to
+/// ([`CachedImage::stale`](crate::catalog::images::CachedImage)), leave nothing here. Bounded by count (a raster is at most
 /// 250 KB, 48 KB on the reference panels) and cleared wholesale when full.
 static MEMO: LazyLock<Mutex<HashMap<MemoKey, Arc<Vec<u8>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -60,7 +61,8 @@ fn unavailable() -> AppError {
 }
 
 /// `card`'s `face` rendered for `panel`. The refusals of [`require_image`], and `503` when the
-/// image can't be had right now (never remembered here).
+/// image can't be had right now. Nothing is remembered *here* about a failure, but the image
+/// cache remembers a provider's definitive refusal (a 4xx) for `images::NEGATIVE_TTL`.
 pub async fn raster_for(
     state: &AppState,
     card: &card::Model,
@@ -78,6 +80,7 @@ pub async fn raster_for(
             tracing::warn!(card = %card.external_id, error = %err, "card display image unavailable");
             unavailable()
         })?;
+    let stale = fetched.stale;
     let rendered = on_render_pool(move || {
         ArtImage::decode(&fetched.bytes).map(|art| render::render(&art, panel))
     })
@@ -87,7 +90,9 @@ pub async fn raster_for(
         return Err(unavailable());
     };
     let raster = Arc::new(raster);
-    if let Ok(mut memo) = MEMO.lock() {
+    // A stale copy is not the image the key names: kept, it would outlive the image cache's own
+    // recovery.
+    if !stale && let Ok(mut memo) = MEMO.lock() {
         if memo.len() >= MEMO_CAPACITY {
             memo.clear();
         }

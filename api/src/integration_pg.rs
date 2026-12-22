@@ -317,6 +317,22 @@ async fn card_display_states_on_pg() {
     db.teardown().await;
 }
 
+/// Unpairing and the password-reset sweep on Postgres: every kind's rows go, and neither takes
+/// its row locks in the opposite order to a card send or a token exchange (40P01).
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn device_unpair_and_sweep_on_pg() {
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let wide = db.wide_pool(4).await;
+    crate::devices::store::checks::check_lock_order(&wide).await;
+    crate::devices::store::checks::check(&wide).await;
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
 // ---------------------------------------------------------------------------
 // Auth / DB semantics
 // ---------------------------------------------------------------------------

@@ -77,6 +77,7 @@ async fn a_marked_object_at_or_after_the_current_version_is_served() {
             .await
             .expect("hit");
         assert_eq!(image.bytes, b"KEPT", "recorded {recorded} vs current {CUR}");
+        assert!(!image.stale);
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         s3.assert_puts_settled(0).await;
     }
@@ -95,6 +96,7 @@ async fn an_older_marked_object_is_refreshed_once_and_overwritten() {
         .await
         .expect("refresh");
     assert_eq!(image.bytes, b"HIGH-RES", "the new bytes are served");
+    assert!(!image.stale);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     s3.wait_for_puts(1).await;
     assert_eq!(s3.object(KEY).expect("object").0, b"HIGH-RES");
@@ -102,6 +104,7 @@ async fn an_older_marked_object_is_refreshed_once_and_overwritten() {
 
     let again = cache.get("mtg", "normal", "k", &url).await.expect("hit");
     assert_eq!(again.bytes, b"HIGH-RES");
+    assert!(!again.stale);
     assert_eq!(
         hits.load(Ordering::SeqCst),
         1,
@@ -121,6 +124,7 @@ async fn an_unmarked_object_is_fresh_only_well_after_the_version() {
     let url = versioned(upstream, "k.jpg");
     let image = cache.get("mtg", "normal", "k", &url).await.expect("hit");
     assert_eq!(image.bytes, b"OLD");
+    assert!(!image.stale);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 
     // Stored just after the update (inside the margin) or with no Last-Modified at all:
@@ -137,10 +141,12 @@ async fn an_unmarked_object_is_fresh_only_well_after_the_version() {
             .await
             .expect("refresh");
         assert_eq!(image.bytes, b"NEW", "Last-Modified {last_modified:?}");
+        assert!(!image.stale);
         s3.wait_for_puts(1).await;
         assert_eq!(s3.object_version(KEY).as_deref(), Some("1700000000"));
         let again = cache.get("mtg", "normal", "k", &url).await.expect("hit");
         assert_eq!(again.bytes, b"NEW");
+        assert!(!again.stale);
         assert_eq!(hits.load(Ordering::SeqCst), 1, "refreshed exactly once");
     }
 }
@@ -156,6 +162,7 @@ async fn a_bucket_refresh_failing_transiently_is_tried_once_per_window() {
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
         assert_eq!(image.bytes, b"STALE");
+        assert!(image.stale);
     }
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -170,6 +177,7 @@ async fn a_bucket_refresh_failing_transiently_is_tried_once_per_window() {
     tokio::time::sleep(PAST_TTL).await;
     let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
     assert_eq!(image.bytes, b"STALE");
+    assert!(image.stale);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
@@ -184,6 +192,7 @@ async fn a_bucket_refresh_refused_is_remembered_without_poisoning_the_asset() {
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
         assert_eq!(image.bytes, b"STALE", "an old image beats a 404");
+        assert!(image.stale);
     }
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -211,6 +220,7 @@ async fn a_bucket_refresh_with_an_empty_body_keeps_the_object() {
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
         assert_eq!(image.bytes, b"GOOD");
+        assert!(image.stale);
     }
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -245,6 +255,7 @@ async fn a_refresh_whose_put_fails_serves_the_stale_object_without_refetching() 
         first.bytes, b"NEW",
         "the refreshed bytes are served that once"
     );
+    assert!(!first.stale);
     s3.wait_for_puts(1).await;
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
@@ -252,6 +263,7 @@ async fn a_refresh_whose_put_fails_serves_the_stale_object_without_refetching() 
             image.bytes, b"STALE",
             "the store still holds the stale object"
         );
+        assert!(image.stale);
     }
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -281,6 +293,7 @@ async fn an_unversioned_url_or_a_set_icon_never_refreshes_a_bucket_object() {
         .await
         .expect("hit");
     assert_eq!(image.bytes, b"KEPT");
+    assert!(!image.stale);
     let icon = cache
         .get_svg("mtg", "sets", "DSK", &versioned(upstream, "dsk.svg"))
         .await
@@ -359,6 +372,7 @@ async fn a_disk_file_at_or_after_the_version_is_served() {
             .await
             .expect("hit");
         assert_eq!(image.bytes, b"KEPT");
+        assert!(!image.stale);
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -377,11 +391,13 @@ async fn an_older_disk_file_is_refreshed_and_remarked() {
         .await
         .expect("refresh");
     assert_eq!(image.bytes, b"HIGH-RES");
+    assert!(!image.stale);
     assert_eq!(std::fs::read(&path).expect("file"), b"HIGH-RES");
     assert_eq!(mtime(&path), CUR);
 
     let again = cache.get("mtg", "normal", "k", &url).await.expect("hit");
     assert_eq!(again.bytes, b"HIGH-RES");
+    assert!(!again.stale);
     assert_eq!(
         hits.load(Ordering::SeqCst),
         1,
@@ -406,6 +422,7 @@ async fn a_disk_refresh_failing_transiently_is_tried_once_per_window() {
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
         assert_eq!(image.bytes, b"STALE");
+        assert!(image.stale);
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1, "no re-fetch per view");
     assert_eq!(std::fs::read(&path).expect("file"), b"STALE");
@@ -436,6 +453,7 @@ async fn a_newer_version_is_refreshed_straight_away() {
             .await
             .expect("stale");
         assert_eq!(image.bytes, b"STALE");
+        assert!(image.stale);
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
@@ -445,6 +463,7 @@ async fn a_newer_version_is_refreshed_straight_away() {
         .await
         .expect("refresh");
     assert_eq!(image.bytes, b"NEWER");
+    assert!(!image.stale);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     assert_eq!(mtime(&dir.join(KEY)), CUR + 10);
     let _ = std::fs::remove_dir_all(&dir);
@@ -471,9 +490,11 @@ async fn a_disk_refresh_that_cannot_be_written_is_not_refetched_per_view() {
         first.bytes, b"NEW",
         "the refreshed bytes are served that once"
     );
+    assert!(!first.stale);
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", &key, &url).await.expect("stale");
         assert_eq!(image.bytes, b"STALE", "the disk still holds the stale file");
+        assert!(image.stale);
     }
     assert_eq!(hits.load(Ordering::SeqCst), 1, "no re-download per view");
     assert_eq!(std::fs::read(&path).expect("file"), b"STALE");
@@ -495,6 +516,7 @@ async fn a_disk_refresh_refused_is_remembered_without_poisoning_the_asset() {
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
         assert_eq!(image.bytes, b"STALE");
+        assert!(image.stale);
     }
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -521,6 +543,7 @@ async fn a_disk_refresh_with_an_empty_body_keeps_the_file() {
     for _ in 0..2 {
         let image = cache.get("mtg", "normal", "k", &url).await.expect("stale");
         assert_eq!(image.bytes, b"GOOD");
+        assert!(image.stale);
     }
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -552,6 +575,7 @@ async fn an_unversioned_url_or_a_set_icon_never_refreshes_a_disk_file() {
         .await
         .expect("hit");
     assert_eq!(image.bytes, b"KEPT");
+    assert!(!image.stale);
     let icon = cache
         .get_svg("mtg", "sets", "DSK", &versioned(upstream, "dsk.svg"))
         .await

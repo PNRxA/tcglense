@@ -101,7 +101,8 @@ pub(crate) async fn card_art_crop(
 }
 
 /// The image a card display shows (`crate::card_displays`): one whole card face, resolved to
-/// its provider URL. The URL carries the provider's image version, so it identifies the pixels.
+/// its provider URL. The URL carries the provider's image version, so it names the pixels wanted;
+/// the bytes fetched for it may still be an older copy ([`CachedImage::stale`]).
 pub(crate) struct CardFaceImage {
     size: &'static str,
     cache_key: String,

@@ -3901,7 +3901,10 @@ parameter, all `size` bytes. With either, a chunk: `offset` defaults to 0 and `l
 - `404` — `version` is not this display's **current** version (a newer card was sent, maybe
   between two chunks; or there is nothing to show). Drop what was read and call `/state` again.
 - `503` — the card's image can't be had just now. Keep showing the old card, keep the old `have`,
-  and try again on the next wake; it is never a remembered failure.
+  and try again on the next wake. A transient failure (a timeout, a provider 5xx) is retried by
+  the very next request; an image the provider definitively refuses (a 4xx such as 403 or 404) is
+  remembered by the image cache for up to 6 h, in that server process, so the 503 can last that
+  long.
 
 **5. `POST /frames/{version}/ack`** — how drawing it went. Body
 `{ "status": "shown" | "failed", "detail": "optional, ≤ 200 characters" }` → `204`. Send it for a
