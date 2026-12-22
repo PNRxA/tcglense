@@ -113,8 +113,10 @@ async function capture() {
   m.scan.mockResolvedValue({ data: [{ card: sol, distance: 0 }] })
   const outcome = await session.handleCapture({
     fingerprints: [new Uint8Array(32)],
+    printingFingerprints: [],
     setText: '',
     foil: false,
+    fresh: false,
   })
   await flushPromises()
   return outcome
@@ -248,10 +250,12 @@ describe('useScanSession — binder', () => {
     m.scan.mockResolvedValue({ data: [{ card: makeCard('elf', { name: 'Elf' }), distance: 0 }] })
     const outcome = await session.handleCapture({
       fingerprints: [new Uint8Array(32)],
+      printingFingerprints: [],
       setText: '',
       foil: false,
+      fresh: false,
     })
-    expect(outcome).toBe('busy')
+    expect(outcome).toBe('refused')
     expect(session.match.value?.name).toBe('Sol Ring')
   })
 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, type ComponentPublicInstance } from 'vue'
-import { Camera, CameraOff, Loader2, ScanLine, TriangleAlert } from '@lucide/vue'
+import { Camera, CameraOff, Flashlight, Loader2, ScanLine, TriangleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import type { CameraStatus, CvStatus } from '@/composables/useCardScanner'
 import type { Quad } from '@/lib/scan/detect'
@@ -21,11 +21,15 @@ const props = defineProps<{
   processing: boolean
   activityLabel: string
   statusHint: string
+  /** The open camera has a light the browser can switch; the button is hidden otherwise. */
+  torchSupported: boolean
+  torchOn: boolean
 }>()
 
 const emit = defineEmits<{
   start: []
   capture: []
+  toggleTorch: []
 }>()
 
 const video = defineModel<HTMLVideoElement | null>('video', { required: true })
@@ -186,6 +190,20 @@ function syncVideoAspect() {
       :aria-label="`Camera preview — ${captureLabel}`"
       @click="captureEnabled && emit('capture')"
     ></button>
+
+    <!-- Above the full-surface capture shortcut, so a tap here never scans. -->
+    <button
+      v-if="isReady && torchSupported"
+      type="button"
+      class="absolute top-3 right-3 z-20 flex size-11 items-center justify-center rounded-full backdrop-blur-sm focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none disabled:opacity-50"
+      :class="torchOn ? 'bg-white text-black' : 'bg-black/65 text-white'"
+      aria-label="Flashlight"
+      :aria-pressed="torchOn"
+      :disabled="processing"
+      @click="emit('toggleTorch')"
+    >
+      <Flashlight class="size-5" aria-hidden="true" />
+    </button>
 
     <div
       v-if="isReady"

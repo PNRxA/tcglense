@@ -148,10 +148,20 @@ pub fn hamming(a: &[u8], b: &[u8]) -> u32 {
     if a.len() != b.len() {
         return u32::MAX;
     }
-    a.iter()
-        .zip(b.iter())
+    // Whole words first: a scan compares up to 64 query hashes against every printing.
+    let (a_words, a_rest) = a.as_chunks::<8>();
+    let (b_words, b_rest) = b.as_chunks::<8>();
+    let words: u32 = a_words
+        .iter()
+        .zip(b_words)
+        .map(|(x, y)| (u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y)).count_ones())
+        .sum();
+    let rest: u32 = a_rest
+        .iter()
+        .zip(b_rest)
         .map(|(x, y)| (x ^ y).count_ones())
-        .sum()
+        .sum();
+    words + rest
 }
 
 #[cfg(test)]
@@ -279,6 +289,13 @@ mod tests {
     #[test]
     fn empty_image_is_zero() {
         assert_eq!(phash_from_luma(&[], 0, 0), [0u8; PHASH_BYTES]);
+    }
+
+    #[test]
+    fn hamming_counts_every_bit_past_whole_words() {
+        let (a, mut b) = ([0u8; 35], [0u8; 35]);
+        (b[0], b[17], b[31], b[34]) = (0x01, 0xff, 0x80, 0x03);
+        assert_eq!(hamming(&a, &b), 12);
     }
 
     #[test]

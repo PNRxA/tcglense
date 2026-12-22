@@ -9,6 +9,7 @@ import {
 // Personal behaviour preferences for the card scanner (like the card size / theme), so they
 // live in localStorage rather than server state and follow the browser they were set in.
 const AUTO_SCROLL_TO_REVIEW_KEY = 'tcglense_scan_auto_scroll_review'
+const HANDS_FREE_KEY = 'tcglense_scan_hands_free'
 const DESTINATION_KEY = 'tcglense_scan_destination'
 
 const isString = (value: unknown): value is string => typeof value === 'string'
@@ -24,6 +25,14 @@ export const useScanPreferencesStore = defineStore('scanPreferences', () => {
     autoScrollToReview.value = next
   }
 
+  // Hands-free: each new card held steady is captured without a tap. Off by default — it
+  // writes the previous card on its own, so it has to be chosen.
+  const handsFree = persistedBoolRef(HANDS_FREE_KEY, false)
+
+  function setHandsFree(next: boolean) {
+    handsFree.value = next
+  }
+
   // Where the last scanning session wrote (`lib/scanDestination.ts`'s key), restored on the
   // next visit when that binder/deck still exists. Only the place is remembered — never the
   // "also add to my collection" switch, which is a per-session yes.
@@ -37,5 +46,13 @@ export const useScanPreferencesStore = defineStore('scanPreferences', () => {
     lastDestination.value = formatScanDestination(next)
   }
 
-  return { autoScrollToReview, setAutoScrollToReview, lastDestination, destination, setDestination }
+  return {
+    autoScrollToReview,
+    setAutoScrollToReview,
+    handsFree,
+    setHandsFree,
+    lastDestination,
+    destination,
+    setDestination,
+  }
 })

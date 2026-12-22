@@ -72,6 +72,13 @@ pub enum AppError {
     #[error("{0}")]
     NotFound(String),
 
+    /// A 404 a client is expected to tell apart from every other one -> 404 with a stable
+    /// machine-readable `code` beside the message (the [`AppError::CodedValidation`] body
+    /// shape). The `code` strings are a wire contract — e.g. `scanner_unavailable`, an
+    /// instance with no fingerprint index (`handlers::catalog::scan`).
+    #[error("{message}")]
+    CodedNotFound { code: &'static str, message: String },
+
     /// An upstream dependency (e.g. an external collection provider) failed or was
     /// unreachable -> 502 Bad Gateway. The message is safe to show the client; any
     /// sensitive detail is logged at the call site, not carried here.
@@ -139,6 +146,13 @@ impl IntoResponse for AppError {
             )
                 .into_response();
         }
+        if let AppError::CodedNotFound { code, message } = &self {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": message, "code": code })),
+            )
+                .into_response();
+        }
         let (status, message) = match &self {
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             AppError::UnsupportedMediaType(msg) => {
@@ -157,7 +171,9 @@ impl IntoResponse for AppError {
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
             AppError::CredentialRefused { message, .. } => (StatusCode::FORBIDDEN, message.clone()),
-            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
+            AppError::NotFound(msg) | AppError::CodedNotFound { message: msg, .. } => {
+                (StatusCode::NOT_FOUND, msg.clone())
+            }
             AppError::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg.clone()),
             AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),
             AppError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),

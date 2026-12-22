@@ -77,4 +77,37 @@ describe('ScanCaptureDock', () => {
     await review!.trigger('click')
     expect(wrapper.emitted('review')).toHaveLength(1)
   })
+
+  it('offers another copy only after a same-card scan, naming the finish', async () => {
+    const wrapper = mountDock({ matchName: 'Sol Ring' })
+    const offer = () => wrapper.findAll('button').find((b) => b.text().includes('Add another'))
+    expect(offer()).toBeUndefined()
+    await wrapper.setProps({ copyOffer: { foil: true } })
+    expect(offer()!.text()).toBe('Add another foil copy')
+    await offer()!.trigger('click')
+    expect(wrapper.emitted('addCopy')).toHaveLength(1)
+  })
+
+  it('hands focus to Scan when the taken offer goes away', async () => {
+    const wrapper = mount(ScanCaptureDock, {
+      attachTo: document.body,
+      props: {
+        statusHint: '',
+        captureLabel: 'Scan card',
+        captureDisabled: false,
+        controlsDisabled: false,
+        stopDisabled: false,
+        stopping: false,
+        matchName: 'Sol Ring',
+        addedCount: 0,
+        copyOffer: { foil: false },
+      },
+    })
+    const button = (text: string) => wrapper.findAll('button').find((b) => b.text() === text)!
+    ;(button('Add another copy').element as HTMLButtonElement).focus()
+    await button('Add another copy').trigger('click')
+    await wrapper.setProps({ copyOffer: null })
+    expect(document.activeElement).toBe(button('Scan card').element)
+    wrapper.unmount()
+  })
 })

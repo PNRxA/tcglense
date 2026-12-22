@@ -1,7 +1,7 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import type { Card, ScanMatch as ApiScanMatch } from '@/lib/api'
 import { usePrintingPicker } from '@/composables/usePrintings'
-import { matchPrinting, type VisualRank } from '@/lib/scan/match'
+import { matchPrinting, printingRanks, type VisualRank } from '@/lib/scan/match'
 import type { SetHint } from '@/lib/scan/ocr'
 
 // Which printing the tentative match is: every printing of the chosen name (the shared visual
@@ -32,6 +32,9 @@ export function useScanPrinting(
 ) {
   const selectedName = ref('')
   const selectedId = ref('')
+  // The printing a re-pick gave up while it loads the pages it needs; it comes back if they
+  // fail, so a better read never costs the card the printing it already had.
+  let fallbackId = ''
 
   // Every printing of the chosen name (public read, cached — re-scans are instant).
   const printsEnabled = computed(() => selectedName.value.length > 0)
@@ -41,12 +44,10 @@ export function useScanPrinting(
   // The last capture's ranked fingerprint matches, narrowed to printings of the name in
   // play — the signal that decides *which artwork*, since printings of one card share a
   // release date and a name and so come back in an order that says nothing about treatment.
-  // Passed to matchPrinting, which weighs it against the OCR'd set line. `candidates` is
-  // already nearest-first, and filtering preserves that, so `visualRanks[0]` is the closest.
+  // Passed to matchPrinting, which weighs it against the OCR'd set line. Nearest first,
+  // so `visualRanks[0]` is the closest.
   const visualRanks = computed<VisualRank[]>(() =>
-    candidates.value
-      .filter((candidate) => candidate.card.name === selectedName.value)
-      .map((candidate) => ({ id: candidate.card.id, distance: candidate.distance })),
+    printingRanks(candidates.value, selectedName.value),
   )
   // The closest-ranked printing isn't in the loaded pages yet, so picking now would settle
   // for the best of an arbitrary prefix rather than the printing the camera actually saw.
@@ -84,6 +85,7 @@ export function useScanPrinting(
   )
 
   function applySelectedId(id: string) {
+    fallbackId = ''
     if (id === selectedId.value) return
     // A different printing must re-seed off its own baseline.
     onPrintingChange()
@@ -95,7 +97,15 @@ export function useScanPrinting(
   // matching, so an old basic-land printing is not hidden beyond 200. Without either signal
   // the newest loaded printing remains the honest default. A manual pick is never overridden.
   watch(
-    [selectedName, prints, visualRanks, printsPicker.isPending, printsPicker.isFetchingNextPage],
+    [
+      selectedName,
+      selectedId,
+      prints,
+      visualRanks,
+      printsPicker.isPending,
+      printsPicker.isFetchingNextPage,
+      printsPicker.failed,
+    ],
     () => {
       if (
         !selectedName.value ||
@@ -114,7 +124,10 @@ export function useScanPrinting(
       if (match.value?.hint.setCode || awaitingRankedPrinting.value) {
         // The hinted printing may still be outside the partial result set after a failed page.
         // Never fall through to `prints[0]`; retry or a deliberate manual pick is required.
-        if (printsPicker.failed.value) return
+        if (printsPicker.failed.value) {
+          if (fallbackId) applySelectedId(fallbackId)
+          return
+        }
         if (printsPicker.hasNextPage.value) {
           void printsPicker.loadMore()
           return
@@ -125,6 +138,23 @@ export function useScanPrinting(
       if (picked) applySelectedId(picked.id)
     },
   )
+
+  /** Weigh the current hint and ranking again for a printing that was auto-picked (the caller
+   * vouches for that). Selects nothing new when the answer stands, so the counts stay seeded. */
+  function repick() {
+    const current = selectedId.value
+    if (!current || printsPicker.failed.value) return
+    const needsEveryPage = Boolean(match.value?.hint.setCode) || awaitingRankedPrinting.value
+    if (needsEveryPage && printsPicker.hasNextPage.value) {
+      // The watcher above finishes this once the pages are in.
+      applySelectedId('')
+      fallbackId = current
+      void printsPicker.loadMore()
+      return
+    }
+    const picked = matchPrinting(prints.value, match.value?.hint ?? {}, visualRanks.value)
+    if (picked) applySelectedId(picked.id)
+  }
 
   function retry() {
     if (printsPicker.hasNextPage.value) {
@@ -147,6 +177,7 @@ export function useScanPrinting(
     printsError,
     selectedCard,
     applySelectedId,
+    repick,
     retry,
     loadMore: () => void printsPicker.loadMore(),
   }

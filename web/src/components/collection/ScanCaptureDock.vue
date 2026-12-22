@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { CameraOff, Loader2, ScanLine, SwitchCamera } from '@lucide/vue'
+import { useTemplateRef } from 'vue'
+import { CameraOff, Copy, Loader2, ScanLine, SwitchCamera } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 
 defineProps<{
@@ -11,6 +12,9 @@ defineProps<{
   stopping: boolean
   matchName: string | null
   addedCount: number
+  /** The last scan was the card on screen again: offer to count it as another copy, in the
+   * finish that scan read. It sits here because the review panel is off-screen on a phone. */
+  copyOffer?: { foil: boolean } | null
 }>()
 
 const emit = defineEmits<{
@@ -18,7 +22,15 @@ const emit = defineEmits<{
   switchCamera: []
   stop: []
   review: []
+  addCopy: []
 }>()
+
+// The offer goes away once taken, so hand its focus to Scan rather than lose it to the page.
+const scanButton = useTemplateRef('scanButton')
+function addCopy() {
+  emit('addCopy')
+  ;(scanButton.value?.$el as HTMLElement | undefined)?.focus({ preventScroll: true })
+}
 </script>
 
 <template>
@@ -51,6 +63,17 @@ const emit = defineEmits<{
         </span>
       </div>
 
+      <Button
+        v-if="copyOffer"
+        variant="secondary"
+        class="min-h-11 w-full"
+        :disabled="controlsDisabled"
+        @click="addCopy"
+      >
+        <Copy class="size-4" aria-hidden="true" />
+        Add another {{ copyOffer.foil ? 'foil copy' : 'copy' }}
+      </Button>
+
       <div class="grid grid-cols-[3rem_minmax(0,1fr)_3rem] items-center gap-2">
         <Button
           variant="outline"
@@ -64,6 +87,7 @@ const emit = defineEmits<{
         </Button>
 
         <Button
+          ref="scanButton"
           class="h-12 min-w-0 px-3 text-sm sm:text-base"
           :class="{ 'pointer-events-none opacity-50': captureDisabled }"
           :aria-disabled="captureDisabled"

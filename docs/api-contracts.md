@@ -1479,16 +1479,31 @@ keeps its place in the grid. `card_count` follows the grid it names: on `GET
 set, floored at zero.
 
 **Visual scanner (authed).** `POST /api/games/{game}/scan` — identify a photographed
-card from its perceptual hash. Body `{ fingerprint: number[], top_k?: number }` where
-`fingerprint` is exactly **32 bytes** (the client-computed 256-bit pHash of the cropped
-card — only this small, non-reversible vector is uploaded, never the image). Returns
-`{ data: ScanMatch[] }`, `ScanMatch = { card: Card, distance }`, nearest first
-(`distance` = Hamming distance, 0..256; smaller is a closer visual match). Empty `data`
-= no card within the confidence radius (`FINGERPRINT_MAX_DISTANCE`). Auth-gated
-(`Authorization: Bearer …`) and `no-store`; `422` if the fingerprint isn't 32 bytes;
-`404` if this instance has no fingerprint index built/imported yet (distinct from an
-empty-`data` "no match"). Matching is an in-memory Hamming scan — no per-request DB
-work. See `docs/tradeoffs.md` → *Visual card scanner*.
+card from its perceptual hash. Body `{ fingerprints: number[][], top_k?: number,
+printing_fingerprints?: number[][], set_code?: string, collector_number?: string }`: 1–64 fingerprints of exactly **32 bytes**
+each (client-computed 256-bit pHashes of the cropped card and small geometric variants of it —
+only these small, non-reversible vectors are uploaded, never the image). Returns
+`{ data: ScanMatch[] }`, `ScanMatch = { card: Card, face_index, distance, printing_distance? }`, nearest first, one
+per printing (`distance` = the rounded mean Hamming distance over the four closest variants, for
+the printing's best-matching face, 0..256; smaller is a closer visual match; `face_index` = the face that matched, `0` the
+front, else its position in `card.faces`). Empty `data` = no card within the confidence radius
+(`FINGERPRINT_MAX_DISTANCE`). `printing_fingerprints` (up to 16, same format) are hashes of the
+same card for comparing *printings*: the scanner sends contrast-equalised `fingerprints` and
+plain `printing_fingerprints`. Each match then carries `printing_distance`, the rounded mean over
+the closest two, for the face that matched; without them the field is absent. They never change
+which matches come back, their `distance` or their order. `set_code` + `collector_number` are an optional **hint** read off
+the card (any case, zero padding ignored; one without the other is ignored): when the printing
+they name — or, if it has no fingerprint within the radius and no printing of its card is
+listed, the closest other printing of that card — is within the radius but was cut off by
+`top_k`, it is appended at its true distance, so `data` may hold `top_k + 1` rows. A hint never
+adds a card outside the radius and never changes the order. Auth-gated
+(`Authorization: Bearer …`) and `no-store`; `422` for no / too many fingerprints (of either kind), one that
+isn't 32 bytes, or a hint field over 16 characters or with control characters; `404` with
+`code: "scanner_unavailable"` if this instance has no fingerprint index built/imported yet
+(distinct from an unknown game's code-less `404` and from an empty-`data` "no match").
+Matching is an in-memory Hamming scan — the only DB work is dressing the matches, plus up to
+three indexed lookups for a hint over a full list. See `docs/tradeoffs.md` → *Visual card
+scanner*.
 
 `PricePoint = { date (YYYY-MM-DD), usd, usd_foil, usd_etched, eur, tix }` — prices are the
 decimal strings exactly as stored (any may be `null`). One row per `(card, day)` is captured on

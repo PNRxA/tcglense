@@ -38,6 +38,15 @@ describe('scan preferences store', () => {
     expect(localStorage.getItem('tcglense_scan_auto_scroll_review')).toBe('1')
   })
 
+  it('defaults hands-free off and persists the choice', async () => {
+    const prefs = useScanPreferencesStore()
+    expect(prefs.handsFree).toBe(false)
+    prefs.setHandsFree(true)
+    await nextTick()
+    setActivePinia(createPinia())
+    expect(useScanPreferencesStore().handsFree).toBe(true)
+  })
+
   it('defaults the destination to the collection', () => {
     expect(useScanPreferencesStore().destination()).toEqual({ kind: 'collection' })
   })

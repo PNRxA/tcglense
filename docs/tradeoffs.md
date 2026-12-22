@@ -4159,10 +4159,11 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   narrow `card_fingerprint` table (never a column on the wide `cards` row) as a 32-byte
   BLOB/BYTEA, **never queried by content in SQL**. Nearest-neighbour is a brute-force
   Hamming scan in memory (`FingerprintIndex` in `AppState`, rebuilt after each build/sync)
-  — a few ms over ~90k entries — so there is no pgvector / sqlite-vec, no dialect-specific
+  — ~20 ms over ~90k entries × 56 variants — so there is no pgvector / sqlite-vec, no dialect-specific
   popcount, and behaviour is identical on SQLite and Postgres (the DB only ever does
   insert/upsert/select-all). Query-time cost to the (weak) prod Postgres is therefore
-  **zero**; only the off-request-path enumerate-pending walk touches it, as an
+  **zero** (bar dressing the
+  matches and, for a set-line hint over a full list, a few indexed lookups); only the off-request-path enumerate-pending walk touches it, as an
   index-bounded `cards.id` range scan.
 - **Sourcing — the one sanctioned bulk image fetch.** Building the index needs every
   card image once, which collides with the "never bulk-download" posture. Resolved by
@@ -4178,8 +4179,8 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   resolving many images from bulk-data URIs. So the build applies no artificial
   per-request delay — the shared 8-way concurrency cap is its only politeness bound.
 - **Privacy.** Matching is server-side but the photo never leaves the device: the browser
-  computes the 32-byte fingerprint locally and uploads only that (a small, non-reversible
-  vector) to `POST /api/games/{game}/scan`. The endpoint is auth-gated (scanning builds a
+  computes its fingerprints locally and uploads only those (at most 80 small, non-reversible
+  32-byte vectors) and, when it could read them, the card's set code and collector number, to `POST /api/games/{game}/scan`. The endpoint is auth-gated (scanning builds a
   signed-in user's collection) and `no-store`.
 - **Crop correctness wins at the frame edge.** A clipped card cannot produce the tight
   full-card crop that pHash and printing OCR need, so both browser detectors reject contours
@@ -4318,6 +4319,104 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   seeded, for the same reason `(had N)` is: until then `target` still carries the *previous*
   card's counts, and a delta across two cards is fiction. History rows price the copy through
   `finishUsdPrice`, so a foil add shows the foil price rather than the tile-style regular one.
+- **The query is conditioned; the index is not.** Each frame is hashed under 14 corrections
+  (insets −2.5/0/2.5/5% × 0/±3°, plus 7.5% and 10%) sampled straight from the frame, so a
+  variant reaching past the outline sees real pixels, not black wedges. The query's 32×32 luma
+  grid is then contrast-equalised (`equalizeGrid.ts`) before the DCT. The references stay on the
+  plain hash, so there is no `algo_version` bump or image refetch, and anything comparing two
+  camera pictures (burst check, `cardPresence`) uses the plain hash too. On 960 *simulated*
+  mixed/hard scans against 7,107 references, right-name-first went from 888 to 952 with the
+  mean-of-four score below. An index-side `algo_version` 2 (bigger hash, art
+  crop, chroma) added about 4 more in the same benchmark — not worth the refetch.
+- **Equalised hashes name the card; plain ones order its printings.** Equalising only the query
+  washes out the faint differences between printings of one artwork: right-printing-first on
+  clean, blurred, noisy and colour-cast scans fell from 381 to 357 of 420 (held-out simulated
+  scans of cards with two or more printings in the index, no set line). So a scan also sends 8
+  plain hashes (outline and 2.5% inset, two frames, both ways up) as `printing_fingerprints`,
+  the server returns each match's `printing_distance`, and `printingRanks` orders the chosen
+  card's printings on it: 382 of 420. When no printing comes within 45 bits the picture is too
+  poor for plain hashes and the equalised order stands, which keeps the mixed/hard gain (165 of
+  210, from 166). Names can't change: identity, the doubt check and the match order only read
+  `distance`. So does `showsOtherPrinting` — on the plain scale two captures of one card
+  jittered past the tie 0.8% of the time, splitting identical copies.
+- **A card is scored on its four closest variants, not its closest.** With dozens of variants
+  the minimum is an extreme value one lucky variant can hand to a stranger, while the right
+  card is close under several neighbours (952 vs 943). Ranking uses the exact mean; `distance`
+  is that mean rounded.
+- **Two frames, 90 ms apart.** One frame scores 949 and two score 952; the second hides behind
+  the set-line read. Four were no better.
+- **Tiny print is read from the native frame.** Detection and the fingerprint crop stay on a
+  frame capped at 1000 px, but the OCR line and foil-star strips are warped from the camera's
+  own pixels (long edge ≤ 2560) with the same normalised quad. Both frames come from one draw
+  of the `<video>`, so the geometry can't disagree, and only the strips' bounding boxes are
+  read back. On 60 *simulated* 1080p landscape captures a slightly soft card's set + number
+  read went from 11 to 41. The contrast lift is done on pixels, not `ctx.filter`, so it doesn't
+  depend on browser support for that filter.
+- **The set line can't hold a scan up.** It only ever helps, so a read waits at most 10 s for a
+  loading OCR worker and 6 s per strip (a stuck worker is replaced), then the scan goes on
+  without it. A failed load is retried after 10 s.
+- **Upside-down cards are asked about, not detected.** A turned card is 112–136 bits from its
+  reference (radius 96), so a capture also sends 180° hashes: 2 frames × 14 variants ×
+  both ways up = 56, under the endpoint's 64. `hashFrame` reverses each sampled luma plane, which is byte-exact;
+  negating the odd DCT coefficients is not, because the downsample boxes are asymmetric. The
+  set line is read turned only when the upright read has no collector number, since stray
+  tokens parse as set codes. The foil star follows the orientation used.
+- **A capture consumes the card in view** (`lib/scan/cardPresence.ts`). It is released after
+  600 ms of real absence (no detection *and* the last position no longer looks like the card),
+  or when the picture under the held outline is ≥ 68 bits away for three mutually consistent
+  ticks. Measured on 110 cards: same card ≤ 64; of 11,990 different-card pairs four are
+  under 68, none under 64 — narrow, hence the three ticks. Identical copies swapped in place count as one card on purpose: a missed copy is
+  visible, a silent extra isn't. Stopping the camera doesn't release the card.
+- **Torch and focus constraints travel together and alone.** `applyConstraints` replaces the
+  whole set, and Chrome refuses mixing image-capture constraints with size ones.
+- **An exact set line may settle a close identity call.** The name is the closest visual match
+  unless set code **and** collector number exactly key one other candidate within
+  `IDENTITY_GAP_BITS` (24) of it (`match.ts::matchIdentity`). OCR misreads digits, so a
+  far-worse candidate never wins; a set code alone, or a near-miss code, never changes the
+  name.
+- **The same card seen again is a better read, a second copy, or an offer.** A better read
+  re-resolves only an auto-picked printing with unedited counts. Hands-free, a `fresh` capture
+  of the same printing is one more pending copy; one that clearly shows another printing (exact
+  set line, or artwork more than a tie closer) is its own card. By hand, or when the card never
+  left, nothing is counted: the dock offers "Add another copy", because a second tap is usually
+  a retry.
+- **Hands-free never loops and never talks over the user.** `useAutoCapture` makes one attempt
+  per `autoReady` rise, waits while a commit problem, count error or missing index needs the
+  user, and never scrolls away from the camera. It is off by default because it commits the
+  previous card without a tap.
+- **Confidence is the lead over the next card, not the distance.** The server's radius (96)
+  rejects almost nothing: a card missing from the index still finds a neighbour within it. What
+  separates right from wrong is the gap to the nearest candidate of *another name*: in a
+  synthetic benchmark, a gap of 6 bits or more accepted 97.7% of scans with 0 of 469 wrong,
+  against 4.6% of unknown cards. Below that a match is *uncertain* (`match.ts::isUncertain`)
+  unless the set line exactly keys it, and the page says so. By hand that is only a warning,
+  since the user is looking at the panel. Hands-free nobody may be, so it takes one more look
+  and then waits for a pick, an edit, Add or Discard.
+- **A doubtful hands-free read never acts on the card already on screen.** It could be that card
+  misread, a second copy or a new card, so nothing is committed or counted. The page says so,
+  pauses, and gives the card back to the camera (`release()`) once the one on screen is
+  finished, if it is still in view. Correcting the card on screen does not cancel that; only
+  counting the held card does (Add another copy, a + on the same-card offer, adding by name, or
+  a scan by hand). A card refused by a failed save waits the same way; one met by a busy panel
+  is given back at once. Leaving waits at most 5 s for a capture in flight, and an offline scan
+  fails at once instead of being held.
+- **A scan that finds no card says why** (`scanProblem.ts`): unrecognised, offline, server,
+  rate-limited or no index. All leave the card on screen untouched. The empty-index 404 carries
+  `code: "scanner_unavailable"`, so a client never mistakes an unknown game for it.
+- **Every face with an image of its own is indexed.** The build hashes the front (`face_index`
+  0) and each later face that stores its own image (transform, modal DFC, reversible,
+  double-faced token), so a card scanned back-up is still recognised; the answer stays one
+  match per printing and `ScanMatch.face_index` says which face it was. A split / adventure /
+  flip card is one image and stays one entry. Pending work is decided per `(card, face)`, so an
+  index built when only fronts were hashed backfills just the backs — no `algo_version` bump,
+  which would have refetched every front. `art_series` backs are left out: near-blank panels or
+  the provider's placeholder, ~2,800 near-identical hashes that would crowd real candidates out.
+- **The set-line hint surfaces, it never fabricates.** `top_k` can cut off the right printing
+  of a much-reprinted card. The client may send the set code + collector number it read; when
+  the list is full and the printing they name is within `FINGERPRINT_MAX_DISTANCE`, it is
+  appended at its true distance (hence `top_k + 1`), else — when no printing of its card is
+  listed — the closest supported sibling. A hint can neither add anything outside the radius nor
+  reorder anything; a list short of `top_k` already holds everything, so no lookup runs.
 - **Detector readiness is explicit.** The npm-bundled OpenCV runtime is a multi-megabyte
   payload that compiles embedded WASM on the main thread. The dedicated scanner route starts
   warming it as soon as the page mounts, overlapping that cost with reading and camera
@@ -4360,7 +4459,7 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   served same-origin instead: the `tesseractAssets()` plugin in `web/vite.config.ts`
   publishes `worker.min.js`, the LSTM `tesseract-core*.wasm.js` builds, and
   `eng.traineddata.gz` under `/tesseract/` (emitted into the build; streamed from
-  `node_modules` in dev), and `useCardScanner.ts` passes explicit
+  `node_modules` in dev), and `lib/scan/setLineReader.ts` passes explicit
   `{ workerPath, corePath, langPath }` plus `workerBlobURL: false` — the worker loads as
   a plain same-origin script, so a future `worker-src 'self'` CSP can hold (see
   §Browser security headers). Shape constraints worth knowing before "improving" it:

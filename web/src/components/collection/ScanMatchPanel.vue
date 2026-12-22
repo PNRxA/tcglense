@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, Loader2, Minus, Plus, Sparkles, X } from '@lucide/vue'
+import { Check, Loader2, Minus, Plus, Sparkles, TriangleAlert, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import CardImage from '@/components/cards/CardImage.vue'
 import PrintingPickerGrid from '@/components/printings/PrintingPickerGrid.vue'
 import PrintingTile from '@/components/printings/PrintingTile.vue'
+import { hasFaceImages } from '@/lib/cardFaces'
 import { displayUsdPrice } from '@/lib/cardPrice'
 import { holdingDelta, holdingDeltaIsFoil, holdingDeltaSummary } from '@/lib/holdingDelta'
 import { printingMetadataLabel } from '@/lib/printings'
@@ -38,6 +39,8 @@ const props = defineProps<{
   /** The current printing's holding failed to load — a terminal state, not a slow one. */
   ownedError: boolean
   disabled: boolean
+  /** Another card looked about as close, and the user hasn't checked this one yet. */
+  uncertain?: boolean
   /** Ranked visual matches from the last capture — their art backs the name corrector. */
   candidates: ScanCandidate[]
   /** `absolute` (default): the steppers are the holding's total, `owned` what it was.
@@ -120,6 +123,12 @@ const deltaIcon = computed(() => {
 const FOIL_ACCENT = 'bg-foil/10 text-foil ring-foil/30'
 const REGULAR_ACCENT = 'bg-primary/10 text-primary ring-primary/20'
 
+// A scan that matched the card's other face shows that face, like the card in hand.
+const selectedFace = computed(() => {
+  const face = props.candidates.find((c) => c.card.id === props.selectedId)?.face_index ?? 0
+  return face > 0 && props.selectedCard && hasFaceImages(props.selectedCard) ? face : undefined
+})
+
 const absolute = computed(() => props.countMode !== 'additive')
 
 const rows = computed(() => [
@@ -156,6 +165,7 @@ const rows = computed(() => [
         :id="selectedCard.id"
         :name="selectedCard.name"
         :has-image="selectedCard.has_image"
+        :face="selectedFace"
         size="normal"
         class="w-full max-w-40 justify-self-center"
       />
@@ -216,6 +226,18 @@ const rows = computed(() => [
             {{ match.name }}
           </h2>
         </div>
+
+        <p
+          v-if="uncertain"
+          data-testid="scan-uncertain"
+          class="border-warning/40 bg-warning/5 flex items-start gap-2 rounded-lg border px-3 py-2 text-sm"
+        >
+          <TriangleAlert class="text-warning mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>
+            <strong class="font-medium">Not sure about this one: check the match.</strong>
+            If it's wrong, pick the right card from the closest visual matches below.
+          </span>
+        </p>
 
         <p v-if="price" class="text-muted-foreground text-xs tabular-nums">
           {{ price.text }}<span v-if="price.foil" class="ml-0.5 uppercase opacity-70">foil</span>

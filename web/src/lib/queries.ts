@@ -2,6 +2,7 @@ import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import {
   useMutation,
   useQuery,
+  type NetworkMode,
   type UseMutationOptions,
   type UseQueryOptions,
 } from '@tanstack/vue-query'
@@ -74,6 +75,7 @@ export function useAuthedQuery<TData>(
 export function useAuthedMutation<TData, TVariables = void>(
   options: Omit<UseMutationOptions<TData, ApiError, TVariables>, 'mutationFn'> & {
     mutationFn: (token: string, variables: TVariables) => Promise<TData>
+    networkMode?: NetworkMode
   },
 ) {
   const auth = useAuthStore()

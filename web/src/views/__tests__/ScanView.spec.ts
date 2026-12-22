@@ -18,8 +18,12 @@ const voidFn = () => vi.fn<() => void>()
 const H = vi.hoisted(() => ({
   scanner: {} as Record<string, unknown>,
   session: {} as Record<string, unknown>,
-  capture: vi.fn<() => Promise<unknown>>(),
-  handleCapture: vi.fn<() => Promise<string>>(),
+  capture: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  release: vi.fn<() => void>(),
+  toggleTorch: vi.fn<() => Promise<void>>(),
+  addAnotherCopy: vi.fn<() => void>(),
+  leaveGuard: null as null | (() => Promise<boolean>),
+  handleCapture: vi.fn<(...args: unknown[]) => Promise<string>>(),
   confirmCurrent: vi.fn<() => Promise<void>>(),
   logManualEntry: vi.fn<(add: unknown, surface: unknown) => void>(),
   discardCurrent: vi.fn<() => void>(),
@@ -30,7 +34,11 @@ const H = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/seo', () => ({ usePageMeta: () => {} }))
-vi.mock('vue-router', () => ({ onBeforeRouteLeave: () => {} }))
+vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: (guard: () => Promise<boolean>) => {
+    H.leaveGuard = guard
+  },
+}))
 
 vi.mock('@/composables/useCardScanner', async () => {
   const { ref } = await import('vue')
@@ -39,6 +47,10 @@ vi.mock('@/composables/useCardScanner', async () => {
   H.scanner.ocrLoading = ref(false)
   H.scanner.cvStatus = ref('ready')
   H.scanner.interrupted = ref(false)
+  H.scanner.autoReady = ref(false)
+  H.scanner.capturedInView = ref(false)
+  H.scanner.torchSupported = ref(false)
+  H.scanner.torchOn = ref(false)
   H.scanner.detectedQuad = ref({
     a: { x: 0, y: 0 },
     b: { x: 1, y: 0 },
@@ -51,7 +63,9 @@ vi.mock('@/composables/useCardScanner', async () => {
       start: voidFn(),
       stop: voidFn(),
       switchCamera: voidFn(),
+      toggleTorch: H.toggleTorch,
       capture: H.capture,
+      release: H.release,
     }),
   }
 })
@@ -81,7 +95,11 @@ vi.mock('@/composables/useScanSession', async () => {
   s.candidates = ref([])
   s.log = ref([])
   s.addedCount = ref(0)
-  s.unrecognized = ref(false)
+  s.scanProblem = ref(null)
+  s.copyOffer = ref(null)
+  s.uncertain = ref(false)
+  s.readOwed = ref(false)
+  s.pendingCopies = ref(0)
   s.commitError = ref(false)
   s.commitProblem = ref(null)
   s.undoProblems = ref([])
@@ -107,6 +125,7 @@ vi.mock('@/composables/useScanSession', async () => {
       selectId: voidFn(),
       setName: voidFn(),
       adjust: voidFn(),
+      addAnotherCopy: H.addAnotherCopy,
       undo: voidFn(),
       logManualEntry: H.logManualEntry,
       retryOwned: voidFn(),
@@ -150,7 +169,7 @@ beforeEach(() => {
   scrollIntoView.mockClear()
   focus.mockClear()
   H.capture.mockReset()
-  H.capture.mockResolvedValue({ fingerprints: [1], setText: '', foil: false })
+  H.capture.mockResolvedValue({ fingerprints: [1], setText: '', foil: false, fresh: true })
   H.handleCapture.mockReset()
   H.handleCapture.mockResolvedValue('matched')
   matchRef().value = null
@@ -236,6 +255,185 @@ describe('ScanView auto-scroll to review', () => {
     await flushPromises()
     expect(scrollIntoView).toHaveBeenCalledOnce()
     expect(focus).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ScanView hands-free', () => {
+  const autoReady = () => H.scanner.autoReady as Ref<boolean>
+
+  beforeEach(() => {
+    autoReady().value = false
+  })
+
+  it('captures a steady card by itself and leaves the camera on screen', async () => {
+    useScanPreferencesStore().setHandsFree(true)
+    shallowMount(ScanView)
+    expect(H.capture).not.toHaveBeenCalled()
+
+    autoReady().value = true
+    await flushPromises()
+    expect(H.capture).toHaveBeenCalledOnce()
+    expect(H.handleCapture).toHaveBeenCalledOnce()
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('does nothing by itself while the preference is off (the default)', async () => {
+    shallowMount(ScanView)
+    autoReady().value = true
+    await flushPromises()
+    expect(H.capture).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['commitProblem', { code: 'not_in_collection', message: 'uncovered' }],
+    ['ownedError', true],
+    ['scanProblem', 'unavailable'],
+    ['scanProblem', 'uncertain'],
+    ['uncertain', true],
+  ])('waits for the user while %s needs them', async (field, value) => {
+    const state = H.session[field] as Ref<unknown>
+    const before = state.value
+    matchRef().value = A_MATCH
+    state.value = value
+    useScanPreferencesStore().setHandsFree(true)
+    shallowMount(ScanView)
+    autoReady().value = true
+    await flushPromises()
+    expect(H.capture).not.toHaveBeenCalled()
+
+    state.value = before
+    await flushPromises()
+    expect(H.capture).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['the second look when the card stayed put', false],
+    ['the first read when it moved on', true],
+  ])('looks once more at a doubtful card, and uses %s', async (_label, movedOn) => {
+    const first = { fingerprints: [1], setText: '', foil: false, fresh: true }
+    const second = { ...first, fingerprints: [2], fresh: false }
+    // The camera answers null, and leaves the new card uncaptured, when another one is there.
+    H.capture.mockResolvedValueOnce(first).mockResolvedValueOnce(movedOn ? null : second)
+    H.handleCapture.mockResolvedValue('unsure')
+    useScanPreferencesStore().setHandsFree(true)
+    shallowMount(ScanView)
+    autoReady().value = true
+    await flushPromises()
+    expect(H.capture.mock.calls).toEqual([[], [{ sameCardOnly: true }]])
+    expect(H.handleCapture.mock.calls).toEqual([
+      [first, { auto: true, canRetake: true }],
+      [movedOn ? first : second, { auto: true }],
+    ])
+  })
+
+  describe('with a doubtful card held behind the one on screen', () => {
+    const inView = () => H.scanner.capturedInView as Ref<boolean>
+    const owed = () => H.session.readOwed as Ref<boolean>
+
+    async function hold() {
+      matchRef().value = A_MATCH
+      H.handleCapture.mockImplementation(async () => {
+        inView().value = true
+        owed().value = true
+        return 'unsure'
+      })
+      useScanPreferencesStore().setHandsFree(true)
+      const wrapper = shallowMount(ScanView)
+      autoReady().value = true
+      await flushPromises()
+      autoReady().value = false
+      await flushPromises()
+      return wrapper
+    }
+
+    afterEach(() => {
+      inView().value = false
+      owed().value = false
+    })
+
+    it('gives it back to the camera when the panel clears, whatever the outline does', async () => {
+      const wrapper = await hold()
+      const quad = H.scanner.detectedQuad as Ref<unknown>
+      const before = quad.value
+      quad.value = null
+      await flushPromises()
+      quad.value = before
+      await wrapper.findComponent(ScanMatchPanel).vm.$emit('confirm')
+      await flushPromises()
+      expect(H.release).toHaveBeenCalledOnce()
+    })
+
+    it('leaves it to the user once they scan it by hand', async () => {
+      const wrapper = await hold()
+      H.handleCapture.mockResolvedValue('same')
+      await wrapper.findComponent(ScanCaptureDock).vm.$emit('capture')
+      await flushPromises()
+      matchRef().value = null
+      await flushPromises()
+      expect(H.release).not.toHaveBeenCalled()
+    })
+  })
+
+  it('is not stopped by an old failure with no card on screen', async () => {
+    const problem = H.session.commitProblem as Ref<unknown>
+    problem.value = { code: 'failed', message: "Couldn't undo that change." }
+    useScanPreferencesStore().setHandsFree(true)
+    shallowMount(ScanView)
+    autoReady().value = true
+    await flushPromises()
+    expect(H.capture).toHaveBeenCalledOnce()
+    problem.value = null
+  })
+
+  it('stops waiting for a capture that never settles, so a link still works', async () => {
+    vi.useFakeTimers()
+    try {
+      H.capture.mockReturnValue(new Promise(() => {}))
+      useScanPreferencesStore().setHandsFree(true)
+      shallowMount(ScanView)
+      autoReady().value = true
+      await vi.advanceTimersByTimeAsync(0)
+      let left = false
+      void H.leaveGuard!().then(() => (left = true))
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(left).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(left).toBe(true)
+      expect(H.finalizeCurrent).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lets a capture in flight finish before leaving, then saves its card', async () => {
+    let finish!: (value: unknown) => void
+    H.capture.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    useScanPreferencesStore().setHandsFree(true)
+    shallowMount(ScanView)
+    autoReady().value = true
+    await flushPromises()
+
+    const leaving = H.leaveGuard!()
+    await flushPromises()
+    expect(H.finalizeCurrent).not.toHaveBeenCalled()
+    finish({ fingerprints: [], setText: '', foil: false, fresh: true })
+    await expect(leaving).resolves.toBe(true)
+    expect(H.finalizeCurrent).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ScanView controls', () => {
+  it('passes the torch and the copy offer through', async () => {
+    const offer = H.session.copyOffer as Ref<unknown>
+    offer.value = { foil: false }
+    const wrapper = shallowMount(ScanView)
+    const dock = wrapper.findComponent(ScanCaptureDock)
+    expect(dock.props('copyOffer')).toEqual({ foil: false })
+    await dock.vm.$emit('addCopy')
+    expect(H.addAnotherCopy).toHaveBeenCalledOnce()
+    await wrapper.findComponent(ScanCameraSurface).vm.$emit('toggleTorch')
+    expect(H.toggleTorch).toHaveBeenCalledOnce()
+    offer.value = null
   })
 })
 
