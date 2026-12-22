@@ -27,7 +27,8 @@ import { previewFaces } from '@/lib/playCardFaces'
 //
 // `data-play-preview` marks it as not-an-overlay for `usePlayTable`'s shortcut gate: this is a
 // picture that follows the pointer, not something that owns the screen, and gating the
-// keyboard on it would disable every shortcut whenever a card is hovered.
+// keyboard on it would disable every shortcut whenever a card is hovered. Its value `pinned` tells
+// the mobile app's back button (`native/backButton.ts`) that this one does cover the screen.
 const table = usePlayTableContext()
 
 const PREVIEW_WIDTH = 264
@@ -84,7 +85,7 @@ const oracle = computed(() =>
         :class="table.preview.value.pinned ? 'pointer-events-auto' : ''"
         :style="style"
         role="dialog"
-        data-play-preview
+        :data-play-preview="table.preview.value.pinned ? 'pinned' : ''"
         :aria-label="cardName(table.preview.value.card)"
       >
         <PlayCard

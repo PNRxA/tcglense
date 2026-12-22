@@ -12,20 +12,28 @@ import './assets/main.css'
 import 'mana-font/css/mana.css'
 import './assets/mana-font.css'
 
-import { createApp } from 'vue'
+import { createApp, type Component } from 'vue'
 import { createPinia } from 'pinia'
 import { VueQueryPlugin } from '@tanstack/vue-query'
 
 import App from './App.vue'
 import router from './router'
+import { isNativeApp } from './lib/platform'
 import { createQueryClient } from './lib/queryClient'
+import { loadBoot } from './native/load'
 
-const app = createApp(App)
+function start(root: Component) {
+  const app = createApp(root)
 
-app.use(createPinia())
-app.use(router)
-// vue-query owns server state (prices, collection, set-completion); Pinia keeps
-// owning auth/session and other client state.
-app.use(VueQueryPlugin, { queryClient: createQueryClient() })
+  app.use(createPinia())
+  app.use(router)
+  // vue-query owns server state (prices, collection, set-completion); Pinia keeps
+  // owning auth/session and other client state.
+  app.use(VueQueryPlugin, { queryClient: createQueryClient() })
 
-app.mount('#app')
+  app.mount('#app')
+}
+
+// The packaged app changes a few routes before the router starts (docs/mobile-app.md).
+if (isNativeApp()) void loadBoot().then((native) => start(native.bootNativeApp(router)))
+else start(App)
