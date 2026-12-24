@@ -16,7 +16,7 @@ import { Skeleton } from '@/components/ui/skeleton'
     </div>
     <div class="rounded-xl border p-4">
       <Skeleton class="h-5 w-40" />
-      <div class="mt-4 grid gap-x-6 gap-y-4 sm:grid-cols-2">
+      <div class="mt-4 grid gap-x-6 gap-y-4 xl:grid-cols-2">
         <div v-for="side in 2" :key="side" class="space-y-2">
           <Skeleton class="h-4 w-24" />
           <Skeleton v-for="row in 5" :key="row" class="h-14 w-full" />

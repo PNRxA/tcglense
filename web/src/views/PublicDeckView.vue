@@ -145,7 +145,7 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 py-8">
     <LoadingRow v-if="deckQuery.isPending.value" label="Loading deck…" />
     <div v-else-if="deckQuery.isError.value" class="py-20 text-center">
       <div class="bg-muted mx-auto flex size-12 items-center justify-center rounded-lg">
@@ -177,7 +177,7 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
             {{ deck.description }}
           </p>
         </div>
-        <div v-if="canAdd" class="flex shrink-0 flex-col items-end gap-1">
+        <div v-if="canAdd" class="flex flex-col items-start gap-1 sm:shrink-0 sm:items-end">
           <div class="flex flex-wrap items-center justify-end gap-2">
             <AddToCollectionButton
               v-if="deck.summary.total_cards > 0"

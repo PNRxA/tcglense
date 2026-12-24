@@ -68,7 +68,7 @@ useClampPage(page, () => ({
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 py-10">
     <PageBreadcrumbs
       :items="[
         { label: 'Cards', to: '/cards' },

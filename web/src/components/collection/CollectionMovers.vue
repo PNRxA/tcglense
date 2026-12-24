@@ -111,7 +111,7 @@ const asOfText = computed(() => {
          reduced-motion aware), so the panel doesn't jump when the data lands. -->
     <div
       v-if="query.isPending.value"
-      class="grid gap-x-6 gap-y-4 sm:grid-cols-2"
+      class="grid gap-x-6 gap-y-4 xl:grid-cols-2"
       aria-hidden="true"
     >
       <div v-for="side in 2" :key="side" class="space-y-2">

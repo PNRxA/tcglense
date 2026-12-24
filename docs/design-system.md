@@ -142,6 +142,28 @@ receipts below and an arbitrary hex could not.
   — charts are CVD-validated as a fixed set (below), which a per-user hue swap would
   silently invalidate.
 
+## Shell and layout
+
+- **Shell** (`App.vue`): a top bar that is **not** sticky, then the sidebar (`sticky top-0`,
+  232px at `lg`, a 64px icon rail between `md` and `lg`) beside the page; below `md` a fixed
+  bottom tab bar instead. Because the top bar scrolls away, a view's own `sticky top-*` is
+  measured from the viewport's top edge — don't add the bar's height to it.
+- **Viewport breakpoints are not content widths**: the page column is about 232px narrower than
+  the viewport from `lg` up (64px at `md`), so a grid that needs 1024px of room starts at `xl`.
+- **Page width** is one token, `max-w-page` (`--container-page`, 90rem), on every catalog and
+  library page wrapper: `mx-auto max-w-page px-4 …`. The API's pre-mount summary wears the same
+  wrapper (`MAIN_CLASS` in `api/src/handlers/spa/summary.rs`, whose classes must exist in the
+  built CSS). Reading, form and single-list pages take a narrower Tailwind step (`max-w-5xl`
+  and down).
+- **Bottom offset** is one variable, `--app-bottom-offset` (main.css): the tab bar's height
+  including the safe-area inset on a phone, `0px` everywhere else. Anything fixed or stuck to
+  the viewport's bottom uses `bottom-(--app-bottom-offset)`, and a full-viewport height calc
+  subtracts it. A dock that must own the thumb zone (the live scanner's) wears
+  `data-replaces-tab-bar`: the tab bar hides and the offset is 0 while it is mounted.
+- **Current page** in every nav surface is `aria-current` from `useNav().currentFor` — `page`
+  on the exact page, `true` on the destination a deeper page belongs to — styled with the
+  `aria-[current]:` variant.
+
 ## Accessibility receipts
 
 Every token pairing was checked when the values were chosen (2026-08); re-run the checks

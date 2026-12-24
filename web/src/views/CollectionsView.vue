@@ -11,7 +11,7 @@ const { data, isPending, isError } = useGamesQuery()
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-12">
+  <div class="mx-auto max-w-page px-4 py-12">
     <header class="mb-8">
       <h1 class="text-3xl font-semibold tracking-tight">Your collections</h1>
       <p class="text-muted-foreground mt-2">

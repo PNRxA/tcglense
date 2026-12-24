@@ -64,12 +64,14 @@ async function mountNav(games: Game[] = [], startAt = '/') {
   // Attach to the document so the drawer's teleported content is queryable.
   return mount(MobileNav, {
     attachTo: document.body,
+    // The trigger is the caller's (the tab bar's "More").
+    slots: { default: '<button type="button">More</button>' },
     global: { plugins: [router, [VueQueryPlugin, { queryClient }]] },
   })
 }
 
 async function openDrawer(wrapper: Awaited<ReturnType<typeof mountNav>>) {
-  await wrapper.find('button[aria-label="Open navigation menu"]').trigger('click')
+  await wrapper.find('button').trigger('click')
   await flushPromises()
 }
 
@@ -109,10 +111,12 @@ const drawerHrefs = () =>
 const scrollRegion = () => document.querySelector('nav[aria-label="Main navigation"]')!
 
 describe('MobileNav', () => {
-  it('renders an accessible hamburger trigger', async () => {
+  it('makes the slotted control an accessible dialog trigger', async () => {
     const wrapper = await mountNav()
-    const trigger = wrapper.find('button[aria-label="Open navigation menu"]')
-    expect(trigger.exists()).toBe(true)
+    const trigger = wrapper.find('button')
+    expect(trigger.text()).toBe('More')
+    expect(trigger.attributes('aria-haspopup')).toBe('dialog')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
     wrapper.unmount()
   })
 
@@ -166,9 +170,7 @@ describe('MobileNav', () => {
     expect(index.textContent?.trim()).toBe('All tools')
     // Muted only while it isn't the current page, so the active treatment's own text colour
     // is never contested by a second colour utility.
-    expect(index.classList.contains('[&:not([aria-current=page])]:text-muted-foreground')).toBe(
-      true,
-    )
+    expect(index.classList.contains('[&:not([aria-current])]:text-muted-foreground')).toBe(true)
     expect(index.classList.contains('text-muted-foreground')).toBe(false)
 
     // The all-games landings aren't rows beside the game's rows.
@@ -202,7 +204,7 @@ describe('MobileNav', () => {
   it('has no Alerts link — it moved to UserMenu', async () => {
     // The one deliberate removal in the nav consolidation: /alerts is account-scoped
     // notification *settings*, so it lives in UserMenu, which renders at every width
-    // (App.vue, outside the `lg` gate). Named failing test rather than a silent absence,
+    // (AppHeader). Named failing test rather than a silent absence,
     // because re-adding it by reflex is the likely mistake.
     const wrapper = await mountNav([MTG])
     await openDrawer(wrapper)

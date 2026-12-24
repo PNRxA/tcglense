@@ -223,7 +223,7 @@ const searchError = computed(() => searchErrorMessage(listError.value))
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 py-10">
     <RouterLink
       :to="`/cards/${game}`"
       class="text-muted-foreground hover:text-foreground mb-4 inline-flex items-center gap-1.5 text-sm"

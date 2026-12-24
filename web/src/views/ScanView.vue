@@ -221,7 +221,7 @@ async function pickByName(name: string): Promise<boolean> {
 
 <template>
   <div
-    class="mx-auto max-w-6xl px-4 pt-4 sm:pt-6 lg:pt-8"
+    class="mx-auto max-w-5xl px-4 pt-4 sm:pt-6 lg:pt-8"
     :class="isReady ? 'pb-32 lg:pb-8' : 'pb-4 sm:pb-6 lg:pb-8'"
   >
     <div class="hidden lg:block">

@@ -189,7 +189,7 @@ function copyDeckList() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-6">
+  <div class="mx-auto max-w-page px-4 py-6">
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"
       class="mx-auto max-w-md py-16 text-center"

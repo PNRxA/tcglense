@@ -33,7 +33,7 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
       </span>
     </h2>
     <p class="text-muted-foreground mb-4 text-xs">Other sealed products that contain this item.</p>
-    <ul class="grid gap-2 sm:grid-cols-2">
+    <ul class="grid gap-2 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2">
       <li v-for="row in rows" :key="row.product.id">
         <a
           :href="hrefFor('product', game, row.product.id)"

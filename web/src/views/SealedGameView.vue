@@ -67,7 +67,7 @@ const { filter, trimmedFilter, filtering, filteredSets, catalogSetByCode, sectio
 </script>
 
 <template>
-  <div v-if="!redirecting" class="mx-auto max-w-6xl px-4 py-10">
+  <div v-if="!redirecting" class="mx-auto max-w-page px-4 py-10">
     <PageBreadcrumbs :items="[{ label: 'Sealed', to: '/sealed' }, { label: gameName }]" />
 
     <header class="mb-4">

@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, defineComponent, h, onMounted, ref, watch } from 'vue'
-import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import AppFooter from '@/components/AppFooter.vue'
+import AppHeader from '@/components/AppHeader.vue'
+import AppSidebar from '@/components/AppSidebar.vue'
+import AppTabBar from '@/components/AppTabBar.vue'
+import LibraryTabs from '@/components/LibraryTabs.vue'
 import MaintenanceMode from '@/components/MaintenanceMode.vue'
-import MainNav from '@/components/MainNav.vue'
-import MobileNav from '@/components/MobileNav.vue'
 import NavigationProgressBar from '@/components/NavigationProgressBar.vue'
-import ThemeToggle from '@/components/ThemeToggle.vue'
-import CurrencyMenu from '@/components/CurrencyMenu.vue'
-import UserMenu from '@/components/UserMenu.vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { loadCardDetailDialog } from '@/components/cards/detailDialogLoader'
 import { loadProductDetailDialog } from '@/components/products/detailDialogLoader'
@@ -33,7 +32,7 @@ useAccentStore()
 const route = useRoute()
 const router = useRouter()
 // The play table owns the whole viewport (`PlayRoomView` mounts it `fixed inset-0`), so the
-// shell's header and footer come out of the document while a game is on screen — otherwise
+// shell's bars, sidebar and footer come out of the document while a game is on screen — otherwise
 // the footer keeps the page scrollable underneath a table that cannot be scrolled to.
 const playRoom = usePlayRoomStore()
 const tableFullscreen = computed(() => route.name === 'play-room' && playRoom.hasTable)
@@ -122,49 +121,33 @@ onMounted(() => {
        turning this root into a scroll container: `overflow-x: hidden` forces the computed
        `overflow-y` to `auto`, which silently breaks every descendant `position: sticky`
        (the /docs Scalar sidebar scrolled away with the page). `clip` leaves overflow-y
-       `visible`, so the page scrolls the document and sticky works. -->
-  <div class="bg-background text-foreground flex min-h-screen flex-col overflow-x-clip">
+       `visible`, so the page scrolls the document and sticky works.
+       The bottom padding is the phone tab bar's height (0 without one), so the end of the page
+       clears it. -->
+  <div
+    class="bg-background text-foreground flex min-h-screen flex-col overflow-x-clip pb-(--app-bottom-offset)"
+  >
     <MaintenanceMode v-if="maintenanceMode" />
     <template v-else>
       <!-- Top-of-page navigation progress bar, shown only when a route change runs long. -->
       <NavigationProgressBar />
-      <header v-if="!tableFullscreen" class="border-b">
-        <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4">
-          <div class="flex min-w-0 items-center gap-1">
-            <!-- Below lg the nav items don't fit alongside the brand and display/account
-               controls, so they collapse into MobileNav's hamburger. The brand
-               itself is fixed-width and never truncates. The lg:hidden lives on this
-               wrapper, not on <MobileNav>: reka's Sheet (Dialog) root is renderless, so a
-               class set on the component is dropped and the hamburger would never hide —
-               it would double up with MainNav from lg up. -->
-            <div class="lg:hidden">
-              <MobileNav />
-            </div>
-            <RouterLink
-              to="/"
-              class="font-heading shrink-0 text-lg font-bold tracking-tight whitespace-nowrap"
-              >TCG<span class="text-primary">Lense</span></RouterLink
-            >
-            <!-- MainNav renders its own <nav> landmark (reka NavigationMenu), so this is a div.
-               Both dropdowns live under one NavigationMenu so the swipe/fade motion plays
-               when moving between them. Hidden below lg in favour of MobileNav. -->
-            <div class="ml-3 hidden lg:block">
-              <MainNav />
-            </div>
-          </div>
-          <div class="flex shrink-0 items-center gap-1">
-            <ThemeToggle />
-            <CurrencyMenu />
-            <UserMenu />
-          </div>
+      <AppHeader v-if="!tableFullscreen" />
+      <div class="flex flex-1">
+        <!-- From md the sidebar (an icon rail until lg); below it the tab bar at the end. -->
+        <AppSidebar v-if="!tableFullscreen" />
+        <!-- min-w-0: a wide child (a table, a chart) scrolls in its own box instead of pushing
+             the column wider than the space beside the sidebar. -->
+        <div class="flex min-w-0 flex-1 flex-col">
+          <LibraryTabs v-if="!tableFullscreen" />
+          <main class="flex-1">
+            <RouterView />
+          </main>
+          <!-- Site-wide footer (data-source credits, GitHub, Terms/Privacy, WotC disclaimer).
+               The flex-1 main above pins it to the viewport bottom on short pages. -->
+          <AppFooter v-if="!tableFullscreen" />
         </div>
-      </header>
-      <main class="flex-1">
-        <RouterView />
-      </main>
-      <!-- Site-wide footer (data-source credits, GitHub, Terms/Privacy, WotC disclaimer). The
-         flex-1 main above pins it to the viewport bottom on short pages. -->
-      <AppFooter v-if="!tableFullscreen" />
+      </div>
+      <AppTabBar v-if="!tableFullscreen" />
       <!-- URL-driven detail modals for card and sealed-product browse grids. Each remains
          mounted after its first load so reopening is instant; ProductTile/CardTile remove
          the opposite key when transitioning between the two surfaces. -->

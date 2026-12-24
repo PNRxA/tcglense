@@ -95,7 +95,7 @@ const guideStyle = computed(() => {
 const surfaceStyle = computed<Record<string, string>>(() => {
   const aspect = videoAspect.value
   const widthForHeightBudget = (rem: number) =>
-    `calc(${(aspect * 100).toFixed(4)}dvh - ${(aspect * rem).toFixed(4)}rem)`
+    `calc(${(aspect * 100).toFixed(4)}dvh - ${(aspect * rem).toFixed(4)}rem - ${aspect.toFixed(4)} * var(--app-bottom-offset))`
   return {
     aspectRatio: String(aspect),
     '--scan-mobile-width': widthForHeightBudget(15.5),

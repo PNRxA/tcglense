@@ -27,7 +27,7 @@ const span = computed(() => yearSpan(timeline.value?.years ?? []))
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 py-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="page" />
 
     <StatsUnknownGame v-if="unknownGame" :game="game" />

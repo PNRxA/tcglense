@@ -19,6 +19,7 @@ vi.mock('@/lib/api', async (importOriginal) => ({
 import App from '../App.vue'
 import { announceMaintenance } from '@/lib/maintenance'
 import { useAuthStore } from '@/stores/auth'
+import { usePlayRoomStore } from '@/stores/playRoom'
 
 function makeRouter() {
   return createRouter({
@@ -65,7 +66,7 @@ describe('App', () => {
     wrapper.unmount()
   })
 
-  it('keeps the compact navigation through medium-width screens', async () => {
+  it('swaps the sidebar for the tab bar below md, never showing both', async () => {
     const router = makeRouter()
     router.push('/')
     await router.isReady()
@@ -76,13 +77,38 @@ describe('App', () => {
       },
     })
 
-    const mobileNav = wrapper.get('button[aria-label="Open navigation menu"]').element.parentElement
-    const mainNav = wrapper.get('a[href="/docs"]').element.closest('.ml-3')
-    expect(mobileNav?.classList.contains('lg:hidden')).toBe(true)
-    expect(mobileNav?.classList.contains('md:hidden')).toBe(false)
-    expect(mainNav?.classList.contains('hidden')).toBe(true)
-    expect(mainNav?.classList.contains('lg:block')).toBe(true)
-    expect(mainNav?.classList.contains('md:block')).toBe(false)
+    const sidebar = wrapper.get('nav[aria-label="Main navigation"]').element.parentElement!
+    expect([...sidebar.classList]).toEqual(expect.arrayContaining(['hidden', 'md:block']))
+    const tabBar = wrapper.get('[data-app-tab-bar]')
+    expect(tabBar.classes()).toContain('md:hidden')
+    expect(tabBar.classes()).not.toContain('hidden')
+    wrapper.unmount()
+  })
+
+  it('hides every bar while a game is on the full-screen table', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/table', name: 'play-room', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/table')
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = mount(App, {
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+    })
+    // The room's lobby keeps the chrome; only the table takes the viewport.
+    expect(wrapper.find('[data-app-tab-bar]').exists()).toBe(true)
+
+    vi.spyOn(usePlayRoomStore(), 'hasTable', 'get').mockReturnValue(true)
+    await router.push('/')
+    await router.push('/table')
+    for (const chrome of ['header', 'footer', 'nav', '[data-app-tab-bar]']) {
+      expect(wrapper.find(chrome).exists()).toBe(false)
+    }
     wrapper.unmount()
   })
 

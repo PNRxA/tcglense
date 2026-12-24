@@ -35,7 +35,7 @@ const warm = (to: string) => prefetchRouteChunks(router, to)
 
 <template>
   <footer class="border-t">
-    <div class="mx-auto max-w-6xl px-4 py-10">
+    <div class="mx-auto max-w-page px-4 py-10">
       <!-- Tier 1: link columns. Col 1 is the brand; cols 2–4 sit inside one Footer nav
            landmark (display:contents so the 4-col grid still lays them out). -->
       <div class="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">

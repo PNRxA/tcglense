@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Menu } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,15 +12,15 @@ import {
 } from '@/components/ui/sheet'
 import ToolStageChip from '@/components/tools/ToolStageChip.vue'
 import { useNav } from '@/composables/useNav'
-import { groupWarmTargets } from '@/lib/nav'
+import { SCAN_ID, groupWarmTargets } from '@/lib/nav'
 import { prefetchRouteChunks } from '@/lib/prefetch'
 
-// The mobile counterpart to MainNav: the top bar's dropdowns don't fit alongside the
-// brand + theme + account controls at narrow widths, so below `lg` they collapse into
-// this hamburger, which opens a left Sheet drawer (reka Dialog underneath).
+// The phone's full navigation: a left Sheet drawer (reka Dialog underneath) holding every
+// destination, opened by the tab bar's "More" — the trigger is this component's default slot,
+// so the drawer doesn't care what opens it. From `md` up the sidebar lists the same tree.
 //
 // The drawer renders `useNav().roots` — the SAME registry (`lib/nav.ts`), in the same
-// order, as the desktop nav and the footer's Product column. That is the whole point:
+// order, as the sidebar and the footer's Product column. That is the whole point:
 // this file used to hand-write its own section list, which is how Decks, the Keyword
 // glossary and Tools each reached one nav and not the others. Nothing here is keyed on a
 // path or a label; the only id the template knows is the sanctioned `scan` promotion
@@ -37,7 +36,7 @@ import { prefetchRouteChunks } from '@/lib/prefetch'
 // and middle-click-friendly. Unlike a DropdownMenu, a dialog does NOT auto-close when a
 // link inside it is activated, so close-on-navigate is hand-wired (the delegated click
 // handler + route watcher below).
-const { roots } = useNav()
+const { roots, currentFor } = useNav()
 
 // The scrolling region is every group of every menu root, flattened in registry order:
 // Catalog, Your library, Tools. Groups are rendered generically — a new item, group or
@@ -51,7 +50,6 @@ const zones = computed(() =>
 // Keyed on the stable `id` — not its path, not its label — and rendered ONCE. If this ever
 // looks like an omission, it isn't: the row below the fold and the button are the same
 // registry entry, so don't "fix" it by adding a duplicate row.
-const SCAN_ID = 'scan'
 // It has no per-game rows, so it always comes back as a standalone item.
 const scan = computed(() =>
   zones.value.flatMap((zone) => zone.standalone).find((item) => item.id === SCAN_ID),
@@ -65,7 +63,7 @@ const bareLink = computed(
   () => roots.value.flatMap((root) => (root.kind === 'link' ? [root.item] : []))[0],
 )
 
-// Touch has no hover, so warm every nav destination's JS chunk when the hamburger opens
+// Touch has no hover, so warm every nav destination's JS chunk when the drawer opens
 // (see lib/prefetch.ts — chunks only, never data/images). The tap-to-tap gap covers the
 // fetch. The list is DERIVED from the same resolved tree the template renders
 // (`groupWarmTargets` flattens every section row + standalone landing — Scan's included,
@@ -117,11 +115,12 @@ const gameHeadingClass = 'pl-12 pr-4 pb-0.5 text-xs text-muted-foreground'
 // min-h + leading-snug, never truncate.
 const rowLinkClass =
   'flex min-h-11 items-center gap-3 px-4 py-2 text-[15px] font-medium leading-snug ' +
-  `hover:bg-accent/50 active:bg-accent transition-colors ${focusRing}`
+  'hover:bg-accent/50 active:bg-accent transition-colors ' +
+  `aria-[current]:bg-accent aria-[current]:text-accent-foreground ${focusRing}`
 // The "…and the rest" row is muted, but only while it is not the current page: the active
 // treatment sets its own text colour, and two colour utilities on one element are settled by
 // stylesheet order, not by which was added last.
-const indexRowClass = '[&:not([aria-current=page])]:text-muted-foreground'
+const indexRowClass = '[&:not([aria-current])]:text-muted-foreground'
 // px-3 matches the Scan button's has-[>svg]:px-3 content inset so the two rows share a
 // left edge; mx-0.5 on the icon centers the 16px glyph in the button icon's 20px column.
 const docsLinkClass =
@@ -134,11 +133,9 @@ const docsLinkClass =
        any tap can land — not on the trigger or content. -->
   <Sheet v-model:open="open" @update:open="warmAll">
     <SheetTrigger as-child>
-      <Button variant="ghost" size="icon" aria-label="Open navigation menu">
-        <Menu />
-      </Button>
+      <slot />
     </SheetTrigger>
-    <!-- Full-height left drawer (matches the hamburger's corner); the 85vw cap keeps a
+    <!-- Full-height left drawer; the 85vw cap keeps a
          visible strip of dimmed page as the tap-to-dismiss affordance. p-0/gap-0 strip
          the default padding so the nav rows can be full-bleed tap strips. -->
     <SheetContent side="left" class="flex w-80 max-w-[85vw] flex-col gap-0 p-0">
@@ -165,8 +162,7 @@ const docsLinkClass =
           <!-- One section per game, named once. The heading is a plain label (there is no
                per-game hub to link it to) and labels the list beneath it, so SRs announce
                e.g. "Magic: The Gathering, list, 8 items". No trailing chevron: every row is
-               a link and there is no drill-in to signal. vue-router stamps
-               aria-current="page" on the exact-active anchor automatically. -->
+               a link and there is no drill-in to signal. -->
           <div
             v-for="(section, j) in zone.sections"
             :key="section.game.id"
@@ -180,7 +176,7 @@ const docsLinkClass =
                 <RouterLink
                   :to="link.to"
                   :class="[rowLinkClass, link.kind === 'index' ? indexRowClass : '']"
-                  exact-active-class="bg-accent text-accent-foreground"
+                  :aria-current="currentFor(link.to)"
                 >
                   <component
                     :is="link.icon"
@@ -203,7 +199,7 @@ const docsLinkClass =
                 <RouterLink
                   :to="item.landing"
                   :class="rowLinkClass"
-                  exact-active-class="bg-accent text-accent-foreground"
+                  :aria-current="currentFor(item.landing)"
                 >
                   <component :is="item.icon" class="size-5 shrink-0" aria-hidden="true" />
                   {{ item.label }}

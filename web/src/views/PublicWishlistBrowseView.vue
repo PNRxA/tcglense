@@ -124,7 +124,7 @@ const notFound = computed(() => summaryQuery.isError.value)
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 py-10">
     <div v-if="notFound" class="py-20 text-center">
       <h1 class="text-2xl font-semibold tracking-tight">Wish list not found</h1>
       <p class="text-muted-foreground mt-2">This wish list is private or doesn't exist.</p>

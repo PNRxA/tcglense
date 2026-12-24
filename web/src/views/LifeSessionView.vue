@@ -240,7 +240,7 @@ const finishedDuration = computed(() =>
     :class="
       focused
         ? 'bg-background fixed inset-0 z-50 flex flex-col'
-        : 'mx-auto flex max-w-6xl flex-col px-4 py-6'
+        : 'mx-auto flex max-w-page flex-col px-4 py-6'
     "
   >
     <PageBreadcrumbs v-if="!focused" :items="crumbs" />

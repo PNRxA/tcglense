@@ -262,7 +262,7 @@ const rowLinkClass =
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 pt-14 pb-20 sm:pt-20">
+  <div class="mx-auto max-w-page px-4 pt-14 pb-20 sm:pt-20">
     <!-- Universal search: its own section, front and centre above the hero — the fastest way
          off the homepage to the thing you came for. One box across cards, sets, sealed
          products, precons and keywords, plus your own decks once signed in. It is set at hero scale

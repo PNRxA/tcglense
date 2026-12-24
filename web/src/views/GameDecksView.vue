@@ -238,7 +238,7 @@ function removeFolder(folderId: number, name: string) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 py-8">
     <!-- Signed-out: prompt in place rather than bouncing to /login. -->
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"

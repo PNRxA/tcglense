@@ -73,7 +73,7 @@ function kindLink(target: TagBrowseKind) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-4xl px-4 py-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="header">
       <template #actions>
         <nav class="inline-flex rounded-lg border p-0.5" aria-label="Tag vocabulary">

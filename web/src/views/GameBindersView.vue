@@ -64,7 +64,7 @@ async function createBinder(values: BinderFormValues, request?: ImportBinderRequ
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 py-8">
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"
       class="mx-auto max-w-md py-16 text-center"

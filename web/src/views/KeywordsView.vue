@@ -62,7 +62,7 @@ watch(
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-12">
+  <div class="mx-auto max-w-page px-4 py-12">
     <PageBreadcrumbs :items="crumbs" />
     <header class="mb-6">
       <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} keywords</h1>
