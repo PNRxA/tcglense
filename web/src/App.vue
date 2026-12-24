@@ -16,6 +16,7 @@ import { useMaintenanceMode } from '@/composables/useMaintenanceMode'
 import { scheduleIdleWarm } from '@/lib/prefetch'
 import { useAccentStore } from '@/stores/accent'
 import { usePlayRoomStore } from '@/stores/playRoom'
+import { useShellStore } from '@/stores/shell'
 
 // Session restore happens once in the router guard (see router/index.ts).
 
@@ -31,11 +32,14 @@ useAccentStore()
 
 const route = useRoute()
 const router = useRouter()
-// The play table owns the whole viewport (`PlayRoomView` mounts it `fixed inset-0`), so the
-// shell's bars, sidebar and footer come out of the document while a game is on screen — otherwise
+// The play table and a life game in focus mode own the whole viewport (`fixed inset-0`), so the
+// shell's bars, sidebar and footer come out of the document while one is on screen — otherwise
 // the footer keeps the page scrollable underneath a table that cannot be scrolled to.
 const playRoom = usePlayRoomStore()
-const tableFullscreen = computed(() => route.name === 'play-room' && playRoom.hasTable)
+const shell = useShellStore()
+const chromeHidden = computed(
+  () => (route.name === 'play-room' && playRoom.hasTable) || shell.fullViewport,
+)
 
 // Instant feedback for a click that races a chunk warm: a bare fixed backdrop with a
 // card- or product-shaped skeleton. Self-contained (no reka) so it needs nothing from the
@@ -131,23 +135,23 @@ onMounted(() => {
     <template v-else>
       <!-- Top-of-page navigation progress bar, shown only when a route change runs long. -->
       <NavigationProgressBar />
-      <AppHeader v-if="!tableFullscreen" />
+      <AppHeader v-if="!chromeHidden" />
       <div class="flex flex-1">
         <!-- From md the sidebar (an icon rail until lg); below it the tab bar at the end. -->
-        <AppSidebar v-if="!tableFullscreen" />
+        <AppSidebar v-if="!chromeHidden" />
         <!-- min-w-0: a wide child (a table, a chart) scrolls in its own box instead of pushing
              the column wider than the space beside the sidebar. -->
         <div class="flex min-w-0 flex-1 flex-col">
-          <LibraryTabs v-if="!tableFullscreen" />
+          <LibraryTabs v-if="!chromeHidden" />
           <main class="flex-1">
             <RouterView />
           </main>
           <!-- Site-wide footer (data-source credits, GitHub, Terms/Privacy, WotC disclaimer).
                The flex-1 main above pins it to the viewport bottom on short pages. -->
-          <AppFooter v-if="!tableFullscreen" />
+          <AppFooter v-if="!chromeHidden" />
         </div>
       </div>
-      <AppTabBar v-if="!tableFullscreen" />
+      <AppTabBar v-if="!chromeHidden" />
       <!-- URL-driven detail modals for card and sealed-product browse grids. Each remains
          mounted after its first load so reopening is instant; ProductTile/CardTile remove
          the opposite key when transitioning between the two surfaces. -->

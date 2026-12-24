@@ -36,8 +36,11 @@ const props = withDefaults(
     // pager over local state (a sealed product's per-section pages) MUST pass `false`: its
     // page isn't URL-addressable, so a link would lie. Without a router it stays buttons.
     linked?: boolean
+    // The small form for a page's count row: "Page 1 of 3" then two icon buttons, named for
+    // assistive tech. Same links, same behaviour.
+    compact?: boolean
   }>(),
-  { linked: true },
+  { linked: true, compact: false },
 )
 
 const totalPages = computed(() => Math.max(1, Math.ceil(props.total / props.pageSize)))
@@ -91,16 +94,26 @@ function prefersReducedMotion(): boolean {
 // A disabled link has no `disabled` attribute to hook the button's `disabled:` styles on, so
 // the same look rides `aria-disabled` instead.
 const LINK_DISABLED_CLASS = 'aria-disabled:pointer-events-none aria-disabled:opacity-50'
+// A full touch target on a phone.
+const COMPACT_CLASS = 'max-md:size-11'
 </script>
 
 <template>
-  <div v-if="totalPages > 1" class="flex items-center justify-center gap-4">
+  <div
+    v-if="totalPages > 1"
+    class="flex items-center"
+    :class="compact ? 'gap-2' : 'justify-center gap-4'"
+  >
+    <span v-if="compact" class="text-muted-foreground mr-1 text-sm tabular-nums">
+      Page {{ page }} of {{ totalPages }}
+    </span>
     <Button
       v-if="linked"
       as="a"
       variant="outline"
-      size="sm"
-      :class="LINK_DISABLED_CLASS"
+      :size="compact ? 'icon-sm' : 'sm'"
+      :class="[LINK_DISABLED_CLASS, compact && COMPACT_CLASS]"
+      :aria-label="compact ? 'Previous page' : undefined"
       :href="prevHref"
       :rel="prevHref ? 'prev' : undefined"
       :role="prevDisabled ? 'link' : undefined"
@@ -109,34 +122,51 @@ const LINK_DISABLED_CLASS = 'aria-disabled:pointer-events-none aria-disabled:opa
     >
       <Loader2 v-if="loading" class="animate-spin" />
       <ChevronLeft v-else />
-      Prev
+      <template v-if="!compact">Prev</template>
     </Button>
-    <Button v-else variant="outline" size="sm" :disabled="prevDisabled" @click="go(page - 1)">
+    <Button
+      v-else
+      variant="outline"
+      :size="compact ? 'icon-sm' : 'sm'"
+      :class="compact && COMPACT_CLASS"
+      :aria-label="compact ? 'Previous page' : undefined"
+      :disabled="prevDisabled"
+      @click="go(page - 1)"
+    >
       <Loader2 v-if="loading" class="animate-spin" />
       <ChevronLeft v-else />
-      Prev
+      <template v-if="!compact">Prev</template>
     </Button>
-    <span class="text-muted-foreground text-sm tabular-nums">
+    <span v-if="!compact" class="text-muted-foreground text-sm tabular-nums">
       Page {{ page }} of {{ totalPages }}
     </span>
     <Button
       v-if="linked"
       as="a"
       variant="outline"
-      size="sm"
-      :class="LINK_DISABLED_CLASS"
+      :size="compact ? 'icon-sm' : 'sm'"
+      :class="[LINK_DISABLED_CLASS, compact && COMPACT_CLASS]"
+      :aria-label="compact ? 'Next page' : undefined"
       :href="nextHref"
       :rel="nextHref ? 'next' : undefined"
       :role="nextDisabled ? 'link' : undefined"
       :aria-disabled="nextDisabled ? 'true' : undefined"
       @click="onLinkClick($event, page + 1, nextDisabled)"
     >
-      Next
+      <template v-if="!compact">Next</template>
       <Loader2 v-if="loading" class="animate-spin" />
       <ChevronRight v-else />
     </Button>
-    <Button v-else variant="outline" size="sm" :disabled="nextDisabled" @click="go(page + 1)">
-      Next
+    <Button
+      v-else
+      variant="outline"
+      :size="compact ? 'icon-sm' : 'sm'"
+      :class="compact && COMPACT_CLASS"
+      :aria-label="compact ? 'Next page' : undefined"
+      :disabled="nextDisabled"
+      @click="go(page + 1)"
+    >
+      <template v-if="!compact">Next</template>
       <Loader2 v-if="loading" class="animate-spin" />
       <ChevronRight v-else />
     </Button>

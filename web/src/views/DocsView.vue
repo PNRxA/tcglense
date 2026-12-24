@@ -66,6 +66,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* Scalar's own sidebar stands beside the site's, so it is narrower than its 288px default: the two
+   together must leave a readable column on a laptop. */
+.docs-page {
+  --scalar-sidebar-width: 15rem;
+}
+
 /* Let Scalar own the full content width of the page (the app shell's <main> is
    full-bleed); the component brings its own sidebar + scrolling. */
 .docs-page :deep(.scalar-app) {

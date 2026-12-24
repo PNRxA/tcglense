@@ -20,6 +20,7 @@ import App from '../App.vue'
 import { announceMaintenance } from '@/lib/maintenance'
 import { useAuthStore } from '@/stores/auth'
 import { usePlayRoomStore } from '@/stores/playRoom'
+import { useShellStore } from '@/stores/shell'
 
 function makeRouter() {
   return createRouter({
@@ -109,6 +110,27 @@ describe('App', () => {
     for (const chrome of ['header', 'footer', 'nav', '[data-app-tab-bar]']) {
       expect(wrapper.find(chrome).exists()).toBe(false)
     }
+    wrapper.unmount()
+  })
+
+  it('hides every bar while a page holds the full viewport, and brings them back', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = makeRouter()
+    await router.push('/')
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = mount(App, {
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+    })
+    const chrome = ['header', 'footer', 'nav', '[data-app-tab-bar]']
+
+    useShellStore().claim()
+    await nextTick()
+    for (const part of chrome) expect(wrapper.find(part).exists()).toBe(false)
+
+    useShellStore().release()
+    await nextTick()
+    for (const part of chrome) expect(wrapper.find(part).exists()).toBe(true)
     wrapper.unmount()
   })
 

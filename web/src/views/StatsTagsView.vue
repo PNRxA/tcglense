@@ -73,7 +73,7 @@ function kindLink(target: TagBrowseKind) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="header">
       <template #actions>
         <nav class="inline-flex rounded-lg border p-0.5" aria-label="Tag vocabulary">
@@ -100,7 +100,7 @@ function kindLink(target: TagBrowseKind) {
       <div ref="resultsTop" class="mb-4 flex scroll-mt-20 flex-wrap items-center gap-3">
         <CardSearchBox
           v-model="searchInput"
-          class="min-w-0 flex-1 basis-56"
+          class="min-w-0 flex-1 basis-56 sm:max-w-md"
           :placeholder="`Search ${copy.noun}s, ${copy.placeholder}`"
           :aria-label="`Search ${copy.noun}s`"
         />
@@ -145,15 +145,22 @@ function kindLink(target: TagBrowseKind) {
         <p class="text-muted-foreground mb-2 text-sm" data-test="tags-total">
           {{ totalLabel(kind, total) }}<template v-if="q"> matching “{{ q }}”</template>
         </p>
+        <!-- Every cell draws its own right and bottom rule, pulled under the frame at the edges,
+          so a part-filled last row still reads as one table. -->
         <ul
-          class="bg-card divide-y rounded-xl border shadow-sm transition-opacity"
+          class="bg-card grid overflow-hidden rounded-xl border shadow-sm transition-opacity md:grid-cols-2 2xl:grid-cols-3"
           :class="read.isPlaceholderData.value ? 'opacity-60' : ''"
           :aria-busy="read.isPlaceholderData.value"
         >
-          <li v-for="tag in result.data" :key="tag.slug" :data-tag="tag.slug">
+          <li
+            v-for="tag in result.data"
+            :key="tag.slug"
+            :data-tag="tag.slug"
+            class="-mr-px -mb-px min-w-0 border-r border-b"
+          >
             <RouterLink
               :to="tagSearchLocation(game, tagKindFor(kind), tag.slug)"
-              class="group hover:bg-muted/50 flex items-center gap-4 px-4 py-2.5"
+              class="group hover:bg-muted/50 flex h-full items-center gap-4 px-4 py-2.5 -outline-offset-2"
             >
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-sm font-medium group-hover:underline">

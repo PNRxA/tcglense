@@ -127,7 +127,7 @@ function syncVideoAspect() {
 <template>
   <div
     data-testid="scan-camera"
-    class="scan-camera-surface bg-muted relative mx-auto max-w-full overflow-hidden rounded-xl border"
+    class="scan-camera-surface bg-muted relative mx-auto max-w-full lg:mx-0 overflow-hidden rounded-xl border"
     :class="{ 'scan-camera-surface--active': isReady }"
     :style="surfaceStyle"
     :aria-busy="processing || undefined"

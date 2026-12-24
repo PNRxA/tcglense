@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import BrowseHeader from '@/components/cards/BrowseHeader.vue'
 import CardSearchBox from '@/components/cards/CardSearchBox.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import StickySearchBar from '@/components/cards/StickySearchBar.vue'
@@ -62,32 +63,28 @@ watch(
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-12">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="crumbs" />
-    <header class="mb-6">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} keywords</h1>
-      <!-- The count only appears once the glossary lands — a placeholder "0 keyword
-        abilities" is worse than no number at all. The `, explained.` is hugged onto the
-        branches so it doesn't render with a space before the comma. -->
-      <p v-if="total" class="text-muted-foreground mt-2">
+    <!-- The count only appears once the glossary lands — a placeholder "0 keyword abilities" is
+      worse than no number at all. -->
+    <BrowseHeader :title="`${gameName} keywords`">
+      <template v-if="total">
         {{ total }} keyword abilities, actions and ability words, explained.
-      </p>
-      <p v-else class="text-muted-foreground mt-2">
-        Every keyword ability, action and ability word, explained.
-      </p>
-    </header>
+      </template>
+      <template v-else>Every keyword ability, action and ability word, explained.</template>
+    </BrowseHeader>
 
-    <StickySearchBar class="mb-6 flex flex-wrap items-center gap-3">
+    <StickySearchBar class="mb-3 flex flex-wrap items-center gap-3 sm:flex-nowrap">
       <CardSearchBox
         v-model="filter"
         placeholder="Filter keywords…"
         aria-label="Filter keywords by name or rules text"
         class="w-full sm:w-64"
       />
-      <KeywordKindTabs v-model="kind" :counts="kindCounts" />
+      <KeywordKindTabs class="sm:shrink-0" v-model="kind" :counts="kindCounts" />
     </StickySearchBar>
 
-    <KeywordLetterNav v-if="!filtering" :letters="letters" class="mb-6" />
+    <KeywordLetterNav v-if="!filtering" :letters="letters" class="mb-4" />
 
     <LoadingRow v-if="query.isPending.value" label="Loading keywords…" />
     <p v-else-if="query.isError.value" class="text-destructive py-12">
@@ -100,7 +97,7 @@ watch(
       No keywords match “{{ filter }}”.
     </p>
 
-    <div v-else class="space-y-10">
+    <div v-else class="space-y-8">
       <!-- `content-visibility` keeps the ~350-tile single page cheap to render; the
         scroll margin stops a jump landing under the sticky filter bar. -->
       <section
@@ -117,7 +114,7 @@ watch(
           <h2 class="text-lg font-semibold">{{ section.letter }}</h2>
           <span class="text-muted-foreground text-xs tabular-nums">{{ section.group.length }}</span>
         </div>
-        <ul class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           <li v-for="entry in section.group" :key="entry.slug">
             <KeywordIndexEntry :game="game" :entry="entry" />
           </li>

@@ -32,7 +32,7 @@ const unavailable = computed(() =>
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="page" />
 
     <StatsUnknownGame v-if="unknownGame" :game="game" />
@@ -49,7 +49,7 @@ const unavailable = computed(() =>
       >
         The catalog has no cards to rank yet; the records fill in once it does.
       </StatsEmptyState>
-      <div v-else class="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
+      <div v-else class="grid gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <RecordCard
           v-for="record in records.records"
           :key="record.key"

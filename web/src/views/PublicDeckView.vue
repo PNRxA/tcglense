@@ -145,7 +145,7 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <LoadingRow v-if="deckQuery.isPending.value" label="Loading deck…" />
     <div v-else-if="deckQuery.isError.value" class="py-20 text-center">
       <div class="bg-muted mx-auto flex size-12 items-center justify-center rounded-lg">
@@ -218,56 +218,63 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
       >
         <!-- Is this deck legal in its format? (issue #557) — the server's verdict (#596), so
         it lands after the deck itself; the owner view says the same while it's in flight. -->
-        <p v-if="legalityQuery.isPending.value" class="text-muted-foreground mb-4 text-sm">
+        <p
+          v-if="legalityQuery.isPending.value"
+          class="text-muted-foreground col-span-full mb-4 text-sm"
+        >
           <UpdatingCue label="Checking format legality…" />
         </p>
-        <DeckLegalityBanner v-else-if="legality" :legality="legality" class="mb-4" />
+        <DeckLegalityBanner v-else-if="legality" :legality="legality" class="col-span-full mb-4" />
 
-        <!-- Estimated Commander bracket, mirroring the owner view: the same server read, so a
+        <div>
+          <!-- Estimated Commander bracket, mirroring the owner view: the same server read, so a
         shared deck and its owner's copy can't disagree about its power level either. -->
-        <DeckBracket
-          v-if="deck.summary.total_cards > 0"
-          :game="deck.game"
-          :deck-id="deck.id"
-          :format="deck.format"
-          :handle="handle"
-        />
+          <DeckBracket
+            v-if="deck.summary.total_cards > 0"
+            :game="deck.game"
+            :deck-id="deck.id"
+            :format="deck.format"
+            :handle="handle"
+          />
 
-        <DeckStats
-          :game="deck.game"
-          :deck-id="deck.id"
-          :sections="deck.sections"
-          :handle="handle"
-        />
+          <DeckStats
+            :game="deck.game"
+            :deck-id="deck.id"
+            :sections="deck.sections"
+            :handle="handle"
+          />
 
-        <DeckRoles
-          v-model:role="filterRole"
-          :game="deck.game"
-          :roles="roles"
-          :pending="rolesQuery.isPending.value"
-          :failed="rolesQuery.isLoadingError.value"
-          :stale="rolesQuery.isRefetchError.value"
-        />
+          <DeckRoles
+            v-model:role="filterRole"
+            :game="deck.game"
+            :roles="roles"
+            :pending="rolesQuery.isPending.value"
+            :failed="rolesQuery.isLoadingError.value"
+            :stale="rolesQuery.isRefetchError.value"
+          />
+        </div>
 
-        <!-- The mana base, mirroring the owner view through the same server read (issue #670). -->
-        <DeckMana
-          v-if="deck.summary.total_cards > 0"
-          :game="deck.game"
-          :deck-id="deck.id"
-          :handle="handle"
-        />
+        <div>
+          <!-- The mana base, mirroring the owner view through the same server read (issue #670). -->
+          <DeckMana
+            v-if="deck.summary.total_cards > 0"
+            :game="deck.game"
+            :deck-id="deck.id"
+            :handle="handle"
+          />
 
-        <!-- The same money breakdown the owner sees, read-only: which cards cost what, and
+          <!-- The same money breakdown the owner sees, read-only: which cards cost what, and
         what the list would cost at the cheapest printings (issue #672). -->
-        <DeckPricing
-          v-if="deck.summary.total_cards > 0"
-          :game="deck.game"
-          :deck-id="deck.id"
-          :handle="handle"
-        />
+          <DeckPricing
+            v-if="deck.summary.total_cards > 0"
+            :game="deck.game"
+            :deck-id="deck.id"
+            :handle="handle"
+          />
 
-        <!-- Goldfish a sample hand from the shared deck (issue #596). -->
-        <DeckGoldfish :game="deck.game" :deck-id="deck.id" :handle="handle" />
+          <!-- Goldfish a sample hand from the shared deck (issue #596). -->
+          <DeckGoldfish :game="deck.game" :deck-id="deck.id" :handle="handle" />
+        </div>
       </DeckOverview>
 
       <!-- Card list controls (issue #562), mirroring the owner view: client-side text +
@@ -275,7 +282,7 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
       <div v-if="allCards.length > 0" class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
         <CardSearchBox
           v-model="filterQuery"
-          class="w-full sm:w-60"
+          class="w-full sm:w-60 lg:w-44 xl:w-60"
           placeholder="Filter cards…"
           aria-label="Filter cards by name, type, text, set, number, rarity, or language"
         />
@@ -299,10 +306,7 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
         No cards in this deck match your filter.
       </p>
 
-      <div
-        v-if="visibleSections.length > 0"
-        class="xl:grid xl:grid-cols-[12rem_minmax(0,1fr)] xl:gap-6"
-      >
+      <div v-if="visibleSections.length > 0">
         <DeckSectionNav :items="sectionNavItems" />
         <div class="min-w-0">
           <section

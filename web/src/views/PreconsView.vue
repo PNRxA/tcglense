@@ -77,8 +77,10 @@ const sectionHasGroup = (section: { sets: { children: unknown[] }[] }) =>
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <!-- From md the sidebar already marks this page and its parents. -->
     <PageBreadcrumbs
+      class="md:hidden"
       :items="[
         { label: 'Decks', to: '/decks' },
         { label: gameName, to: `/decks/${game}` },
@@ -158,7 +160,7 @@ const sectionHasGroup = (section: { sets: { children: unknown[] }[] }) =>
         </div>
         <!-- items-start so a group that expands its sub-sets grows downwards instead of
              stretching every tile in its row (the card landing's grid does the same). -->
-        <div class="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div class="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           <template v-for="entry in section.sets" :key="entry.code">
             <SetCountTile
               v-if="!entry.children.length"

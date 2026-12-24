@@ -33,7 +33,7 @@ const { query, printers, printersEnabled } = usePrinters({ poll: true })
     </template>
     <template #disabled><PrintersDisabledNotice /></template>
     <template #help><PairingHelp /></template>
-    <SlipPicker />
+    <SlipPicker class="xl:col-span-full" />
     <PrinterCard v-for="printer in printers" :key="printer.id" :printer="printer" />
   </DevicesPage>
 </template>

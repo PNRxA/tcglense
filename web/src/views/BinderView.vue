@@ -120,10 +120,10 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-7xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <RouterLink
       :to="`/binders/${game}`"
-      class="text-muted-foreground hover:text-foreground mb-4 inline-flex items-center gap-1.5 text-sm"
+      class="text-muted-foreground hover:text-foreground mb-3 inline-flex items-center gap-1.5 text-sm md:hidden"
     >
       <ArrowLeft class="size-4" /> All binders
     </RouterLink>
@@ -139,8 +139,8 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
            sit between the title and the buttons; from lg they go last, so the buttons share the
            title's row whenever they fit (else they take their own row above the facts, with 16px
            under it — the `lg:mb-2` — as before). -->
-      <header class="mb-6 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div class="min-w-0 flex-1 basis-96 space-y-2">
+      <header class="mb-4 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div class="min-w-0 flex-1 basis-64 space-y-1">
           <h1 class="text-2xl font-semibold tracking-tight break-words">{{ binder.name }}</h1>
           <p
             v-if="binder.description"
@@ -168,21 +168,20 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
           </Button>
           <ScanCardsLink :destination="gapActions.scanInto.value">Scan cards</ScanCardsLink>
           <BinderShareButton :game="game" :binder="binder" />
-          <Button variant="outline" size="sm" @click="editor.openEdit">
-            <Pencil class="size-4" /> Edit
-          </Button>
           <Button
-            v-if="binder.reserved.length > 0"
             variant="outline"
             size="sm"
-            @click="gaps.clearAllOpen.value = true"
+            aria-label="Edit binder"
+            title="Edit binder"
+            @click="editor.openEdit"
           >
-            <Eraser class="size-4" /> Clear gaps
+            <Pencil class="size-4" />
           </Button>
           <Button
             variant="outline"
             size="sm"
             aria-label="Delete binder"
+            title="Delete binder"
             @click="editor.deleteOpen.value = true"
           >
             <Trash2 class="size-4" />
@@ -190,25 +189,32 @@ function onImported({ plan, binder: b }: ImportBinderResponse) {
         </div>
       </header>
 
-      <BinderGapActions
-        v-model:open="gapActions.wishlistOpen.value"
-        :game="game"
-        :linked="binder.linked"
-        :reserved="gapActions.reserved.value"
-        :fillable="gapActions.fillable.value"
-        :buy-source="gapActions.buySource.value"
-        :buy-note="gapActions.buyNote.value"
-        :buy-empty="gapActions.buyEmpty.value"
-        :pending="gapActions.pending.value"
-        :result="gapActions.result.value"
-        @add-to-wishlist="gapActions.addToWishlist"
-      />
-      <BinderFillGaps
-        v-model:open="gaps.fillAllOpen.value"
-        :binder="binder"
-        :busy="gaps.busy.value"
-        @confirm="gaps.fillAll"
-      />
+      <!-- What to do about the gaps: one row once there is room for both halves. -->
+      <div class="min-[88rem]:flex min-[88rem]:items-center min-[88rem]:gap-6">
+        <BinderGapActions
+          v-model:open="gapActions.wishlistOpen.value"
+          :game="game"
+          :linked="binder.linked"
+          :reserved="gapActions.reserved.value"
+          :fillable="gapActions.fillable.value"
+          :buy-source="gapActions.buySource.value"
+          :buy-note="gapActions.buyNote.value"
+          :buy-empty="gapActions.buyEmpty.value"
+          :pending="gapActions.pending.value"
+          :result="gapActions.result.value"
+          @add-to-wishlist="gapActions.addToWishlist"
+        >
+          <Button variant="outline" size="sm" @click="gaps.clearAllOpen.value = true">
+            <Eraser class="size-4" /> Clear gaps
+          </Button>
+        </BinderGapActions>
+        <BinderFillGaps
+          v-model:open="gaps.fillAllOpen.value"
+          :binder="binder"
+          :busy="gaps.busy.value"
+          @confirm="gaps.fillAll"
+        />
+      </div>
 
       <BinderMoveBanner
         v-if="editor.moving.value != null"

@@ -44,11 +44,17 @@ async function clear() {
 </script>
 
 <template>
-  <div class="flex items-start gap-2">
+  <!-- A label column beside the chips; in the navigator's narrow xl column, a line above them. -->
+  <div class="flex items-start gap-2 xl:block">
     <!-- The row's label column: "Type", and under it the Clear — there rather than at the end
          of the chips, where it would wrap onto a line of its own and shift the page. -->
-    <div class="flex w-14 shrink-0 flex-col items-start">
-      <span id="release-type-label" class="text-muted-foreground pt-1.5 text-xs font-medium">
+    <div
+      class="flex w-14 shrink-0 flex-col items-start xl:mb-1.5 xl:h-6 xl:w-auto xl:flex-row xl:items-center xl:justify-between"
+    >
+      <span
+        id="release-type-label"
+        class="text-muted-foreground pt-1.5 text-xs font-medium xl:pt-0"
+      >
         Type
       </span>
       <Button

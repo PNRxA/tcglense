@@ -220,17 +220,18 @@ async function pickByName(name: string): Promise<boolean> {
 </script>
 
 <template>
-  <div
-    class="mx-auto max-w-5xl px-4 pt-4 sm:pt-6 lg:pt-8"
-    :class="isReady ? 'pb-32 lg:pb-8' : 'pb-4 sm:pb-6 lg:pb-8'"
-  >
-    <div class="hidden lg:block">
+  <div class="mx-auto max-w-page px-4 pt-4 sm:pt-6" :class="isReady ? 'pb-32 lg:pb-10' : 'pb-10'">
+    <!-- A binder or deck is a way back the sidebar doesn't offer; the two lists it already does. -->
+    <div
+      v-if="destination.kind === 'binder' || destination.kind === 'deck'"
+      class="hidden lg:block"
+    >
       <PageBreadcrumbs :items="breadcrumbs" />
     </div>
 
-    <header class="scan-page-header mb-3 lg:mb-6">
+    <header class="scan-page-header mb-3 lg:mb-4">
       <div class="flex items-center gap-2">
-        <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">Scan cards</h1>
+        <h1 class="text-2xl font-semibold tracking-tight md:text-3xl">Scan cards</h1>
         <span
           v-if="addedCount > 0"
           class="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs tabular-nums lg:hidden"
@@ -239,7 +240,7 @@ async function pickByName(name: string): Promise<boolean> {
         </span>
       </div>
       <p
-        class="text-muted-foreground mt-1 max-w-2xl text-sm sm:text-base"
+        class="text-muted-foreground mt-1 max-w-3xl text-sm md:text-base"
         :class="{ 'hidden lg:block': status !== 'idle' }"
       >
         {{
@@ -254,26 +255,32 @@ async function pickByName(name: string): Promise<boolean> {
 
     <!-- Where this session writes: usable before and during scanning; a change commits the
          tentative card to the old destination first (the session refuses it if that fails). -->
-    <ScanDestinationPicker
-      v-model:deck-section="deckSection"
-      v-model:add-to-collection="addToCollection"
-      class="mb-3 lg:mb-6"
-      :destination="destination"
-      :binders="binders"
-      :decks="decks"
-      :binder="destinationBinder"
-      :deck="destinationDeck"
-      :disabled="processing"
-      @change="session.switchDestination"
-    />
+    <div
+      class="mb-3 space-y-3 lg:mb-6 lg:flex lg:flex-wrap lg:items-start lg:gap-x-10 lg:gap-y-3 lg:space-y-0"
+    >
+      <ScanDestinationPicker
+        v-model:deck-section="deckSection"
+        v-model:add-to-collection="addToCollection"
+        class="lg:w-96"
+        :destination="destination"
+        :binders="binders"
+        :decks="decks"
+        :binder="destinationBinder"
+        :deck="destinationDeck"
+        :disabled="processing"
+        @change="session.switchDestination"
+      />
 
-    <ScanModeSwitches :compact="status !== 'idle'" class="mb-3 lg:mb-6" />
+      <ScanModeSwitches :compact="status !== 'idle'" />
+    </div>
 
     <p class="sr-only" aria-live="polite">
       {{ isReady || successMessage ? statusHint : '' }}
     </p>
 
-    <div class="grid gap-0 lg:grid-cols-2 lg:grid-rows-[auto_1fr] lg:gap-x-6">
+    <div
+      class="grid gap-0 lg:grid-cols-2 xl:grid-cols-[28rem_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:gap-x-6"
+    >
       <section ref="cameraSection" class="min-w-0 lg:col-start-1 lg:row-start-1">
         <ScanCameraSurface
           v-model:video="video"

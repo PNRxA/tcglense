@@ -1,28 +1,27 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
-import { ArrowLeft, CalendarClock } from '@lucide/vue'
+import { computed, ref, toRef, watch } from 'vue'
+import { CalendarClock, ChartColumn } from '@lucide/vue'
+import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import { Button } from '@/components/ui/button'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
-import UpdatingOverlay from '@/components/cards/UpdatingOverlay.vue'
-import { RouterLink } from 'vue-router'
+import BrowseFrame from '@/components/cards/BrowseFrame.vue'
+import BrowseHeader from '@/components/cards/BrowseHeader.vue'
 import CardGrid from '@/components/cards/CardGrid.vue'
 import CardGridSkeleton from '@/components/cards/CardGridSkeleton.vue'
 import CardExportMenu from '@/components/cards/CardExportMenu.vue'
-import CardPagination from '@/components/cards/CardPagination.vue'
 import CardSearchBox from '@/components/cards/CardSearchBox.vue'
-import AdvancedSearchPanel from '@/components/cards/AdvancedSearchPanel.vue'
 import CardSizeMenu from '@/components/cards/CardSizeMenu.vue'
 import CardSortMenu from '@/components/cards/CardSortMenu.vue'
 import DropSection from '@/components/cards/DropSection.vue'
 import GroupViewToggle from '@/components/cards/GroupViewToggle.vue'
-import SearchSyntaxHint from '@/components/cards/SearchSyntaxHint.vue'
 import SetScopeBar from '@/components/cards/SetScopeBar.vue'
 import SetStatsPanel from '@/components/sets/SetStatsPanel.vue'
-import StickySearchBar from '@/components/cards/StickySearchBar.vue'
 import { searchErrorMessage, useCardSearch, useDropFilter } from '@/composables/useCardSearch'
 import {
   CARD_PAGE_SIZE,
   DROP_PAGE_SIZE,
   SUBTYPE_PAGE_SIZE,
+  useGameName,
   useSetCardsQuery,
   useSetDropsQuery,
   useSetQuery,
@@ -89,6 +88,7 @@ const bySubtype = computed(() => grouped.value && groupMode.value === 'subtypes'
 // can't land a phantom ?drop= on the flat view's URL).
 const { dropInput, dropQuery } = useDropFilter(byDrop)
 
+const gameName = useGameName(game)
 const setQuery = useSetQuery(game, code)
 
 const set = computed(() => setQuery.data.value)
@@ -130,10 +130,6 @@ const groupTotal = computed(() => groupQuery.value.data.value?.total ?? 0)
 const groupPageSize = computed(() => (bySubtype.value ? SUBTYPE_PAGE_SIZE : DROP_PAGE_SIZE))
 // keepPreviousData holds the prior page while the next loads; drives the "Updating…" cue.
 const groupLoading = computed(() => groupQuery.value.isPlaceholderData.value)
-// The top of the results (the controls row above the grid) — both pagers scroll here so a
-// page change starts at the top of the listing, clearing the sticky search bar (issue #258).
-const resultsTop = ref<HTMLElement | null>(null)
-
 // Every card visible on the current page — the flat grid's cards, or all the groups'
 // cards in a grouped view — so a single owned-counts lookup drives the collection
 // badges on whichever grid(s) render below.
@@ -220,232 +216,193 @@ const countLabel = computed(() => {
 })
 // A malformed search query comes back as 422; surface its message inline.
 const searchError = computed(() => searchErrorMessage(listError.value))
+
+// The set's stats open from a button in the title row, so a closed panel costs no row. Another
+// set starts closed again.
+const statsOpen = ref(false)
+watch(code, () => (statsOpen.value = false))
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-10">
-    <RouterLink
-      :to="`/cards/${game}`"
-      class="text-muted-foreground hover:text-foreground mb-4 inline-flex items-center gap-1.5 text-sm"
-    >
-      <ArrowLeft class="size-4" />
-      All sets
-    </RouterLink>
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <PageBreadcrumbs
+      :items="[
+        { label: 'Cards', to: '/cards' },
+        { label: gameName, to: `/cards/${game}` },
+        { label: heading },
+      ]"
+    />
 
     <p v-if="setQuery.isError.value" class="text-destructive py-12">Set not found.</p>
 
     <template v-else>
-      <header class="mb-4">
-        <h1 class="text-3xl font-semibold tracking-tight">{{ heading }}</h1>
-        <p class="text-muted-foreground mt-1 text-sm">
-          <template v-if="includeRelated">{{ relatedCount }} related {{ setsWord }}</template>
-          <template v-else>
-            <span class="uppercase">{{ code }}</span>
-            <template v-if="set?.set_type"> · {{ set?.set_type?.replace('_', ' ') }}</template>
-          </template>
-          <template v-if="updating"> · <UpdatingCue /> </template>
-          <template v-else-if="countLabel"> · {{ countLabel }}</template>
-        </p>
-      </header>
-
-      <!-- The set's catalog stats (collapsed; fetched once opened). Its own code only, so it
-           steps aside while the page folds related sets together. -->
-      <SetStatsPanel v-if="!includeRelated" :game="game" :code="code" class="mb-6" />
-
-      <!-- The search bar sticks to the top of the viewport so it stays reachable
-           while scrolling a long set. -->
-      <StickySearchBar>
-        <div class="flex items-center gap-2">
-          <CardSearchBox
-            v-model="searchInput"
-            :placeholder="
-              includeRelated ? 'Search these sets — c:r, t:land…' : 'Search this set — c:r, t:land…'
-            "
-            class="flex-1"
+      <BrowseHeader :title="heading">
+        <template v-if="includeRelated">{{ relatedCount }} related {{ setsWord }}</template>
+        <template v-else>
+          <span class="uppercase">{{ code }}</span>
+          <template v-if="set?.set_type"> · {{ set.set_type.replace('_', ' ') }}</template>
+        </template>
+        <template #aside>
+          <!-- Its own code only, so the stats step aside while the page folds related sets
+               together. -->
+          <Button
+            v-if="!includeRelated"
+            variant="outline"
+            size="sm"
+            class="max-md:h-11"
+            :aria-expanded="statsOpen"
+            @click="statsOpen = !statsOpen"
+          >
+            <ChartColumn aria-hidden="true" />
+            Set stats
+          </Button>
+          <!-- Fold the set's related sub-sets (tokens, promos, decks, …) into one listing.
+               Orthogonal to the by-drop toggle: this scopes across sub-sets, that groups the
+               set's own cards. Folding is inherently a flat cross-set listing, so acting on it
+               leaves by-drop. -->
+          <SetScopeBar
+            v-if="hasRelated"
+            v-bind="scopeBarProps"
+            @toggle="setIncludeRelated"
+            @select="viewSingleSet"
           />
-          <AdvancedSearchPanel v-model="searchInput" />
-        </div>
-      </StickySearchBar>
-      <SearchSyntaxHint class="mt-2 mb-6" />
+        </template>
+      </BrowseHeader>
 
-      <!-- Offer folding the set's related sub-sets (tokens, promos, decks, …) into
-           one listing instead of visiting each individually. Shown in the by-drop
-           view too (a Secret Lair-style set can still have related sub-sets), sitting
-           above the by-drop/all-cards toggle — the two controls are orthogonal: this
-           scopes across sub-sets, that groups the set's own cards. Folding in related
-           sets is inherently a flat cross-set listing, so acting on it leaves by-drop. -->
-      <SetScopeBar
-        v-if="hasRelated"
-        v-bind="scopeBarProps"
-        @toggle="setIncludeRelated"
-        @select="viewSingleSet"
+      <SetStatsPanel
+        v-if="statsOpen && !includeRelated"
+        v-model:expanded="statsOpen"
+        :game="game"
+        :code="code"
+        class="mb-4"
       />
 
-      <!-- Controls: a grouped / All-cards toggle for grouped sets (By drop or By
-           treatment), a card-size menu, and the sort menu. The size and sort menus show in
-           both views (the grouped sections are grids too); picking a sort from a grouped
-           view flips to the flat all-cards grid (a grouped view has a fixed order — see the
-           sort's onSortCommit above). These sit above the results (not inside the has-results
-           branch below) so the toggle and its drop-name filter stay visible — and
-           clearable — even when the filter narrows to nothing; the size/sort menus only
-           make sense with cards on screen, so they hide while the current view is empty. -->
-      <div
-        v-if="groupMode || !isEmpty"
-        ref="resultsTop"
-        class="mb-4 flex scroll-mt-24 flex-wrap items-center justify-between gap-3"
+      <!-- Paged by printing (flat) or by group (grouped). -->
+      <BrowseFrame
+        v-model:search="searchInput"
+        v-model:page="page"
+        :placeholder="
+          includeRelated ? 'Search these sets — c:r, t:land…' : 'Search this set — c:r, t:land…'
+        "
+        :page-size="grouped ? groupPageSize : CARD_PAGE_SIZE"
+        :total="grouped ? groupTotal : total"
+        :loading="grouped ? groupLoading : cardsQuery.isPlaceholderData.value"
+        :has-results="!listPending && !listIsError && !isEmpty"
+        :game="game"
       >
-        <GroupViewToggle
-          v-if="groupMode"
-          :grouped="grouped"
-          :label="groupLabel"
-          @select="setGroupView"
-        />
-        <span v-else />
-        <div v-if="!isEmpty" class="flex gap-2">
+        <template #actions>
+          <!-- Picking a sort from a grouped view flips to the flat all-cards grid (a grouped
+               view has a fixed order — see the sort's onSortCommit above). -->
+          <CardSortMenu v-model="sort" :options="SET_SORT_OPTIONS" />
+          <CardSizeMenu compact />
           <!-- Flat view only. Both grouped views serve a *different* endpoint from the
                one the export reuses: `/drops` owns the `?drop=` filter, and `/subtypes`
                parses the search's shaping directives and then discards them, so a
                `q=unique:cards` grid still shows every printing while the export would
                fold them. Either way the file would not be the rows on screen, so the
-               button hides rather than lie. `total` is a *group* count in those views
-               anyway (the flat query is disabled there), so it is not passed. -->
+               button hides rather than lie. -->
           <CardExportMenu
             v-if="!grouped"
+            compact
             :game="game"
             :set-code="code"
             :query="query"
             :sort="sort"
             :default-sort="SET_DEFAULT_SORT"
             :include-related="includeRelated"
-            :total="grouped ? undefined : total"
+            :total="total"
+            :disabled="isEmpty"
           />
-          <CardSizeMenu />
-          <CardSortMenu v-model="sort" :options="SET_SORT_OPTIONS" />
-        </div>
-      </div>
-
-      <!-- Filter the drops by their curated Secret Lair title, sitting under the
-           By-drop toggle. Server-side (the by-drop view paginates over drops), so it
-           narrows the whole set, not just the drops on the current page. Drops-only —
-           the by-treatment view has a small fixed set of sub-types, so no name filter. -->
-      <div v-if="byDrop" class="mb-6 max-w-sm">
-        <CardSearchBox
-          v-model="dropInput"
-          :placeholder="`Filter ${dropNoun}s by name…`"
-          :aria-label="`Filter ${dropNoun}s by name`"
-        />
-      </div>
-
-      <CardGridSkeleton v-if="listPending" />
-      <p v-else-if="listIsError" class="text-destructive py-12">
-        {{ searchError ?? "Couldn't load cards. Please retry." }}
-      </p>
-      <!-- With both filters active the empty response can't attribute the cause (the card
-           search `q` empties drops server-side before the title filter sees them), so name
-           neither — just report no match. Each filter alone gets its own precise message. -->
-      <p v-else-if="isEmpty && byDrop && dropQuery && query" class="text-muted-foreground py-12">
-        No {{ dropNoun }}s match your filters.
-      </p>
-      <p v-else-if="isEmpty && byDrop && dropQuery" class="text-muted-foreground py-12">
-        No {{ dropNoun }}s match “{{ dropQuery }}”.
-      </p>
-      <p v-else-if="isEmpty && query" class="text-muted-foreground py-12">
-        No cards match “{{ query }}”.
-      </p>
-      <p v-else-if="isEmpty" class="text-muted-foreground py-12">
-        No cards in {{ includeRelated ? 'these sets' : 'this set' }} yet.
-      </p>
-
-      <template v-else>
-        <!-- Grouped: one section per group (Secret Lair drop or card sub-type),
-             paginated by group. -->
-        <template v-if="grouped">
-          <!-- Top pager mirrors the one below (#264) so a long list can be paged from the top too. -->
-          <div class="mb-6">
-            <CardPagination
-              v-model:page="page"
-              :page-size="groupPageSize"
-              :total="groupTotal"
-              :loading="groupLoading"
-              :scroll-target="resultsTop"
-            />
-          </div>
-          <UpdatingOverlay :loading="groupLoading">
-            <DropSection
-              v-for="(cardGroup, i) in groups"
-              :key="`${code}:${cardGroup.slug ?? cardGroup.title}`"
-              :drop="cardGroup"
-            >
-              <!-- Drops only: the release date and the cheapest-prints total, right-aligned in
-                   the header. Omitted for sub-type groups; each line omits itself when absent
-                   (a drop with no date, or nothing priced). -->
-              <template v-if="byDrop && (releaseDates[i] || printsTotals[i])" #meta>
-                <span class="flex flex-col items-end gap-0.5 text-right">
-                  <span
-                    v-if="releaseDates[i]"
-                    class="inline-flex items-center gap-1 text-sm font-medium"
-                    :class="releaseDates[i]?.upcoming ? 'text-primary' : 'text-muted-foreground'"
-                  >
-                    <CalendarClock class="size-3.5 shrink-0" />
-                    {{ releaseDates[i]?.label }}
-                  </span>
-                  <span v-if="printsTotals[i]" class="text-sm">
-                    <span class="text-muted-foreground font-normal">cheapest prints</span>
-                    <span class="text-foreground ml-1 font-medium tabular-nums">
-                      {{ printsTotals[i] }}
-                    </span>
-                  </span>
-                </span>
-              </template>
-              <CardGrid
-                :game="game"
-                :cards="cardGroup.cards"
-                :ownership="ownership"
-                :wishlist="wishlistOwnership"
-              />
-            </DropSection>
-          </UpdatingOverlay>
-          <div class="mt-10">
-            <CardPagination
-              v-model:page="page"
-              :page-size="groupPageSize"
-              :total="groupTotal"
-              :loading="groupLoading"
-              :scroll-target="resultsTop"
-            />
-          </div>
         </template>
 
-        <!-- Flat: the whole set as one collector-ordered grid. -->
-        <template v-else>
-          <div class="mb-6">
-            <CardPagination
-              v-model:page="page"
-              :page-size="CARD_PAGE_SIZE"
-              :total="total"
-              :loading="cardsQuery.isPlaceholderData.value"
-              :scroll-target="resultsTop"
-            />
-          </div>
-          <UpdatingOverlay :loading="cardsQuery.isPlaceholderData.value">
+        <template #count>
+          <UpdatingCue v-if="updating" />
+          <template v-else-if="listPending">Loading cards…</template>
+          <template v-else>{{ countLabel }}</template>
+        </template>
+
+        <!-- The toggle and its drop-name filter show whatever the results are, so a filter that
+             narrows to nothing stays visible and clearable. -->
+        <template v-if="groupMode" #controls>
+          <GroupViewToggle :grouped="grouped" :label="groupLabel" @select="setGroupView" />
+          <!-- Filter the drops by their curated Secret Lair title. Server-side (the by-drop view
+               paginates over drops), so it narrows the whole set, not just this page. Drops-only:
+               the by-treatment view has a small fixed set of sub-types. -->
+          <CardSearchBox
+            v-if="byDrop"
+            v-model="dropInput"
+            :placeholder="`Filter ${dropNoun}s by name…`"
+            :aria-label="`Filter ${dropNoun}s by name`"
+            class="w-56 max-md:[&_input]:h-11"
+          />
+        </template>
+
+        <CardGridSkeleton v-if="listPending" />
+        <p v-else-if="listIsError" class="text-destructive py-12">
+          {{ searchError ?? "Couldn't load cards. Please retry." }}
+        </p>
+        <!-- With both filters active the empty response can't attribute the cause (the card
+             search `q` empties drops server-side before the title filter sees them), so name
+             neither — just report no match. Each filter alone gets its own precise message. -->
+        <p v-else-if="isEmpty && byDrop && dropQuery && query" class="text-muted-foreground py-12">
+          No {{ dropNoun }}s match your filters.
+        </p>
+        <p v-else-if="isEmpty && byDrop && dropQuery" class="text-muted-foreground py-12">
+          No {{ dropNoun }}s match “{{ dropQuery }}”.
+        </p>
+        <p v-else-if="isEmpty && query" class="text-muted-foreground py-12">
+          No cards match “{{ query }}”.
+        </p>
+        <p v-else-if="isEmpty" class="text-muted-foreground py-12">
+          No cards in {{ includeRelated ? 'these sets' : 'this set' }} yet.
+        </p>
+
+        <!-- Grouped: one section per group (Secret Lair drop or card sub-type). -->
+        <template v-else-if="grouped">
+          <DropSection
+            v-for="(cardGroup, i) in groups"
+            :key="`${code}:${cardGroup.slug ?? cardGroup.title}`"
+            :drop="cardGroup"
+          >
+            <!-- Drops only: the release date and the cheapest-prints total, right-aligned in
+                 the header. Omitted for sub-type groups; each line omits itself when absent
+                 (a drop with no date, or nothing priced). -->
+            <template v-if="byDrop && (releaseDates[i] || printsTotals[i])" #meta>
+              <span class="flex flex-col items-end gap-0.5 text-right">
+                <span
+                  v-if="releaseDates[i]"
+                  class="inline-flex items-center gap-1 text-sm font-medium"
+                  :class="releaseDates[i]?.upcoming ? 'text-primary' : 'text-muted-foreground'"
+                >
+                  <CalendarClock class="size-3.5 shrink-0" />
+                  {{ releaseDates[i]?.label }}
+                </span>
+                <span v-if="printsTotals[i]" class="text-sm">
+                  <span class="text-muted-foreground font-normal">cheapest prints</span>
+                  <span class="text-foreground ml-1 font-medium tabular-nums">
+                    {{ printsTotals[i] }}
+                  </span>
+                </span>
+              </span>
+            </template>
             <CardGrid
               :game="game"
-              :cards="cards"
+              :cards="cardGroup.cards"
               :ownership="ownership"
               :wishlist="wishlistOwnership"
             />
-          </UpdatingOverlay>
-          <div class="mt-10">
-            <CardPagination
-              v-model:page="page"
-              :page-size="CARD_PAGE_SIZE"
-              :total="total"
-              :loading="cardsQuery.isPlaceholderData.value"
-              :scroll-target="resultsTop"
-            />
-          </div>
+          </DropSection>
         </template>
-      </template>
+
+        <!-- Flat: the whole set as one collector-ordered grid. -->
+        <CardGrid
+          v-else
+          :game="game"
+          :cards="cards"
+          :ownership="ownership"
+          :wishlist="wishlistOwnership"
+        />
+      </BrowseFrame>
     </template>
   </div>
 </template>

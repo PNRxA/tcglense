@@ -37,7 +37,7 @@ const colorPiePath = computed(() => statsPagePath(game.value, 'color-pie'))
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="page">
       <template #actions>
         <RouterLink
@@ -89,7 +89,10 @@ const colorPiePath = computed(() => statsPagePath(game.value, 'color-pie'))
         </section>
         <TagTrendChart v-if="tags.trends.length" :tags="tags" />
 
-        <section v-if="rarity && types && tags.trends.length" class="space-y-6">
+        <section
+          v-if="rarity && types && tags.trends.length"
+          class="grid items-start gap-6 2xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
+        >
           <div class="bg-card min-w-0 rounded-xl border p-4 shadow-sm" data-grid="rarity">
             <h2 class="text-base font-semibold">By rarity</h2>
             <p class="text-muted-foreground mt-0.5 mb-3 text-sm">

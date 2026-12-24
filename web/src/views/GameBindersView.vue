@@ -64,7 +64,7 @@ async function createBinder(values: BinderFormValues, request?: ImportBinderRequ
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"
       class="mx-auto max-w-md py-16 text-center"
@@ -92,8 +92,8 @@ async function createBinder(values: BinderFormValues, request?: ImportBinderRequ
     </div>
 
     <template v-else>
-      <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <header class="mb-5 flex items-center justify-between gap-3">
+        <div class="min-w-0">
           <h1 class="text-2xl font-semibold tracking-tight">{{ gameName }} binders</h1>
           <p class="text-muted-foreground text-sm">
             {{ binders.length }} binder{{ binders.length === 1 ? '' : 's' }}
@@ -108,7 +108,9 @@ async function createBinder(values: BinderFormValues, request?: ImportBinderRequ
             </template>
           </p>
         </div>
-        <Button @click="openCreate"><Plus class="size-4" /> New binder</Button>
+        <Button size="sm" class="shrink-0 max-md:h-11" @click="openCreate"
+          ><Plus class="size-4" /> New binder</Button
+        >
       </header>
 
       <LoadingRow v-if="bindersQuery.isPending.value" label="Loading binders…" />
@@ -145,7 +147,7 @@ async function createBinder(values: BinderFormValues, request?: ImportBinderRequ
         <Button class="mt-6" @click="openCreate"><Plus class="size-4" /> New binder</Button>
       </div>
 
-      <div v-else class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+      <div v-else class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5 2xl:grid-cols-6">
         <BinderTile
           v-for="binder in binders"
           :key="binder.id"

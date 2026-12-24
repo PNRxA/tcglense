@@ -1,4 +1,4 @@
-import { computed, ref, toRef, type Ref } from 'vue'
+import { computed, ref, toRef, toValue, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { UseQueryReturnType } from '@tanstack/vue-query'
 import { useSetsQuery } from '@/composables/useCatalog'
@@ -11,8 +11,10 @@ import type {
   CollectionSet,
   CollectionSummary,
   HoldingBreakdown,
+  ProductHoldingSummary,
 } from '@/lib/api'
 import type { CountNoun } from '@/lib/ownership'
+import type { CardListTarget } from '@/composables/useOwnedCountEditor'
 
 /**
  * The per-holding hooks + labels the shared landing binds to. Collection and wish list
@@ -29,6 +31,13 @@ export interface HoldingLandingSurface {
   /** The held-sets hook (`useCollectionSetsQuery` / `useWishlistSetsQuery`) — the sets the
    * user holds cards in, both the default mode's list and the per-set overlay. */
   useHeldSetsQuery: (game: Ref<string>) => UseQueryReturnType<{ data: CollectionSet[] }, ApiError>
+  /** The sealed-product summary hook: the sealed half of the combined overview, and what says
+   * whether the surface holds any sealed products at all. */
+  useProductSummaryQuery: (game: Ref<string>) => UseQueryReturnType<ProductHoldingSummary, ApiError>
+  /** Which twin this is, for the shared parts that pick a query or their wording off it. */
+  list: CardListTarget
+  /** The owner's handle on a public, read-only mirror; absent on the reader's own landing. */
+  handle?: MaybeRefOrGetter<string>
   /** The breakdown hook (`useCollectionBreakdownQuery` / `useWishlistBreakdownQuery`,
    * issue #680) — where the holding's value sits, for the landing's breakdown panel. The
    * engine gates it on something being held (it is a whole-holdings scan), so the public
@@ -38,9 +47,9 @@ export interface HoldingLandingSurface {
     opts: { enabled?: Ref<boolean> },
   ) => UseQueryReturnType<HoldingBreakdown, ApiError>
   /** Route prefix the tiles link under (`/collection`, `/wishlist`, or a public
-   * `/u/{handle}`). The engine never reads it — the view threads it into `SetGroupGrid` —
-   * so it's a plain string. */
-  basePath: string
+   * `/u/{handle}`). The engine only hands it on to the shared parts, and a public
+   * one moves with the handle. */
+  basePath: MaybeRefOrGetter<string>
   /** The SetGroupGrid count noun — `'wanted'` for the wish list, undefined (SetGroupGrid's
    * `'owned'` default) for the collection. */
   countNoun?: CountNoun
@@ -54,9 +63,10 @@ export interface HoldingLandingSurface {
  * GameWishlistView, which differ only by the {@link HoldingLandingSurface} passed in. Owns
  * the `?sets=all` URL scope toggle, the mode-switched source set list (held sets by
  * default, the full catalog under "All sets"), the filter + nested grouping pipeline, the
- * featured/year sectioning, the per-set ownership map the tiles overlay, and the header
- * stats. Each view layers only its own surface-specific extras (the collection's sync
- * controls / camera scan / value-history chart / bulk-value stat) on top.
+ * featured/year sectioning, the per-set ownership map the tiles overlay, the cards/sealed
+ * switch (`?holdings=sealed`), and the summaries the overview is built from. Each view layers only its own surface-specific extras (the collection's sync
+ * controls / camera scan / value-history chart) on top. The whole result is handed to
+ * `components/holdings/HoldingsLanding.vue`, which draws every landing.
  */
 export function useHoldingsLanding(props: { game: string }, surface: HoldingLandingSurface) {
   const game = toRef(props, 'game')
@@ -69,6 +79,10 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
 
   const summary = computed(() => summaryQuery.data.value)
   const heldSets = computed(() => heldSetsQuery.data.value?.data ?? [])
+  const heldSetsPending = computed(() => heldSetsQuery.isPending.value)
+
+  const productSummaryQuery = surface.useProductSummaryQuery(game)
+  const productSummary = computed(() => productSummaryQuery.data.value)
 
   // Which sets the grid lists: just the held ones (default) or the whole catalog
   // (`?sets=all`). A URL param, like the browse views' `?ghosts`, so the choice survives
@@ -146,13 +160,36 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
     }
     return surface.withBulk ? { counts, copies, values, bulkValues } : { counts, copies, values }
   })
-  const totalValue = computed(() => money.formatUsd(summary.value?.total_value_usd))
-  // The bulk slice of the total value (cards under the user's bulk threshold, $1 by default) (collection only; the wish list ignores
-  // it). Present whenever the total is (both gate on something being priced).
-  const bulkValue = computed(() => money.formatUsd(summary.value?.bulk_value_usd))
 
   // Stats are worth showing only once something is held.
   const hasStats = computed(() => (summary.value?.unique_cards ?? 0) > 0)
+
+  const hasProductStats = computed(() => (productSummary.value?.unique_products ?? 0) > 0)
+  const hasAnyHoldings = computed(() => hasStats.value || hasProductStats.value)
+  // The overview waits for both kinds, so its headline never shows one kind's value as the total.
+  const overviewPending = computed(
+    () => summaryQuery.isPending.value || productSummaryQuery.isPending.value,
+  )
+  // Nothing held, as opposed to nothing known: a failed summary must not read as an empty list.
+  const isEmpty = computed(() => !!summary.value && !!productSummary.value && !hasAnyHoldings.value)
+
+  // Which holdings the grid shows, cards or sealed products (`?holdings=sealed`). A sealed-only
+  // holder lands on their products; the other choice is always written to the URL.
+  const defaultSealed = computed(
+    () => !!summary.value && !hasStats.value && hasProductStats.value && !showAllSets.value,
+  )
+  const showSealed = computed(() => {
+    const picked = route.query.holdings
+    if (picked === 'sealed') return true
+    if (picked === 'cards') return false
+    return defaultSealed.value
+  })
+  function setShowSealed(on: boolean) {
+    const next = { ...route.query }
+    if (on === defaultSealed.value) delete next.holdings
+    else next.holdings = on ? 'sealed' : 'cards'
+    router.replace({ query: next })
+  }
 
   // The breakdown panel's query (issue #680), held back until the summary says something is
   // held — it folds every held card server-side, so an empty holding shouldn't pay for it —
@@ -171,8 +208,22 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
 
   return {
     game,
+    list: surface.list,
+    handle: computed(() => toValue(surface.handle)),
+    basePath: computed(() => toValue(surface.basePath)),
+    countNoun: surface.countNoun ?? ('owned' as CountNoun),
+    withBulk: surface.withBulk,
+    hasBreakdown: !!surface.useBreakdownQuery,
     summary,
+    productSummary,
+    hasProductStats,
+    hasAnyHoldings,
+    overviewPending,
+    isEmpty,
+    showSealed,
+    setShowSealed,
     heldSets,
+    heldSetsPending,
     showAllSets,
     setShowAllSets,
     catalogSets,
@@ -186,8 +237,6 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
     activeError,
     sections,
     ownership,
-    totalValue,
-    bulkValue,
     hasStats,
     breakdown,
     breakdownPending,
@@ -195,3 +244,6 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
     breakdownExpanded,
   }
 }
+
+/** What a landing view hands to the shared landing parts (`components/holdings/`). */
+export type HoldingsLandingState = ReturnType<typeof useHoldingsLanding>

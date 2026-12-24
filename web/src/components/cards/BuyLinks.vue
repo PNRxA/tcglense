@@ -41,7 +41,7 @@ const hiddenCount = computed(
 <template>
   <Card v-if="props.sections.length" class="gap-4 py-4">
     <CardHeader>
-      <CardTitle class="text-sm font-semibold">Where to buy</CardTitle>
+      <CardTitle class="text-sm font-semibold"><h2>Where to buy</h2></CardTitle>
     </CardHeader>
     <CardContent class="space-y-4">
       <section v-for="section in visibleSections" :key="section.title">

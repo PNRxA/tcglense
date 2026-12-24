@@ -25,7 +25,7 @@ defineProps<{ game: string; list: GameChangerList }>()
           Showing the first {{ list.cards.length }} by name.
         </template>
       </p>
-      <ul v-if="list.cards.length" class="mt-3 grid gap-x-6 sm:grid-cols-2 lg:grid-cols-3">
+      <ul v-if="list.cards.length" class="mt-3 grid gap-x-6 sm:grid-cols-2 xl:grid-cols-3">
         <li
           v-for="card in list.cards"
           :key="card.card_id"

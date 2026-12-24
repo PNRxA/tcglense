@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, type Ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { BuildablePrecon, PreconDeck } from '@/lib/api'
 import { makeBuildablePrecon, makePreconDeck } from '@/test/fixtures'
@@ -122,7 +123,7 @@ async function mountView(query: Record<string, string> = {}) {
   const wrapper = mount(PreconsBrowseView, {
     props: { game: 'mtg' },
     global: {
-      plugins: [router],
+      plugins: [router, createPinia()],
       stubs: {
         PageBreadcrumbs: Empty,
         StickySearchBar: PassThrough,

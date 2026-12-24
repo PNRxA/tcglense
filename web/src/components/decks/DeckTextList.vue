@@ -37,7 +37,7 @@ function onClick(event: MouseEvent, name: string) {
 </script>
 
 <template>
-  <ul class="columns-1 gap-x-8 text-sm sm:columns-2 lg:columns-3">
+  <ul class="columns-1 gap-x-8 text-sm sm:columns-2 lg:columns-3 xl:columns-4">
     <li v-for="line in lines" :key="line.name" class="flex gap-2 py-0.5">
       <span class="text-muted-foreground w-6 shrink-0 text-right tabular-nums">{{
         line.copies

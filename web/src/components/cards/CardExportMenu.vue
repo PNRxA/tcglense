@@ -58,6 +58,8 @@ const props = defineProps<{
   total?: number
   /** Nothing to export (no results yet, or the query is in flight). */
   disabled?: boolean
+  /** Icon only below xl, for a crowded one-row toolbar. */
+  compact?: boolean
 }>()
 
 const exporting = ref(false)
@@ -136,7 +138,7 @@ async function download(format: CardExportFormat) {
       <DropdownMenuTrigger as-child>
         <Button variant="outline" size="sm" :disabled="disabled || exporting">
           <FileDown />
-          Export
+          <span :class="compact ? 'sr-only xl:not-sr-only' : undefined">Export</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" class="w-64">
@@ -169,7 +171,12 @@ async function download(format: CardExportFormat) {
         </template>
       </DropdownMenuContent>
     </DropdownMenu>
-    <p v-if="errorMessage" class="text-destructive mt-2 text-sm" aria-live="polite">
+    <!-- Laid over what follows: the menu sits in the sticky toolbar, which must keep its height. -->
+    <p
+      v-if="errorMessage"
+      class="bg-popover text-destructive absolute top-full right-0 z-10 mt-2 w-max max-w-64 rounded-md border px-3 py-2 text-sm shadow-md"
+      aria-live="polite"
+    >
       {{ errorMessage }}
     </p>
   </div>

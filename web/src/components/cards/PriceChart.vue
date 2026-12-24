@@ -141,7 +141,7 @@ const isEmpty = computed(
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <CardTitle v-if="!props.frameless" class="text-sm font-semibold">
-          {{ props.title }}
+          <h2>{{ props.title }}</h2>
         </CardTitle>
         <div
           class="bg-muted/50 inline-flex items-center gap-1 rounded-lg p-0.5"

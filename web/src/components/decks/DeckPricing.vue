@@ -203,10 +203,11 @@ async function confirmSwapAll() {
         </ul>
         <p v-else class="text-muted-foreground text-sm">No priced cards in the deck proper.</p>
 
-        <!-- Every row, most expensive first, with its cheapest printing and the saving. -->
-        <div v-if="expanded" :id="detailsId" class="border-t pt-3">
+        <!-- Every row, most expensive first, with its cheapest printing and the saving. The
+          columns follow the panel's own width: half a wide page, or all of a narrower one. -->
+        <div v-if="expanded" :id="detailsId" class="@container border-t pt-3">
           <div
-            class="text-muted-foreground hidden grid-cols-[minmax(0,1fr)_4rem_5.5rem_minmax(0,1fr)_5.5rem_5rem] gap-2 px-1.5 pb-1 text-xs sm:grid"
+            class="text-muted-foreground hidden grid-cols-[minmax(0,1fr)_2.5rem_4rem_6rem_3.5rem_4.25rem] @2xl:grid-cols-[minmax(0,1fr)_4rem_5.5rem_minmax(0,1fr)_5.5rem_5rem] gap-2 px-1.5 pb-1 text-xs sm:grid"
             aria-hidden="true"
           >
             <span>Card</span>
@@ -220,7 +221,7 @@ async function confirmSwapAll() {
             <li
               v-for="line in lines"
               :key="`${line.card.id}-${line.section_id}`"
-              class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 px-1.5 py-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_4rem_5.5rem_minmax(0,1fr)_5.5rem_5rem] sm:items-center"
+              class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 px-1.5 py-1.5 text-sm sm:grid-cols-[minmax(0,1fr)_2.5rem_4rem_6rem_3.5rem_4.25rem] @2xl:grid-cols-[minmax(0,1fr)_4rem_5.5rem_minmax(0,1fr)_5.5rem_5rem] sm:items-center"
               data-testid="pricing-line"
             >
               <div class="min-w-0">

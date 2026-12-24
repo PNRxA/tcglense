@@ -5,7 +5,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
-import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import LifeSignInPrompt from '@/components/life/LifeSignInPrompt.vue'
 import NewGameDialog from '@/components/life/NewGameDialog.vue'
 import SessionRow from '@/components/life/SessionRow.vue'
@@ -19,7 +19,6 @@ import {
   lifePath,
   lifePlayStatsPath,
   lifeSessionPath,
-  toolsPath,
 } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
@@ -80,13 +79,6 @@ const quickStartLabel = computed(
   () => `Start ${setup.playerCount}-player · ${setup.startingLife} life`,
 )
 
-const crumbs = computed(() => [
-  { label: 'Home', to: '/' },
-  { label: 'Tools', to: '/tools' },
-  { label: gameName.value, to: toolsPath(game.value) },
-  { label: 'Life counter' },
-])
-
 usePageMeta({
   title: () => `${gameName.value} life counter`,
   description: () =>
@@ -99,30 +91,20 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-4 py-8">
-    <PageBreadcrumbs :items="crumbs" />
-
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <LifeSignInPrompt v-if="auth.sessionResolved && !auth.isAuthenticated" :game-name="gameName" />
 
     <template v-else>
-      <header class="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
-            <HeartPulse class="size-7" aria-hidden="true" />
-            Life counter
-          </h1>
-          <p class="text-muted-foreground mt-2">
-            Count life at the table. Every change is kept, so you can undo a mis-tap and see how the
-            game went.
-          </p>
-        </div>
-        <div class="flex flex-wrap gap-2">
+      <PageHeader title="Life counter" :icon="HeartPulse">
+        Count life at the table. Every change is kept, so you can undo a mis-tap and see how the
+        game went.
+        <template #actions>
           <Button variant="outline" :disabled="starting" @click="quickStart">
             <Zap class="size-4" /> {{ quickStartLabel }}
           </Button>
           <NewGameDialog :game="game" :busy="starting" @start="startGame" />
-        </div>
-      </header>
+        </template>
+      </PageHeader>
 
       <p v-if="start.error.value" class="text-destructive mb-4 text-sm">
         {{ start.error.value.message }}
@@ -141,7 +123,7 @@ usePageMeta({
       <template v-else>
         <section v-if="active.length" class="mb-8">
           <h2 class="mb-3 text-sm font-medium">In progress</h2>
-          <div class="space-y-2">
+          <div class="grid grid-cols-1 gap-2 xl:grid-cols-2">
             <SessionRow v-for="s in active" :key="s.id" :session="s" :game="game" />
           </div>
         </section>
@@ -177,7 +159,7 @@ usePageMeta({
               </RouterLink>
             </div>
           </div>
-          <div v-if="finished.length" class="space-y-2">
+          <div v-if="finished.length" class="grid grid-cols-1 gap-2 xl:grid-cols-2">
             <SessionRow v-for="s in finished" :key="s.id" :session="s" :game="game" />
           </div>
           <div v-else-if="!active.length" class="bg-card rounded-xl border p-8 text-center">

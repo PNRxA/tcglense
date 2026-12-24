@@ -86,8 +86,8 @@ const confirmingClose = ref(false)
 </script>
 
 <template>
-  <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
-    <div class="space-y-4">
+  <div class="grid grid-cols-1 gap-4 lg:gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+    <div class="min-w-0 space-y-4">
       <header class="bg-card rounded-xl border p-4">
         <h1 class="text-xl font-semibold tracking-tight">
           {{ room.label || 'Play online' }}
@@ -125,7 +125,7 @@ const confirmingClose = ref(false)
       />
     </div>
 
-    <aside class="space-y-4">
+    <aside class="min-w-0 space-y-4">
       <PlayInviteLink :game="game" :code="code" />
       <PlayAssistantHint v-if="showAssistantHint" :code="code" />
 

@@ -39,6 +39,9 @@ const props = withDefaults(
     // The word the count line ends with: "owned" (the collection landing, the default)
     // or "wanted" (the wish-list landing, issue #167).
     countNoun?: CountNoun
+    // Reserve the height of a SetGroup's footer row, so a childless tile lines up with the
+    // collapsible tiles sharing its grid. `SetGroupGrid` turns it off where there are none.
+    reserveGroupSpace?: boolean
   }>(),
   {
     variant: 'default',
@@ -49,6 +52,7 @@ const props = withDefaults(
     ownedValue: undefined,
     bulkValue: undefined,
     countNoun: 'owned',
+    reserveGroupSpace: true,
   },
 )
 
@@ -198,6 +202,10 @@ const copiesLabel = computed(() =>
          height + its pb-2). Only needed once the grid is multi-column (sm+); in
          the single-column layout there is no row neighbour to match, so the tile
          stays compact. -->
-    <div v-if="variant === 'default'" aria-hidden="true" class="hidden h-11 sm:block"></div>
+    <div
+      v-if="variant === 'default' && reserveGroupSpace"
+      aria-hidden="true"
+      class="hidden h-11 sm:block"
+    ></div>
   </RouterLink>
 </template>

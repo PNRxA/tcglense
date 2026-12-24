@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
-import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import PlayCreateRoomForm from '@/components/play/PlayCreateRoomForm.vue'
 import PlayRoomRow from '@/components/play/PlayRoomRow.vue'
 import PlaySignInPrompt from '@/components/play/PlaySignInPrompt.vue'
@@ -17,7 +17,7 @@ import { useCreatePlayRoom, useDeletePlayRoom, usePlayRoomsQuery } from '@/compo
 import type { CreatePlayRoomBody, PlayRoomSummary } from '@/lib/api/play'
 import { PLAY_CODE_LENGTH } from '@/lib/api/play'
 import { rememberSeatToken } from '@/lib/playSeat'
-import { playRoomPath, playPath, toolsFor, toolsPath } from '@/lib/tools'
+import { playRoomPath, playPath, toolsFor } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -74,13 +74,6 @@ function openCode() {
 /** The registry's maturity tag for this tool, so the page and the nav can't disagree. */
 const stage = computed(() => toolsFor(game.value).find((tool) => tool.slug === 'play')?.stage)
 
-const crumbs = computed(() => [
-  { label: 'Home', to: '/' },
-  { label: 'Tools', to: '/tools' },
-  { label: gameName.value, to: toolsPath(game.value) },
-  { label: 'Play online' },
-])
-
 usePageMeta({
   title: () => `Play ${gameName.value} online`,
   description: () =>
@@ -93,38 +86,33 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl px-4 py-8">
-    <PageBreadcrumbs :items="crumbs" />
-
-    <header class="mb-8">
-      <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
-        <Swords class="size-7" aria-hidden="true" />
-        Play online
-        <ToolStageChip v-if="stage" :stage="stage" class="ml-1 self-center text-xs" />
-      </h1>
-      <p class="text-muted-foreground mt-2 max-w-2xl">
-        Open a table, send your friends the link, and play a manual game of {{ gameName }} in the
-        browser. Nothing is enforced — it's paper, with the shuffling done for you.
-      </p>
-      <p v-if="stage" class="text-muted-foreground mt-2 max-w-2xl text-sm">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <PageHeader title="Play online" :icon="Swords">
+      <template v-if="stage" #badge>
+        <ToolStageChip :stage="stage" class="ml-1 self-center text-xs" />
+      </template>
+      Open a table, send your friends the link, and play a manual game of {{ gameName }} in the
+      browser. Nothing is enforced — it's paper, with the shuffling done for you.
+      <template v-if="stage">
         The table is in alpha: it works, but it's still settling, so expect rough edges and changes
         between visits.
-      </p>
-      <ul class="text-muted-foreground mt-4 grid gap-3 text-sm sm:grid-cols-3">
-        <li class="flex items-start gap-2">
-          <Link2 class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          One invite link; guests join with just a name.
-        </li>
-        <li class="flex items-start gap-2">
-          <ClipboardList class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          Play one of your decks, any precon, or a pasted list.
-        </li>
-        <li class="flex items-start gap-2">
-          <Users class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          Two to six players around a shared table.
-        </li>
-      </ul>
-    </header>
+      </template>
+    </PageHeader>
+    <!-- What a room is, at a glance; a phone goes straight to the form. -->
+    <ul class="text-muted-foreground -mt-2 mb-6 hidden flex-wrap gap-x-8 gap-y-2 text-sm sm:flex">
+      <li class="flex items-center gap-2">
+        <Link2 class="size-4 shrink-0" aria-hidden="true" />
+        One invite link; guests join with just a name.
+      </li>
+      <li class="flex items-center gap-2">
+        <ClipboardList class="size-4 shrink-0" aria-hidden="true" />
+        Play one of your decks, any precon, or a pasted list.
+      </li>
+      <li class="flex items-center gap-2">
+        <Users class="size-4 shrink-0" aria-hidden="true" />
+        Two to six players around a shared table.
+      </li>
+    </ul>
 
     <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div class="space-y-6">

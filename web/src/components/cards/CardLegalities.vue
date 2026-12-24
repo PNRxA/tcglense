@@ -44,7 +44,9 @@ const formats = computed(() =>
 <template>
   <div v-if="card.legalities !== null" class="bg-card rounded-xl border p-4 shadow-sm">
     <h2 class="mb-3 text-sm font-semibold">Format legality</h2>
-    <div class="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+    <!-- As many columns as hold a chip and its label side by side. Counted from this panel's
+      own width: the zone it sits in is narrow at widths where the viewport is not. -->
+    <div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10.5rem),1fr))] gap-x-4 gap-y-2">
       <div
         v-for="format in formats"
         :key="format.key"

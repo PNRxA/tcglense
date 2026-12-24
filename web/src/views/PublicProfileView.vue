@@ -45,7 +45,7 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <!-- Unknown handle / no public games. -->
     <div v-if="notFound" class="py-20 text-center">
       <h1 class="text-2xl font-semibold tracking-tight">Collection not found</h1>
@@ -60,7 +60,7 @@ usePageMeta({
     </div>
 
     <template v-else-if="profile">
-      <header class="mb-8 flex items-center gap-4">
+      <header class="mb-6 flex items-center gap-4">
         <div class="bg-muted flex size-16 shrink-0 items-center justify-center rounded-full">
           <UserCircle class="text-muted-foreground size-9" />
         </div>
@@ -78,7 +78,7 @@ usePageMeta({
         <h2 class="text-muted-foreground mb-3 text-xs font-medium tracking-wide uppercase">
           Public collections
         </h2>
-        <ul class="grid gap-4 sm:grid-cols-2">
+        <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           <li v-for="entry in profile.games" :key="entry.game">
             <RouterLink
               :to="`/u/${handle}/${entry.game}`"
@@ -119,7 +119,7 @@ usePageMeta({
         <h2 class="text-muted-foreground mt-8 mb-3 text-xs font-medium tracking-wide uppercase">
           Public wish lists
         </h2>
-        <ul class="grid gap-4 sm:grid-cols-2">
+        <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           <li v-for="entry in profile.wishlists" :key="entry.game">
             <RouterLink
               :to="`/u/${handle}/wishlist/${entry.game}`"
@@ -160,7 +160,7 @@ usePageMeta({
         <h2 class="text-muted-foreground mt-8 mb-3 text-xs font-medium tracking-wide uppercase">
           Public decks
         </h2>
-        <ul class="grid gap-4 sm:grid-cols-2">
+        <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           <li v-for="deck in publicDecks" :key="deck.id">
             <RouterLink
               :to="`/u/${handle}/decks/${deck.id}`"
@@ -186,7 +186,7 @@ usePageMeta({
         <h2 class="text-muted-foreground mt-8 mb-3 text-xs font-medium tracking-wide uppercase">
           Public binders
         </h2>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5 2xl:grid-cols-6">
           <BinderTile
             v-for="binder in publicBinders"
             :key="binder.id"

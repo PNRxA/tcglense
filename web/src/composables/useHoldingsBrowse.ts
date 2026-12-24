@@ -1,4 +1,4 @@
-import { computed, ref, toRef, type ComputedRef } from 'vue'
+import { computed, toRef, type ComputedRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { searchErrorMessage, useCardSearch } from '@/composables/useCardSearch'
 import { useCopiesFilter } from '@/composables/useCopiesFilter'
@@ -107,11 +107,9 @@ export interface HoldingsBrowseSurface {
 
 /**
  * The whole shared script engine for a holding browse view. Pass the view's `{ game, code }`
- * props and its `surface` config; the returned refs/computeds are what the (per-holding)
- * template binds. The two templates legitimately differ — the collection renders a bulk-value
- * slice and no `list`/collection-counts props; the wish list omits bulk value and threads
- * `list="wishlist"` + `:collection-counts`/`:owned-marks` through the grids — so only the
- * script is shared.
+ * props and its `surface` config, then hand the result to `components/cards/HoldingsBrowse.vue`,
+ * the page all four holding browse views render. What still differs per surface there (the bulk
+ * slice, `list="wishlist"`, export and buy-all, the wording) is that component's props and slots.
  */
 export function useHoldingsBrowse(
   props: { game: string; code?: string },
@@ -497,9 +495,6 @@ export function useHoldingsBrowse(
   // sub-types share a page size, but pick by mode so the two can diverge later.
   const groupPageSize = computed(() => (bySubtype.value ? SUBTYPE_PAGE_SIZE : DROP_PAGE_SIZE))
   const pageSize = computed(() => (grouped.value ? groupPageSize.value : CARD_PAGE_SIZE))
-  // The top of the results (the controls row above the grid) — both pagers scroll here so a
-  // page change starts at the top of the listing, clearing the sticky search bar (issue #258).
-  const resultsTop = ref<HTMLElement | null>(null)
   useClampPage(page, () => ({
     ready: listIsSuccess.value,
     total: total.value,
@@ -622,11 +617,13 @@ export function useHoldingsBrowse(
     updating,
     hasCards,
     listIsFetching,
-    groupPageSize,
-    resultsTop,
+    pageSize,
     countLabel,
     searchPlaceholder,
     loadingLabel,
     errorMessage,
   }
 }
+
+/** What the engine hands its views — and they hand on to `HoldingsBrowse.vue`. */
+export type HoldingsBrowse = ReturnType<typeof useHoldingsBrowse>

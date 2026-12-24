@@ -19,7 +19,7 @@ const links = computed(() => cardReferenceLinksFor(props.game, props.card))
 <template>
   <Card v-if="links.length" class="gap-4 py-4">
     <CardHeader>
-      <CardTitle class="text-sm font-semibold">More about this card</CardTitle>
+      <CardTitle class="text-sm font-semibold"><h2>More about this card</h2></CardTitle>
     </CardHeader>
     <CardContent>
       <div class="flex flex-wrap gap-2">

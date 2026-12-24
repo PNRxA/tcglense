@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, toRef, useId, type Ref } from 'vue'
 import { ChevronDown } from '@lucide/vue'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import ManaSymbols from '@/components/cards/ManaSymbols.vue'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
@@ -191,26 +191,16 @@ const TONE_CLASS: Record<GlanceTone, string> = {
 <template>
   <div class="mb-6">
     <Card class="gap-3 py-4" :aria-busy="pendingCount > 0 || undefined">
-      <CardHeader class="flex flex-row items-center justify-between gap-3 space-y-0 pb-0">
-        <CardTitle class="text-base">Overview</CardTitle>
-        <button
-          type="button"
-          class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex shrink-0 items-center gap-1 rounded-sm text-xs font-medium outline-none focus-visible:ring-3"
-          :aria-expanded="expanded"
-          :aria-controls="expanded ? bodyId : undefined"
-          @click="toggle"
-        >
-          {{ expanded ? 'Hide details' : 'Show details' }}
-          <ChevronDown
-            class="size-3.5 transition-transform"
-            :class="expanded ? 'rotate-180' : ''"
-            aria-hidden="true"
-          />
-        </button>
-      </CardHeader>
-      <CardContent class="space-y-2">
+      <!-- One row where there is room — the name, the chips, the disclosure — so the card costs
+        the list below as little height as it can; the chips take a line of their own on a
+        phone. -->
+      <CardContent class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <CardTitle class="mr-auto text-base lg:mr-0">Overview</CardTitle>
         <!-- The strip: one chip per answer, in the order the panels stack below. -->
-        <ul class="flex flex-wrap items-center gap-1.5" aria-label="Deck at a glance">
+        <ul
+          class="order-last flex min-w-0 basis-full flex-wrap items-center gap-1.5 lg:order-none lg:flex-1 lg:basis-0"
+          aria-label="Deck at a glance"
+        >
           <li
             v-if="legalityPending"
             class="text-muted-foreground inline-flex items-center rounded-md border px-1.5 py-0.5 text-xs"
@@ -247,13 +237,36 @@ const TONE_CLASS: Record<GlanceTone, string> = {
             Nothing to summarise until the deck has cards.
           </li>
         </ul>
-        <p v-if="!expanded" class="text-muted-foreground text-xs">{{ description }}</p>
+        <button
+          type="button"
+          class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex shrink-0 items-center gap-1 rounded-sm text-xs font-medium outline-none focus-visible:ring-3"
+          :aria-expanded="expanded"
+          :aria-controls="expanded ? bodyId : undefined"
+          @click="toggle"
+        >
+          {{ expanded ? 'Hide details' : 'Show details' }}
+          <ChevronDown
+            class="size-3.5 transition-transform"
+            :class="expanded ? 'rotate-180' : ''"
+            aria-hidden="true"
+          />
+        </button>
+        <p v-if="!expanded" class="text-muted-foreground order-last basis-full text-xs">
+          {{ description }}
+        </p>
       </CardContent>
     </Card>
 
     <!-- The stack, mounted only while open: every panel below fires its read on mount, and
-      each shares its key with the read above, so it opens onto the entry the strip filled. -->
-    <div v-if="expanded" :id="bodyId" class="mt-6">
+      each shares its key with the read above, so it opens onto the entry the strip filled.
+      On a wide page it is two columns: a view puts its panels in two plain wrappers, in
+      reading order (so the columns never reorder the stack a phone shows), and marks anything
+      that needs the full width `col-span-full`. -->
+    <div
+      v-if="expanded"
+      :id="bodyId"
+      class="mt-6 grid grid-cols-1 items-start gap-x-6 min-[88rem]:grid-cols-2 [&>*]:min-w-0"
+    >
       <slot />
     </div>
   </div>

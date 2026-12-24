@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { COMMIT_DELAY_MS } from '@/composables/useLifeTaps'
 import { LIVE_REFRESH_MS } from '@/lib/lifeLiveRefresh'
+import { useShellStore } from '@/stores/shell'
 
 // The live game's write guard: every write on the open game (a tap commit, a correction, an
 // undo, a finish) cancels a background read already in flight *before* it is sent and keeps the
@@ -20,6 +22,7 @@ function deferred<T = unknown>() {
 const stubs = vi.hoisted(() => ({
   log: [] as string[],
   interval: undefined as Ref<number | false> | undefined,
+  data: undefined as Ref<{ session: { status: string } }> | undefined,
   adjust: vi.fn<(vars: unknown) => Promise<unknown>>(),
   undo: vi.fn<(vars: unknown) => Promise<unknown>>(),
   finish: vi.fn<(vars: unknown) => Promise<unknown>>(),
@@ -39,21 +42,21 @@ vi.mock('@/composables/useLifeCounter', async () => {
       interval: Ref<number | false>,
     ) => {
       stubs.interval = interval
-      return {
-        data: ref({
-          session: {
-            id: 7,
-            status: 'active',
-            layout: '',
-            counters: [],
-            started_at: '2026-12-01T00:00:00Z',
-            finished_at: null,
-            players: [{ id: 1, life: 40, rotation: 0 }],
-          },
-          events: [],
+      const data = ref({
+        session: {
+          id: 7,
+          status: 'active',
+          layout: '',
           counters: [],
-        }),
-      }
+          started_at: '2026-12-01T00:00:00Z',
+          finished_at: null,
+          players: [{ id: 1, life: 40, rotation: 0 }],
+        },
+        events: [],
+        counters: [],
+      })
+      stubs.data = data
+      return { data }
     },
     useAdjustLifeMutation: mutation((vars) => stubs.adjust(vars)),
     useUndoLifeEventMutation: mutation((vars) => stubs.undo(vars)),
@@ -101,6 +104,7 @@ const interval = {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.useFakeTimers()
   stubs.log = []
   for (const [name, fn] of [
@@ -117,6 +121,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('useLifeSession live-game writes', () => {
@@ -171,4 +176,42 @@ describe('useLifeSession live-game writes', () => {
       expect(interval.value).toBe(LIVE_REFRESH_MS)
     })
   }
+})
+
+describe('useLifeSession focus mode', () => {
+  /** Whether the screen matches the engine's "phone or tablet" query. */
+  function onTableDevice(matches: boolean) {
+    vi.stubGlobal('matchMedia', () => ({ matches }))
+  }
+
+  it('opens a running game full screen on a phone or tablet, hiding the site chrome', () => {
+    onTableDevice(true)
+    const engine = setup()
+    expect(engine.focused.value).toBe(true)
+    expect(useShellStore().fullViewport).toBe(true)
+  })
+
+  it('leaves it to the toggle on a desktop', async () => {
+    onTableDevice(false)
+    const engine = setup()
+    expect(engine.focused.value).toBe(false)
+    engine.focused.value = true
+    await settle()
+    expect(useShellStore().fullViewport).toBe(true)
+  })
+
+  it('stays out once left, and ends with the game', async () => {
+    onTableDevice(true)
+    const engine = setup()
+    engine.focused.value = false
+    await settle()
+    expect(engine.focused.value).toBe(false)
+    expect(useShellStore().fullViewport).toBe(false)
+
+    engine.focused.value = true
+    stubs.data!.value.session.status = 'finished'
+    await settle()
+    expect(engine.focused.value).toBe(false)
+    expect(useShellStore().fullViewport).toBe(false)
+  })
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, toRef } from 'vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import CollapsibleSection from '@/components/shared/CollapsibleSection.vue'
 import SetCostBlock from '@/components/sets/SetCostBlock.vue'
@@ -18,7 +18,8 @@ import { artistQuery, countOf, keywordQuery, statBars } from '@/lib/setStats'
 // owned counts stay on the grid below.
 const props = defineProps<{ game: string; code: string }>()
 
-const expanded = ref(false)
+// The page can own the open state, to open the panel from a button elsewhere.
+const expanded = defineModel<boolean>('expanded', { default: false })
 const { query, stats, sections, empty } = useSetStats(
   toRef(props, 'game'),
   toRef(props, 'code'),

@@ -37,8 +37,8 @@ const warm = (to: string) => prefetchRouteChunks(router, to)
   <footer class="border-t">
     <div class="mx-auto max-w-page px-4 py-10">
       <!-- Tier 1: link columns. Col 1 is the brand; cols 2–4 sit inside one Footer nav
-           landmark (display:contents so the 4-col grid still lays them out). -->
-      <div class="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+           landmark (display:contents so the grid still lays them out); Product, the long one, runs in two. -->
+      <div class="grid gap-8 sm:grid-cols-2 lg:grid-cols-5">
         <div>
           <div class="flex items-baseline gap-2">
             <!-- Same wordmark treatment as the header brand — the footer carries the
@@ -76,11 +76,11 @@ const warm = (to: string) => prefetchRouteChunks(router, to)
         </div>
 
         <nav aria-label="Footer" class="contents">
-          <div>
+          <div class="lg:col-span-2">
             <h2 class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
               Product
             </h2>
-            <ul class="mt-3 space-y-2">
+            <ul class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
               <li v-for="item in productItems" :key="item.id">
                 <RouterLink
                   :to="item.landing"

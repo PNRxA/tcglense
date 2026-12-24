@@ -1,4 +1,4 @@
-import { computed, ref, watchEffect, type Ref } from 'vue'
+import { computed, ref, watch, watchEffect, type Ref } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import type { LifeCounter, LifeEvent, LifeSeat } from '@/lib/api'
 import type { LifeRotation } from '@/lib/api/life'
@@ -19,10 +19,17 @@ import {
   useLifeSessionQuery,
   useUndoLifeEventMutation,
 } from '@/composables/useLifeCounter'
+import { useFullViewport } from '@/composables/useFullViewport'
 import { useLifeTaps } from '@/composables/useLifeTaps'
 import { useLifeDevicesEnabled } from '@/composables/usePublicConfig'
 import { liveRefreshInterval } from '@/lib/lifeLiveRefresh'
 import { useWakeLock } from '@/composables/useWakeLock'
+
+/** A screen that gets laid on the table: a phone or tablet by its size, or by touch being its
+ * main input (a large tablet in landscape is as wide as a laptop). */
+function isTableDevice(): boolean {
+  return window.matchMedia?.('(width < 80rem), (pointer: coarse)')?.matches === true
+}
 
 /**
  * The live life-counter engine: everything `LifeSessionView` needs to render and drive one
@@ -266,8 +273,21 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
   /** The newest recorded change, which is the one an "Undo" button should offer. */
   const lastEvent = computed<LifeEvent | undefined>(() => events.value[events.value.length - 1])
 
-  /** Focus mode: the mat fills the viewport and the page chrome gets out of the way. */
+  /**
+   * Focus mode: the mat fills the viewport and the site's chrome gets out of the way. A game being
+   * played on a phone or tablet opens in it — the screen is lying between the players, where a
+   * sidebar or a tab bar only takes room from the totals. Recording the result ends it, because
+   * what comes next (the scoreboard, the history, the way out) is on the page.
+   */
   const focused = ref(false)
+  watch(
+    [sessionId, isActive],
+    ([, active]) => {
+      focused.value = active && (focused.value || isTableDevice())
+    },
+    { immediate: true },
+  )
+  useFullViewport(focused)
 
   /** Elapsed play time, ticking while the game is live so the toolbar can show it. */
   const now = ref(Date.now())

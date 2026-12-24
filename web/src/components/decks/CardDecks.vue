@@ -91,7 +91,7 @@ watch(id, () => {
 </script>
 
 <template>
-  <section v-if="ownedVisible || precons.length">
+  <section v-if="ownedVisible || precons.length" class="@container">
     <h2 class="mb-3 text-base font-semibold tracking-tight">Decks</h2>
     <div class="space-y-3">
       <CollapsibleSection
@@ -142,7 +142,7 @@ watch(id, () => {
         :count="preconTotal"
         blurb="Published decklists that include this card (any printing)."
       >
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-3 @xl:grid-cols-2">
           <!-- Chips sit under the tile, not overlaid on it: PreconTile reserves no
             top-right gutter, so an absolute stack landed on long deck names. -->
           <div v-for="entry in precons" :key="entry.precon.slug" class="flex flex-col gap-1.5">

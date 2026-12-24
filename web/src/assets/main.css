@@ -100,9 +100,9 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  /* The page width (`max-w-page`): every catalog/library page wrapper, beside the sidebar.
+  /* The page width (`max-w-page`): every catalog/library page wrapper; fills a 1920px screen beside the sidebar.
      Reading and form pages stay on Tailwind's own narrower steps. */
-  --container-page: 90rem;
+  --container-page: 105rem;
   /* Elevation utilities (shadow-card, shadow-lift) that swap per theme — light mode
      casts warm ink, dark mode needs true black at higher opacity to read at all. */
   --shadow-card: var(--surface-shadow);

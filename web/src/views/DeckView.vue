@@ -189,7 +189,7 @@ function copyDeckList() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-6">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"
       class="mx-auto max-w-md py-16 text-center"
@@ -222,7 +222,7 @@ function copyDeckList() {
       <!-- Header -->
       <RouterLink
         :to="`/decks/${game}`"
-        class="text-muted-foreground hover:text-foreground mb-3 inline-flex items-center gap-1 text-sm"
+        class="text-muted-foreground hover:text-foreground mb-3 inline-flex md:hidden items-center gap-1 text-sm"
       >
         <ArrowLeft class="size-4" /> All decks
       </RouterLink>
@@ -233,7 +233,7 @@ function copyDeckList() {
       />
 
       <header class="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div class="min-w-0">
+        <div class="min-w-0 flex-1 basis-80">
           <h1 class="truncate text-2xl font-semibold tracking-tight">{{ deck.name }}</h1>
           <!-- The totals describe the deck proper; anything parked in a maybeboard gets its
             own trailing clause so it never silently inflates "how big is this deck". -->
@@ -247,21 +247,20 @@ function copyDeckList() {
               · +{{ deck.maybeboard_summary.total_cards }} maybeboard</span
             >
           </p>
+        </div>
+        <!-- The facts with a link of their own take a full-width line: under the title on a
+             narrow screen, under the title and its buttons once those share a row. -->
+        <div class="flex basis-full flex-wrap gap-x-6 gap-y-1 empty:hidden lg:order-last lg:-mt-2">
           <!-- What's still to buy for this deck, priced (issue #675) — its share of the
                shortfall across every deck, linking to the shopping list scoped to it. Hidden
                for an empty deck: nothing to finish. -->
-          <DeckToFinish
-            v-if="deck.summary.total_cards > 0"
-            class="mt-1"
-            :game="game"
-            :deck-id="deck.id"
-          />
+          <DeckToFinish v-if="deck.summary.total_cards > 0" :game="game" :deck-id="deck.id" />
           <!-- How this deck has actually done in games tracked with the life counter. Renders
                nothing until it has been played, so a deck page never grows an empty 0-0 line. -->
-          <DeckMatchRecord class="mt-1" :game="game" :deck-id="deck.id" />
+          <DeckMatchRecord :game="game" :deck-id="deck.id" />
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-1 sm:gap-2">
           <!-- Share -->
           <Popover>
             <PopoverTrigger as-child>
@@ -320,7 +319,7 @@ function copyDeckList() {
           <DropdownMenu>
             <DropdownMenuTrigger as-child>
               <Button variant="outline" size="sm" :disabled="exporting">
-                <FileDown class="size-4" /> Export
+                <FileDown class="hidden size-4 sm:block" /> Export
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -337,7 +336,7 @@ function copyDeckList() {
           <!-- Settings -->
           <DropdownMenu>
             <DropdownMenuTrigger as-child>
-              <Button variant="outline" size="icon" aria-label="Deck settings"
+              <Button variant="outline" size="icon-sm" aria-label="Deck settings"
                 ><Settings2 class="size-4"
               /></Button>
             </DropdownMenuTrigger>
@@ -396,58 +395,71 @@ function copyDeckList() {
       >
         <!-- Is this deck legal in its format? (issue #557) — a verdict the server works out
         (#596), so it arrives after the deck does and says so while it's on its way. -->
-        <p v-if="legalityQuery.isPending.value" class="text-muted-foreground mb-4 text-sm">
+        <p
+          v-if="legalityQuery.isPending.value"
+          class="text-muted-foreground col-span-full mb-4 text-sm"
+        >
           <UpdatingCue label="Checking format legality…" />
         </p>
-        <DeckLegalityBanner v-else-if="legality" :legality="legality" class="mb-4" />
+        <DeckLegalityBanner v-else-if="legality" :legality="legality" class="col-span-full mb-4" />
 
-        <!-- Estimated Commander bracket — renders nothing for a deck in any other format,
+        <div>
+          <!-- Estimated Commander bracket — renders nothing for a deck in any other format,
         and nothing at all until the deck has cards in it (an empty list has no power
         level to read). -->
-        <DeckBracket
-          v-if="deck.summary.total_cards > 0"
-          :game="game"
-          :deck-id="deck.id"
-          :format="deck.format"
-        />
+          <DeckBracket
+            v-if="deck.summary.total_cards > 0"
+            :game="game"
+            :deck-id="deck.id"
+            :format="deck.format"
+          />
 
-        <DeckStats :game="game" :deck-id="deck.id" :sections="sections" />
+          <DeckStats :game="game" :deck-id="deck.id" :sections="sections" />
 
-        <!-- What the deck's cards *do* (issue #671). The bars double as a filter for the card
+          <!-- What the deck's cards *do* (issue #671). The bars double as a filter for the card
         list below, which is why the query lives in the editor engine rather than in here. -->
-        <DeckRoles
-          v-model:role="filterRole"
-          :game="game"
-          :roles="roles"
-          :pending="rolesQuery.isPending.value"
-          :failed="rolesQuery.isLoadingError.value"
-          :stale="rolesQuery.isRefetchError.value"
-        />
-        <!-- Colour sources against pip requirements (issue #670). Hidden for an empty deck,
+          <DeckRoles
+            v-model:role="filterRole"
+            :game="game"
+            :roles="roles"
+            :pending="rolesQuery.isPending.value"
+            :failed="rolesQuery.isLoadingError.value"
+            :stale="rolesQuery.isRefetchError.value"
+          />
+        </div>
+
+        <div>
+          <!-- Colour sources against pip requirements (issue #670). Hidden for an empty deck,
         which has nothing to cast and nothing to cast it with. -->
-        <DeckMana v-if="deck.summary.total_cards > 0" :game="game" :deck-id="deck.id" />
+          <DeckMana v-if="deck.summary.total_cards > 0" :game="game" :deck-id="deck.id" />
 
-        <!-- Where the money is (issue #672): the value per card, the cheapest printing of
+          <!-- Where the money is (issue #672): the value per card, the cheapest printing of
         each, and the swaps that would realise the saving. Nothing to price in an empty deck. -->
-        <DeckPricing v-if="deck.summary.total_cards > 0" :game="game" :deck-id="deck.id" />
+          <DeckPricing v-if="deck.summary.total_cards > 0" :game="game" :deck-id="deck.id" />
 
-        <!-- Cards you already own that the deck could play (issue #684): in its colours, legal
+          <!-- Cards you already own that the deck could play (issue #684): in its colours, legal
         in its format, not in it yet, most popular first. Owner-only — it reads the caller's
         collection — and hidden for an empty deck, which has no colours to fit. -->
-        <DeckSuggestions
-          v-if="deck.summary.total_cards > 0"
-          :game="game"
-          :deck-id="deck.id"
-          :sections="sections"
-          :cards="allCards"
-        />
+          <DeckSuggestions
+            v-if="deck.summary.total_cards > 0"
+            :game="game"
+            :deck-id="deck.id"
+            :sections="sections"
+            :cards="allCards"
+          />
 
-        <!-- Goldfish a sample hand (issue #596). -->
-        <DeckGoldfish :game="game" :deck-id="deck.id" />
+          <!-- Goldfish a sample hand (issue #596). -->
+          <DeckGoldfish :game="game" :deck-id="deck.id" />
+        </div>
 
         <!-- What changed against another of your decks (issue #674). Keyed on the deck id so
         navigating v1 → v2 (as the Duplicate action does) remounts it with a fresh pick. -->
-        <DeckCompare :key="deck.id" class="mb-6" :game="game" :deck-id="deck.id" />
+        <DeckCompare
+          :key="deck.id"
+          class="col-span-full mt-0 mb-6"
+          :game="game"
+          :deck-id="deck.id"
+        />
       </DeckOverview>
 
       <!-- Add cards -->
@@ -466,7 +478,7 @@ function copyDeckList() {
         <CardSearchBox
           v-if="allCards.length > 0"
           v-model="filterQuery"
-          class="w-full sm:w-60"
+          class="w-full sm:w-60 lg:w-44 xl:w-60"
           placeholder="Filter cards…"
           aria-label="Filter cards by name, type, text, set, number, rarity, or language"
         />
@@ -540,10 +552,7 @@ function copyDeckList() {
       </p>
 
       <!-- Sections -->
-      <div
-        v-if="visibleSections.length > 0"
-        class="xl:grid xl:grid-cols-[12rem_minmax(0,1fr)] xl:gap-6"
-      >
+      <div v-if="visibleSections.length > 0">
         <DeckSectionNav :items="sectionNavItems" />
         <div class="min-w-0">
           <section

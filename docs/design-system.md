@@ -150,7 +150,7 @@ receipts below and an arbitrary hex could not.
   measured from the viewport's top edge — don't add the bar's height to it.
 - **Viewport breakpoints are not content widths**: the page column is about 232px narrower than
   the viewport from `lg` up (64px at `md`), so a grid that needs 1024px of room starts at `xl`.
-- **Page width** is one token, `max-w-page` (`--container-page`, 90rem), on every catalog and
+- **Page width** is one token, `max-w-page` (`--container-page`, 105rem: a 1920px screen less the sidebar), on every catalog and
   library page wrapper: `mx-auto max-w-page px-4 …`. The API's pre-mount summary wears the same
   wrapper (`MAIN_CLASS` in `api/src/handlers/spa/summary.rs`, whose classes must exist in the
   built CSS). Reading, form and single-list pages take a narrower Tailwind step (`max-w-5xl`

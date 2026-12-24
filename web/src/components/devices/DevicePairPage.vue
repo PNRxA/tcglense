@@ -22,8 +22,8 @@ const config = usePublicConfigQuery()
 </script>
 
 <template>
-  <div class="mx-auto max-w-xl px-4 py-12">
-    <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <h1 class="flex items-center gap-2 text-2xl font-semibold tracking-tight md:text-3xl">
       <component :is="icon" class="size-7" /> Pair a {{ noun }}
     </h1>
 
@@ -31,12 +31,14 @@ const config = usePublicConfigQuery()
       <LoaderCircle class="size-4 animate-spin" /> Loading…
     </div>
 
-    <div v-else-if="!enabled" class="mt-8"><slot name="disabled" /></div>
+    <div v-else-if="!enabled" class="mt-6 max-w-2xl"><slot name="disabled" /></div>
 
-    <DevicePairPanel v-else :pairing="pairing" :noun="noun" :code-label="codeLabel">
-      <template #warning><slot name="warning" /></template>
-      <template #paired><slot name="paired" /></template>
-      <template #help><slot name="help" /></template>
-    </DevicePairPanel>
+    <div v-else class="max-w-2xl">
+      <DevicePairPanel :pairing="pairing" :noun="noun" :code-label="codeLabel">
+        <template #warning><slot name="warning" /></template>
+        <template #paired><slot name="paired" /></template>
+        <template #help><slot name="help" /></template>
+      </DevicePairPanel>
+    </div>
   </div>
 </template>

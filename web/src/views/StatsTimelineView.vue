@@ -27,7 +27,7 @@ const span = computed(() => yearSpan(timeline.value?.years ?? []))
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="page" />
 
     <StatsUnknownGame v-if="unknownGame" :game="game" />
@@ -50,10 +50,12 @@ const span = computed(() => yearSpan(timeline.value?.years ?? []))
           {{ timeline.partial_year }} is still under way: its figures run to
           {{ timeline.method.as_of }} and are drawn faded.
         </p>
-        <div class="grid gap-6 lg:grid-cols-2">
+        <!-- An odd last chart takes the whole row in two columns. -->
+        <div class="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
           <AlmanacChartCard
             v-for="chart in charts"
             :key="chart.key"
+            class="lg:last:odd:col-span-2 2xl:last:odd:col-span-1"
             :data-chart="chart.key"
             :title="chart.title"
             :caption="chart.caption"

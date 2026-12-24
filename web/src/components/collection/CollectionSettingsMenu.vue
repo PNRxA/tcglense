@@ -38,9 +38,14 @@ function setShowMovers(next: boolean) {
 <template>
   <Popover>
     <PopoverTrigger as-child>
-      <Button variant="outline" size="sm" class="shrink-0">
+      <Button
+        variant="outline"
+        size="icon"
+        class="size-11 shrink-0 md:size-9"
+        aria-label="Settings"
+        title="Settings"
+      >
         <Settings2 />
-        Settings
       </Button>
     </PopoverTrigger>
     <PopoverContent align="end" class="w-80 space-y-4">

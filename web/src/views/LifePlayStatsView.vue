@@ -4,13 +4,15 @@ import { RouterLink } from 'vue-router'
 import { ChartColumn, Swords } from '@lucide/vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import PageHeader from '@/components/PageHeader.vue'
+import { buttonVariants } from '@/components/ui/button'
 import LifeSignInPrompt from '@/components/life/LifeSignInPrompt.vue'
 import PlayStatsCombat from '@/components/life/PlayStatsCombat.vue'
 import PlayStatsDecks from '@/components/life/PlayStatsDecks.vue'
 import PlayStatsTracked from '@/components/life/PlayStatsTracked.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useLifePlayStats } from '@/composables/useLifePlayStats'
-import { lifeDeckStatsPath, lifePath, lifePlayStatsPath, toolsPath } from '@/lib/tools'
+import { lifeDeckStatsPath, lifePath, lifePlayStatsPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -28,8 +30,6 @@ const { isPending, isError, stats, isEmpty, months, breakdowns, lossCauses, podS
   useLifePlayStats(game, signedIn)
 
 const crumbs = computed(() => [
-  { label: 'Tools', to: '/tools' },
-  { label: gameName.value, to: toolsPath(game.value) },
   { label: 'Life counter', to: lifePath(game.value) },
   { label: 'Play stats' },
 ])
@@ -42,28 +42,23 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="crumbs" />
 
     <LifeSignInPrompt v-if="auth.sessionResolved && !auth.isAuthenticated" :game-name="gameName" />
 
     <template v-else>
-      <header class="mb-8">
-        <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
-          <ChartColumn class="size-7" aria-hidden="true" />
-          Play stats
-        </h1>
-        <p class="text-muted-foreground mt-2">
-          How your {{ gameName }} games have gone, from the games you've finished on the life
-          counter.
+      <PageHeader title="Play stats" :icon="ChartColumn">
+        How your {{ gameName }} games have gone, from the games you've finished on the life counter.
+        <template #actions>
           <RouterLink
             :to="lifeDeckStatsPath(game)"
-            class="text-foreground inline-flex items-center gap-1 font-medium hover:underline"
+            :class="buttonVariants({ variant: 'outline', size: 'sm' })"
           >
             <Swords class="size-4" aria-hidden="true" /> Deck records
           </RouterLink>
-        </p>
-      </header>
+        </template>
+      </PageHeader>
 
       <LoadingRow v-if="isPending" label="Loading stats…" />
       <p v-else-if="isError" class="text-destructive py-12">Couldn't load stats. Please retry.</p>

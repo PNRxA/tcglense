@@ -33,7 +33,8 @@ import { DEFAULT_MOVER_MIN_PRICE, type MoverRank } from '@/lib/valueChange'
 const props = defineProps<{ game: string }>()
 const gameId = toRef(() => props.game)
 
-const expanded = ref(false)
+// Bindable, so the landing can give the open panel the full row; per-mount either way.
+const expanded = defineModel<boolean>('expanded', { default: false })
 const activeWindow = ref<MoverWindow>('week')
 const showSealed = ref(false)
 const rank = ref<MoverRank>('usd')
@@ -85,7 +86,6 @@ const asOfText = computed(() => {
     title="Biggest movers"
     blurb="The largest single-copy price moves, in dollars or percent, across the cards and sealed products you own."
     heading="h2"
-    class="mt-6"
   >
     <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
       <span v-if="asOfText" class="text-muted-foreground text-xs">as of {{ asOfText }}</span>

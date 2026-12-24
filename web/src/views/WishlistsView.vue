@@ -11,7 +11,7 @@ const { data, isPending, isError } = useGamesQuery()
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-12">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <header class="mb-8">
       <h1 class="text-3xl font-semibold tracking-tight">Your wish lists</h1>
       <p class="text-muted-foreground mt-2">Pick a game to see the cards you want to buy.</p>

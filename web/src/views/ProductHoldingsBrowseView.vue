@@ -3,6 +3,7 @@ import { computed, toRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import UpdatingOverlay from '@/components/cards/UpdatingOverlay.vue'
+import BrowseHeader from '@/components/cards/BrowseHeader.vue'
 import CardPagination from '@/components/cards/CardPagination.vue'
 import ProductGrid from '@/components/products/ProductGrid.vue'
 import ProductGridSkeleton from '@/components/products/ProductGridSkeleton.vue'
@@ -137,7 +138,7 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs
       :items="[
         { label: rootLabel, to: basePath },
@@ -156,13 +157,12 @@ usePageMeta({
     />
 
     <template v-else-if="auth.isAuthenticated">
-      <header class="mb-6">
-        <h1 class="text-3xl font-semibold tracking-tight">{{ heading }}</h1>
-        <p v-if="countProducts != null" class="text-muted-foreground mt-1 text-sm tabular-nums">
+      <BrowseHeader :title="heading">
+        <span v-if="countProducts != null" class="tabular-nums">
           {{ countProducts.toLocaleString() }} {{ countProducts === 1 ? 'product' : 'products' }}
           <template v-if="countValue"> · {{ countValue }}</template>
-        </p>
-      </header>
+        </span>
+      </BrowseHeader>
 
       <ProductGridSkeleton v-if="productsQuery.isPending.value" />
       <p v-else-if="productsQuery.isError.value" class="text-destructive py-12">

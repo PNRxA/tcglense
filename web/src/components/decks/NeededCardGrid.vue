@@ -25,7 +25,7 @@ const money = useCurrency()
 </script>
 
 <template>
-  <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+  <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
     <div v-for="entry in entries" :key="entry.card.id">
       <CardTile :game="game" :card="entry.card">
         <template #badge>

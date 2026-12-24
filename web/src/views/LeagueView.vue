@@ -16,7 +16,7 @@ import LeagueStandingsTable from '@/components/leagues/LeagueStandingsTable.vue'
 import LeagueTableDialog from '@/components/leagues/LeagueTableDialog.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useLeagueDetail } from '@/composables/useLeagueDetail'
-import { leaguePath, leaguesPath, toolsPath } from '@/lib/tools'
+import { leaguePath, leaguesPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 
 // One league: standings first (why you opened it), then the rounds (what to play next), the
@@ -50,8 +50,6 @@ const {
 const name = computed(() => league.value?.name ?? 'League')
 
 const crumbs = computed(() => [
-  { label: 'Tools', to: '/tools' },
-  { label: gameName.value, to: toolsPath(game.value) },
   { label: 'Leagues', to: leaguesPath(game.value) },
   { label: name.value },
 ])
@@ -72,7 +70,7 @@ const matchLabel = computed(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="crumbs" />
 
     <LoadingRow v-if="query.isPending.value" label="Loading league…" />

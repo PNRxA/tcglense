@@ -9,7 +9,7 @@ import { scanRoute, type ScanDestinationKey } from '@/lib/scanDestination'
 // (`lib/scanDestination` builds the `?to=` key — never a hand-typed query). The collection and
 // wish list landings and the owner's binder page all link through this; the label is the slot.
 const props = withDefaults(
-  defineProps<{ destination: ScanDestinationKey; variant?: 'outline' | 'ghost' }>(),
+  defineProps<{ destination: ScanDestinationKey; variant?: 'default' | 'outline' | 'ghost' }>(),
   { variant: 'outline' },
 )
 const to = computed(() => scanRoute(props.destination))

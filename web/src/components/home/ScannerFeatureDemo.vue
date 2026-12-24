@@ -3,7 +3,7 @@ import { Camera, Check, Plus, ScanLine } from '@lucide/vue'
 </script>
 
 <template>
-  <div class="grid items-center gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(9rem,0.9fr)]">
+  <div class="grid items-center gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(9rem,0.9fr)]">
     <div
       class="from-muted/80 to-muted/30 relative mx-auto aspect-[4/3] w-full max-w-sm overflow-hidden rounded-xl border bg-gradient-to-br"
     >

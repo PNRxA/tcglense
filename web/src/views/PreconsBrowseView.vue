@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, toRef } from 'vue'
 import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { Layers, LayoutGrid } from '@lucide/vue'
 import { buttonVariants } from '@/components/ui/button'
@@ -10,12 +10,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import CardPagination from '@/components/cards/CardPagination.vue'
-import CardSearchBox from '@/components/cards/CardSearchBox.vue'
+import BrowseFrame from '@/components/cards/BrowseFrame.vue'
 import RadioSelectMenu from '@/components/cards/RadioSelectMenu.vue'
-import StickySearchBar from '@/components/cards/StickySearchBar.vue'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
-import UpdatingOverlay from '@/components/cards/UpdatingOverlay.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import DropSection from '@/components/cards/DropSection.vue'
@@ -237,8 +234,6 @@ const totalLabel = computed(() => {
     ? `${heads} · ${decks.toLocaleString()} ${decks === 1 ? 'deck' : 'decks'} on this page`
     : heads
 })
-const resultsTop = ref<HTMLElement | null>(null)
-
 useClampPage(page, () => ({
   ready: activeQuery.value.isSuccess.value,
   total: total.value,
@@ -265,7 +260,7 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-page px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs
       :items="[
         { label: 'Decks', to: '/decks' },
@@ -296,16 +291,20 @@ usePageMeta({
       </RouterLink>
     </header>
 
-    <StickySearchBar>
-      <div class="flex flex-wrap items-center gap-2">
-        <CardSearchBox
-          v-model="searchInput"
-          placeholder="Search preconstructed decks…"
-          aria-label="Search preconstructed decks"
-          class="min-w-48 flex-1"
-        />
+    <BrowseFrame
+      v-model:search="searchInput"
+      v-model:page="page"
+      placeholder="Search preconstructed decks…"
+      search-label="Search preconstructed decks"
+      :card-syntax="false"
+      :page-size="grouped ? PRECON_GROUP_PAGE_SIZE : PRECON_PAGE_SIZE"
+      :total="total"
+      :loading="activeQuery.isPlaceholderData.value"
+      :has-results="total > 0 && !activeQuery.isPending.value && !activeQuery.isError.value"
+    >
+      <template #actions>
         <Select v-model="typeSelect">
-          <SelectTrigger size="sm" class="w-48" aria-label="Filter by deck type">
+          <SelectTrigger class="w-28 xl:w-44" aria-label="Filter by deck type">
             <SelectValue placeholder="All types" />
           </SelectTrigger>
           <SelectContent>
@@ -318,7 +317,7 @@ usePageMeta({
         <!-- The set filter is an in-page filter on the all-decks view; the set-scoped view is
              pinned to its set, so it hides the select entirely. -->
         <Select v-if="!scoped" v-model="setSelect">
-          <SelectTrigger size="sm" class="w-44" aria-label="Filter by set">
+          <SelectTrigger class="w-28 xl:w-40" aria-label="Filter by set">
             <SelectValue placeholder="All sets" />
           </SelectTrigger>
           <SelectContent>
@@ -329,9 +328,8 @@ usePageMeta({
           </SelectContent>
         </Select>
         <Select v-model="sort">
-          <!-- w-48 (not w-36): "Price (high → low)" needs the room, and it matches the
-               type filter beside it. -->
-          <SelectTrigger size="sm" class="w-48" aria-label="Sort decks">
+          <!-- Room for "Price (high → low)". -->
+          <SelectTrigger class="w-44" aria-label="Sort decks">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -347,113 +345,89 @@ usePageMeta({
             </SelectItem>
           </SelectContent>
         </Select>
-      </div>
-    </StickySearchBar>
+      </template>
 
-    <div class="mt-4 mb-6 flex flex-wrap items-center justify-between gap-3">
-      <p class="text-muted-foreground text-sm">
+      <template #count>
         <template v-if="activeQuery.isFetching.value && !total">Searching…</template>
-        <template v-else-if="activeQuery.isFetching.value && activeQuery.isPlaceholderData.value">
-          <UpdatingCue />
-        </template>
+        <UpdatingCue
+          v-else-if="activeQuery.isFetching.value && activeQuery.isPlaceholderData.value"
+        />
         <template v-else>{{ totalLabel }}</template>
-        <template v-if="query"> matching “{{ query }}”</template>
+        <span v-if="query" class="text-muted-foreground font-normal"> matching “{{ query }}”</span>
+      </template>
+
+      <template v-if="!ranked" #controls>
+        <!-- How the decks are laid out. A menu rather than the by-drop view's two-button
+             toggle, because there are three answers here (and two on a set page). -->
+        <RadioSelectMenu
+          v-model="viewModel"
+          :options="viewOptions"
+          label="Grouping"
+          :trigger-icon="LayoutGrid"
+          :trigger-label="viewLabel"
+          content-class="w-44"
+        />
+      </template>
+
+      <!-- What the ranking counts, stated where it's in force. -->
+      <p v-if="ranked" class="text-muted-foreground mb-4 text-xs">{{ BUILDABLE_RULES_NOTE }}</p>
+
+      <LoadingRow v-if="activeQuery.isPending.value" label="Loading preconstructed decks…" />
+      <p v-else-if="activeQuery.isError.value" class="text-destructive py-12">
+        <template v-if="ranked"
+          >Couldn't rank the decks against your collection. Please retry.</template
+        >
+        <template v-else>Couldn't load preconstructed decks. Please retry.</template>
       </p>
-      <!-- How the decks are laid out. A menu rather than the by-drop view's two-button
-           toggle, because there are three answers here (and two on a set page). -->
-      <RadioSelectMenu
-        v-if="!ranked"
-        v-model="viewModel"
-        :options="viewOptions"
-        label="Grouping"
-        :trigger-icon="LayoutGrid"
-        :trigger-label="viewLabel"
-        content-class="w-44"
-      />
-    </div>
+      <p v-else-if="!total" class="text-muted-foreground py-12">No preconstructed decks found.</p>
 
-    <!-- What the ranking counts, stated where it's in force. -->
-    <p v-if="ranked" class="text-muted-foreground -mt-3 mb-6 text-xs">{{ BUILDABLE_RULES_NOTE }}</p>
-
-    <LoadingRow v-if="activeQuery.isPending.value" label="Loading preconstructed decks…" />
-    <p v-else-if="activeQuery.isError.value" class="text-destructive py-12">
-      <template v-if="ranked"
-        >Couldn't rank the decks against your collection. Please retry.</template
-      >
-      <template v-else>Couldn't load preconstructed decks. Please retry.</template>
-    </p>
-    <p v-else-if="!total" class="text-muted-foreground py-12">No preconstructed decks found.</p>
-
-    <template v-else>
-      <div ref="resultsTop" class="scroll-mt-40 sm:scroll-mt-24" />
-      <!-- Top pager mirrors the one below (#264) so a long grid can be paged from the top too. -->
-      <div class="mb-6">
-        <CardPagination
-          v-model:page="page"
-          :page-size="grouped ? PRECON_GROUP_PAGE_SIZE : PRECON_PAGE_SIZE"
-          :total="total"
-          :loading="activeQuery.isPlaceholderData.value"
-          :scroll-target="resultsTop"
-        />
-      </div>
-      <UpdatingOverlay :loading="activeQuery.isPlaceholderData.value">
-        <!-- Grouped: one heading per group — a set (linking to its own page) or a deck type —
+      <!-- Grouped: one heading per group — a set (linking to its own page) or a deck type —
              then its decks in the same tile grid the flat view uses. -->
-        <div v-if="grouped">
-          <!-- Through the same section component the card catalog's by-drop and by-treatment
-               groupings use, which is what `PreconGroup` carries the drop shape for — so these
-               collapse exactly like those, and the anchor/`scroll-mt` behaviour comes free.
-               Keyed on the grouping too, so switching by-set <-> by-type remounts the sections
-               open rather than carrying a collapse across two different meanings of "group". -->
-          <DropSection
-            v-for="group in groups"
-            :key="`${grouping}:${group.slug}`"
-            :drop="group"
-            :count="group.deck_count"
-            noun="deck"
-            :to="group.set_code ? `/decks/${game}/precons/sets/${group.set_code}` : undefined"
-          >
-            <template v-if="group.released_at" #meta>
-              <span class="text-muted-foreground text-sm font-normal tabular-nums">
-                {{ group.released_at }}
-              </span>
-            </template>
-            <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <PreconTile
-                v-for="precon in group.decks"
-                :key="precon.slug"
-                :precon="precon"
-                :game="game"
-              />
-            </div>
-          </DropSection>
-        </div>
-
-        <!-- Ranked: the same tile, with how much of it the reader holds beneath the facts. -->
-        <div v-else-if="ranked" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <PreconTile
-            v-for="row in rankedRows"
-            :key="row.precon.slug"
-            :precon="row.precon"
-            :game="game"
-          >
-            <PreconBuildableLine :row="row" />
-          </PreconTile>
-        </div>
-
-        <div v-else class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <PreconTile v-for="precon in precons" :key="precon.slug" :precon="precon" :game="game" />
-        </div>
-      </UpdatingOverlay>
-      <div class="mt-10">
-        <CardPagination
-          v-model:page="page"
-          :page-size="grouped ? PRECON_GROUP_PAGE_SIZE : PRECON_PAGE_SIZE"
-          :total="total"
-          :loading="activeQuery.isPlaceholderData.value"
-          :scroll-target="resultsTop"
-        />
+      <div v-else-if="grouped">
+        <!-- Through the same section component the card catalog's by-drop and by-treatment
+             groupings use, which is what `PreconGroup` carries the drop shape for — so these
+             collapse exactly like those, and the anchor/`scroll-mt` behaviour comes free.
+             Keyed on the grouping too, so switching by-set <-> by-type remounts the sections
+             open rather than carrying a collapse across two different meanings of "group". -->
+        <DropSection
+          v-for="group in groups"
+          :key="`${grouping}:${group.slug}`"
+          :drop="group"
+          :count="group.deck_count"
+          noun="deck"
+          :to="group.set_code ? `/decks/${game}/precons/sets/${group.set_code}` : undefined"
+        >
+          <template v-if="group.released_at" #meta>
+            <span class="text-muted-foreground text-sm font-normal tabular-nums">
+              {{ group.released_at }}
+            </span>
+          </template>
+          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <PreconTile
+              v-for="precon in group.decks"
+              :key="precon.slug"
+              :precon="precon"
+              :game="game"
+            />
+          </div>
+        </DropSection>
       </div>
-    </template>
+
+      <!-- Ranked: the same tile, with how much of it the reader holds beneath the facts. -->
+      <div v-else-if="ranked" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <PreconTile
+          v-for="row in rankedRows"
+          :key="row.precon.slug"
+          :precon="row.precon"
+          :game="game"
+        >
+          <PreconBuildableLine :row="row" />
+        </PreconTile>
+      </div>
+
+      <div v-else class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <PreconTile v-for="precon in precons" :key="precon.slug" :precon="precon" :game="game" />
+      </div>
+    </BrowseFrame>
   </div>
 </template>

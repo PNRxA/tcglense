@@ -4,12 +4,14 @@ import { RouterLink } from 'vue-router'
 import { ChartColumn, Swords } from '@lucide/vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import PageHeader from '@/components/PageHeader.vue'
+import { buttonVariants } from '@/components/ui/button'
 import DeckRecordTable from '@/components/life/DeckRecordTable.vue'
 import LifeSignInPrompt from '@/components/life/LifeSignInPrompt.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useLifeDeckRecordsQuery } from '@/composables/useLifeCounter'
 import { WIN_RATE_MIN_GAMES } from '@/lib/lifeLayout'
-import { lifeDeckStatsPath, lifePath, lifePlayStatsPath, toolsPath } from '@/lib/tools'
+import { lifeDeckStatsPath, lifePath, lifePlayStatsPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 
@@ -27,8 +29,6 @@ const { data, isPending, isError } = useLifeDeckRecordsQuery(game)
 const records = computed(() => data.value?.data ?? [])
 
 const crumbs = computed(() => [
-  { label: 'Tools', to: '/tools' },
-  { label: gameName.value, to: toolsPath(game.value) },
   { label: 'Life counter', to: lifePath(game.value) },
   { label: 'Deck records' },
 ])
@@ -41,33 +41,29 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="crumbs" />
 
     <LifeSignInPrompt v-if="auth.sessionResolved && !auth.isAuthenticated" :game-name="gameName" />
 
     <template v-else>
-      <header class="mb-6">
-        <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
-          <Swords class="size-7" aria-hidden="true" />
-          Deck records
-        </h1>
-        <p class="text-muted-foreground mt-2">
-          Every {{ gameName }} deck you've linked to a tracked game, and how it has done. A win rate
-          is only quoted once a deck has {{ WIN_RATE_MIN_GAMES }} games behind it.
+      <PageHeader title="Deck records" :icon="Swords">
+        Every {{ gameName }} deck you've linked to a tracked game, and how it has done. A win rate
+        is only quoted once a deck has {{ WIN_RATE_MIN_GAMES }} games behind it.
+        <template #actions>
           <RouterLink
             :to="lifePlayStatsPath(game)"
-            class="text-foreground inline-flex items-center gap-1 font-medium hover:underline"
+            :class="buttonVariants({ variant: 'outline', size: 'sm' })"
           >
             <ChartColumn class="size-4" aria-hidden="true" /> Play stats
           </RouterLink>
-        </p>
-      </header>
+        </template>
+      </PageHeader>
 
       <LoadingRow v-if="isPending" label="Loading records…" />
       <p v-else-if="isError" class="text-destructive py-12">Couldn't load records. Please retry.</p>
 
-      <div v-else-if="records.length" class="bg-card rounded-xl border p-4">
+      <div v-else-if="records.length" class="bg-card max-w-5xl rounded-xl border p-4">
         <DeckRecordTable :records="records" :game="game" />
       </div>
 

@@ -43,7 +43,7 @@ import {
 import { useLifeSession } from '@/composables/useLifeSession'
 import { countersFor, type LifeCounterKind } from '@/lib/lifeCounters'
 import { durationLabel } from '@/lib/lifeSeries'
-import { lifePath, lifeSessionPath, toolsPath } from '@/lib/tools'
+import { lifePath, lifeSessionPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 import type { LifeRotation } from '@/lib/api/life'
@@ -126,8 +126,6 @@ const title = computed(
 )
 
 const crumbs = computed(() => [
-  { label: 'Tools', to: '/tools' },
-  { label: gameName.value, to: toolsPath(game.value) },
   { label: 'Life counter', to: lifePath(game.value) },
   { label: title.value },
 ])
@@ -220,11 +218,11 @@ const finishedDuration = computed(() =>
 <template>
   <LifeSignInPrompt v-if="auth.sessionResolved && !auth.isAuthenticated" :game-name="gameName" />
 
-  <div v-else-if="query.isPending.value" class="mx-auto max-w-4xl px-4 py-12">
+  <div v-else-if="query.isPending.value" class="mx-auto max-w-page px-4 pt-6 pb-10">
     <LoadingRow label="Loading game…" />
   </div>
 
-  <div v-else-if="query.isError.value" class="mx-auto max-w-4xl px-4 py-12">
+  <div v-else-if="query.isError.value" class="mx-auto max-w-page px-4 pt-6 pb-10">
     <p class="text-destructive">
       {{
         query.error.value?.status === 404 ? "That game doesn't exist." : "Couldn't load the game."
@@ -240,19 +238,23 @@ const finishedDuration = computed(() =>
     :class="
       focused
         ? 'bg-background fixed inset-0 z-50 flex flex-col'
-        : 'mx-auto flex max-w-page flex-col px-4 py-6'
+        : 'mx-auto flex max-w-page flex-col px-4 pt-6 pb-10'
     "
   >
     <PageBreadcrumbs v-if="!focused" :items="crumbs" />
 
     <!-- Toolbar: the game's identity and the handful of actions that aren't tapping. -->
-    <div class="flex flex-wrap items-center gap-2 pb-3" :class="focused ? 'px-3 pt-3' : ''">
+    <div
+      class="flex items-center gap-2"
+      :class="focused ? 'px-2 py-1.5 md:px-3 md:py-2' : 'flex-wrap pb-3'"
+    >
       <h1 class="min-w-0 truncate text-lg font-semibold">{{ title }}</h1>
       <span class="text-muted-foreground shrink-0 text-sm tabular-nums">
         {{ finishedDuration ?? durationLabel(elapsed) }}
       </span>
       <WakeLockPill
         v-if="isActive"
+        :class="focused ? 'max-md:hidden' : ''"
         :supported="wakeLock.supported"
         :active="wakeLock.active.value"
       />
@@ -263,11 +265,12 @@ const finishedDuration = computed(() =>
         Finished
       </span>
 
-      <div class="ml-auto flex shrink-0 items-center gap-2">
+      <div class="ml-auto flex shrink-0 items-center gap-1 md:gap-2">
         <Button
           v-if="isActive"
           variant="ghost"
           size="icon-sm"
+          class="max-md:size-11"
           :disabled="!lastEvent || life.isUndoing.value"
           aria-label="Undo the last life change"
           title="Undo the last life change"
@@ -276,8 +279,10 @@ const finishedDuration = computed(() =>
           <Undo2 class="size-4" />
         </Button>
         <Button
+          v-if="isActive"
           variant="ghost"
           size="icon-sm"
+          class="max-md:size-11"
           :aria-label="focused ? 'Exit focus mode' : 'Focus mode'"
           :title="focused ? 'Exit focus mode' : 'Focus mode — the table fills the screen'"
           @click="focused = !focused"
@@ -297,7 +302,7 @@ const finishedDuration = computed(() =>
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
-            <Button variant="ghost" size="icon-sm" aria-label="Game options">
+            <Button variant="ghost" size="icon-sm" class="max-md:size-11" aria-label="Game options">
               <MoreVertical class="size-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -331,9 +336,16 @@ const finishedDuration = computed(() =>
 
     <!-- The table. Sized to the viewport so the whole pod is visible without scrolling; the
          history lives below it. -->
-    <div class="min-h-0" :class="focused ? 'flex-1 px-3 pb-3' : 'h-[min(70dvh,44rem)]'">
+    <div
+      v-if="isActive"
+      class="min-h-0"
+      :class="
+        focused
+          ? 'flex-1 px-2 pb-2 md:px-3 md:pb-3'
+          : 'h-[min(calc(75dvh-var(--app-bottom-offset)),44rem)]'
+      "
+    >
       <LifeMat
-        v-if="isActive"
         :seats="seatViews"
         :grid="grid"
         :editable="true"
@@ -344,13 +356,17 @@ const finishedDuration = computed(() =>
         @settings="(id) => (settingsFor = id)"
         @counters="(id) => (counterSheetFor = id)"
       />
-      <div v-else class="h-full overflow-y-auto">
-        <SessionScoreboard :seats="seats" :lines="lines" :game="game" />
-      </div>
     </div>
 
-    <div v-if="!focused" class="pt-6">
+    <!-- Under the mat while the game runs; beside the scoreboard once it's over. -->
+    <div
+      v-if="!focused"
+      class="grid gap-6"
+      :class="isActive ? 'pt-6' : 'xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] xl:items-start'"
+    >
+      <SessionScoreboard v-if="!isActive" :seats="seats" :lines="lines" :game="game" />
       <LifeHistoryPanel
+        class="min-w-0"
         :lines="lines"
         :events="events"
         :seats="seats"
