@@ -17,19 +17,12 @@ function makeRouter() {
       { path: '/integrations', component: { template: '<div />' } },
       { path: '/alerts', component: { template: '<div />' } },
       { path: '/settings', component: { template: '<div />' } },
-      { path: '/printers', component: { template: '<div />' } },
     ],
   })
 }
 
-// The public config the menu reads `printers_enabled` from, seeded so no request is made.
-interface DeviceFlags {
-  printersEnabled?: boolean
-  lifeDevicesEnabled?: boolean
-  cardDisplaysEnabled?: boolean
-}
-
-function publicConfig(flags: DeviceFlags) {
+// The public config, seeded as App.vue has it cached: with every device kind on or off.
+function publicConfig(devices: boolean) {
   return {
     maintenance_mode: false,
     turnstile_site_key: null,
@@ -39,20 +32,20 @@ function publicConfig(flags: DeviceFlags) {
     oauth_enabled: false,
     mcp_enabled: false,
     mcp_url: null,
-    printers_enabled: flags.printersEnabled ?? false,
-    life_devices_enabled: flags.lifeDevicesEnabled ?? false,
-    card_displays_enabled: flags.cardDisplaysEnabled ?? false,
+    printers_enabled: devices,
+    life_devices_enabled: devices,
+    card_displays_enabled: devices,
   }
 }
 
-async function mountMenu(flags: DeviceFlags = {}) {
+async function mountMenu(devices = false) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const router = makeRouter()
   router.push('/')
   await router.isReady()
   const queryClient = new QueryClient()
-  queryClient.setQueryData(['public-config'], publicConfig(flags))
+  queryClient.setQueryData(['public-config'], publicConfig(devices))
   const wrapper = mount(UserMenu, {
     global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
   })
@@ -138,57 +131,20 @@ describe('UserMenu', () => {
     ])
   })
 
-  it('links the printers page only when the server has printers enabled', async () => {
-    const { wrapper, store } = await mountMenu({ printersEnabled: true })
+  it('never lists the device pages, even with every device kind on', async () => {
+    const { wrapper, store } = await mountMenu(true)
     store.accessToken = 'token'
     store.user = { ...SIGNED_IN_USER }
     await wrapper.vm.$nextTick()
     await wrapper.find('button').trigger('click')
     await wrapper.vm.$nextTick()
 
-    const links = wrapper.findAll('a').map((a) => [a.attributes('href'), a.text()])
-    expect(links).toEqual([
-      ['/profile', 'Profile'],
-      ['/integrations', 'API & apps'],
-      ['/alerts', 'Alerts'],
-      ['/printers', 'Printers'],
-      ['/settings', 'Settings'],
-    ])
-  })
-
-  it('links the life-counter devices page only when the server has them enabled', async () => {
-    const { wrapper, store } = await mountMenu({ lifeDevicesEnabled: true })
-    store.accessToken = 'token'
-    store.user = { ...SIGNED_IN_USER }
-    await wrapper.vm.$nextTick()
-    await wrapper.find('button').trigger('click')
-    await wrapper.vm.$nextTick()
-
-    const links = wrapper.findAll('a').map((a) => [a.attributes('href'), a.text()])
-    expect(links).toEqual([
-      ['/profile', 'Profile'],
-      ['/integrations', 'API & apps'],
-      ['/alerts', 'Alerts'],
-      ['/life-devices', 'Life counters'],
-      ['/settings', 'Settings'],
-    ])
-  })
-
-  it('links the card displays page only when the server has them enabled', async () => {
-    const { wrapper, store } = await mountMenu({ cardDisplaysEnabled: true })
-    store.accessToken = 'token'
-    store.user = { ...SIGNED_IN_USER }
-    await wrapper.vm.$nextTick()
-    await wrapper.find('button').trigger('click')
-    await wrapper.vm.$nextTick()
-
-    const links = wrapper.findAll('a').map((a) => [a.attributes('href'), a.text()])
-    expect(links).toEqual([
-      ['/profile', 'Profile'],
-      ['/integrations', 'API & apps'],
-      ['/alerts', 'Alerts'],
-      ['/card-displays', 'Card displays'],
-      ['/settings', 'Settings'],
+    // They live on the API & apps page (its Devices card).
+    expect(wrapper.findAll('a').map((a) => a.attributes('href'))).toEqual([
+      '/profile',
+      '/integrations',
+      '/alerts',
+      '/settings',
     ])
   })
 })

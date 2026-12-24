@@ -309,11 +309,18 @@ describe('resource-kind wording', () => {
     )
   })
 
-  it('words slips for an API grant only (no MCP tool prints one)', () => {
-    const api = levelText(accessDescriptions('api', { printers: true }).write)
-    expect(api).toContain('tabletop helpers, tokens')
-    const mcp = levelText(accessDescriptions('mcp', { printers: true }).write).toLowerCase()
-    expect(mcp).not.toContain('helper')
-    expect(mcp).not.toContain('slip')
+  it('words every kind of print, the job list and cancelling, for either grant', () => {
+    for (const kind of ['mcp', 'api'] as const) {
+      const { read, write } = accessDescriptions(kind, { printers: true })
+      // list_print_jobs / GET …/jobs
+      expect(levelText(read)).toMatch(/print (jobs|queues)/)
+      // print_slip, print_test_page, cancel_print_job (and their REST twins)
+      expect(levelText(write)).toContain('tabletop helpers')
+      expect(levelText(write)).toContain('tokens')
+      expect(levelText(write)).toContain('test pages')
+      expect(levelText(write)).toContain('cancel waiting prints')
+      // Printing and cancelling are writes: a read-only grant never claims them.
+      expect(levelText(read)).not.toMatch(/cancel|test page|Print cards/)
+    }
   })
 })

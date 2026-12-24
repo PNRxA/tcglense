@@ -17,15 +17,13 @@ use crate::{
     extract::{JsonBody, Path},
     printers::{
         self,
-        jobs::{self, Cancel, NewJob},
+        jobs::NewJob,
         print::{self as core, MAX_CARD_ID_CHARS},
         raster,
     },
     state::AppState,
 };
 
-/// The job list's length.
-const MAX_LISTED_JOBS: u64 = 50;
 const MAX_TITLE_CHARS: usize = 100;
 
 /// List a printer's jobs
@@ -49,9 +47,8 @@ pub async fn list_print_jobs(
     AuthUser(user): AuthUser,
     Path(id): Path<i32>,
 ) -> Result<Json<PrintJobList>, AppError> {
-    core::require_printer(&state, id, user.id).await?;
     let now = Utc::now();
-    let jobs = jobs::list(&state.db, id, MAX_LISTED_JOBS)
+    let jobs = core::jobs_for(&state, user.id, id)
         .await?
         .into_iter()
         .map(|row| PrintJobInfo::from_row(row, now))
@@ -131,11 +128,6 @@ pub async fn cancel_print_job(
     WritableUser(user): WritableUser,
     Path((id, job_id)): Path<(i32, i32)>,
 ) -> Result<StatusCode, AppError> {
-    match jobs::cancel(&state.db, id, user.id, job_id).await? {
-        Cancel::Canceled => Ok(StatusCode::NO_CONTENT),
-        Cancel::NotFound => Err(AppError::NotFound("job not found".to_string())),
-        Cancel::NotQueued => Err(AppError::Conflict(
-            "this job is no longer waiting in the queue".to_string(),
-        )),
-    }
+    core::cancel_job_for(&state, user.id, id, job_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

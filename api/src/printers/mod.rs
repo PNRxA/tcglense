@@ -17,7 +17,7 @@
 //! * [`slips`] — what a text-only slip says (a tabletop helper or a custom token): a print
 //!   plan for the same renderer, no catalog card; pure.
 //! * [`print`] — the core those doors call: render a card, a slip (or the test print) and
-//!   queue it.
+//!   queue it; list and cancel the owner's jobs.
 //! * [`extractor`] — [`extractor::PrinterDevice`], the device routes' only credential.
 //!
 //! The device's credential is a `tcgp_` token (SHA-256 at rest) accepted **only** by the
@@ -26,8 +26,8 @@
 //! can read and acknowledge that printer's own jobs, nothing else. Pairing, renaming and
 //! unpairing a printer are `SessionUser` (a delegated credential never pairs or unpairs a
 //! device); listing printers and jobs is `AuthUser`; printing (a card, a slip, the test print,
-//! a raw raster) and cancelling are `WritableUser` — so an API key, an OAuth app or the MCP
-//! `print_card` tool can print.
+//! a raw raster) and cancelling are `WritableUser` — so an API key, an OAuth app or an MCP
+//! assistant (every one of those but the raw raster) can print.
 
 pub mod extractor;
 pub mod jobs;

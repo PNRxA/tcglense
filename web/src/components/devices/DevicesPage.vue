@@ -4,10 +4,12 @@ import { Plus } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
 import { usePublicConfigQuery } from '@/composables/usePublicConfig'
 
-// A `/<kind>` management page, shared by every paired-device kind: the heading + "Pair a …"
+// A `/<kind>` management page, shared by every paired-device kind: the trail back to API & apps
+// (whose Devices card is how you get here), the heading + "Pair a …"
 // link (hidden at the per-account limit), the config / list loading and error states, the
 // empty state, the device cards (default slot) and the pairing help. The kind's words come in
 // through slots: `intro`, `disabled` and `help`.
@@ -33,6 +35,7 @@ const atLimit = computed(() => props.count >= props.max)
 
 <template>
   <div class="mx-auto max-w-2xl px-4 py-12">
+    <PageBreadcrumbs :items="[{ label: 'API & apps', to: '/integrations' }, { label: title }]" />
     <div class="mb-8 flex flex-wrap items-end justify-between gap-4">
       <div>
         <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">

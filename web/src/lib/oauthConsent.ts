@@ -96,9 +96,10 @@ export type OAuthAccessDescriptions = {
  * OAuth authorization server):
  *
  * - `mcp`: the MCP server's one hundred and five tools (`api/src/mcp/server.rs` `tool_list()`),
- *   of which `is_write_tool` flags fifty-seven — plus, on a deployment with printers on, the two
- *   printer tools (`list_printers`, `print_card` — a write), worded by {@link PRINTER_ACCESS}
- *   (one hundred and seven, fifty-eight writes). Read, by item:
+ *   of which `is_write_tool` flags fifty-seven — plus, on a deployment with printers on, the six
+ *   printer tools (`list_printers` and `list_print_jobs`; `print_card`, `print_slip` — a tabletop
+ *   helper or a custom token — `print_test_page` and `cancel_print_job`, the writes), worded by
+ *   {@link PRINTER_ACCESS} (one hundred and eleven, sixty-one writes). Read, by item:
  *   1. collection and wish list — `get_holdings` / `list_holdings` (counts, and paging the
  *      cards on either list), `get_holdings_analysis` (summary, per-set completion,
  *      breakdown; the collection's value history, value change and movers),
@@ -288,16 +289,17 @@ export const OAUTH_ACCESS_DESCRIPTIONS = {
  */
 export const PRINTER_ACCESS = {
   mcp: {
-    read: 'Your paired thermal printers and whether they are online',
+    read: 'Your paired thermal printers, whether they are online, and their print jobs',
     write:
-      'Print cards on your paired thermal printers — paper comes out; it can never pair or ' +
-      'unpair a printer',
+      'Print cards, tabletop helpers, custom tokens and test pages on your paired thermal ' +
+      'printers — paper comes out — and cancel waiting prints; it can never pair or unpair a ' +
+      'printer',
   },
   api: {
     read: 'Your paired thermal printers and their print queues',
     write:
-      'Print cards, tabletop helpers, tokens and images on your paired thermal printers and ' +
-      'cancel waiting prints — never pair or unpair a printer',
+      'Print cards, tabletop helpers, tokens, test pages and images on your paired thermal ' +
+      'printers and cancel waiting prints — never pair or unpair a printer',
   },
 } as const satisfies Record<OAuthResourceKind, { read: string; write: string }>
 

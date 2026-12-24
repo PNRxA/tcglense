@@ -19,7 +19,7 @@ use tokio::sync::Semaphore;
 
 use super::{
     MAX_QUEUED_JOBS_PER_PRINTER,
-    jobs::{self, Enqueue, JobRow, NewJob},
+    jobs::{self, Cancel, Enqueue, JobRow, NewJob},
     render::{self, RenderedPrint, art::ArtImage, content::card_print_plan, layout::TooLong},
     slips::SlipSpec,
 };
@@ -56,6 +56,9 @@ type MemoKey = (String, String, DateTime<Utc>, u32);
 pub fn printer_not_found() -> AppError {
     AppError::NotFound("printer not found".to_string())
 }
+
+/// The most jobs [`jobs_for`] lists.
+pub(crate) const MAX_LISTED_JOBS: u64 = 50;
 
 /// `copies` 1..=[`MAX_COPIES`], defaulting to 1 (`422` otherwise).
 pub fn check_copies(copies: Option<i32>) -> Result<i32, AppError> {
@@ -289,6 +292,35 @@ pub async fn test_print_for(
         raster: print.raster,
     };
     queue(state, printer_id, user_id, job).await
+}
+
+/// The printer's most recent jobs ([`MAX_LISTED_JOBS`], newest first, never a raster): the core
+/// of the REST job list and the MCP `list_print_jobs`. `404` for a foreign/unknown printer.
+pub(crate) async fn jobs_for(
+    state: &AppState,
+    user_id: i32,
+    printer_id: i32,
+) -> Result<Vec<JobRow>, AppError> {
+    require_printer(state, printer_id, user_id).await?;
+    jobs::list(&state.db, printer_id, MAX_LISTED_JOBS).await
+}
+
+/// Cancel a job still waiting in the queue: the core of the REST cancel and the MCP
+/// `cancel_print_job`. One `404` for a foreign or unknown printer or job; `409` for a job the
+/// printer already claimed, or one that finished, was canceled or expired.
+pub(crate) async fn cancel_job_for(
+    state: &AppState,
+    user_id: i32,
+    printer_id: i32,
+    job_id: i32,
+) -> Result<(), AppError> {
+    match jobs::cancel(&state.db, printer_id, user_id, job_id).await? {
+        Cancel::Canceled => Ok(()),
+        Cancel::NotFound => Err(AppError::NotFound("job not found".to_string())),
+        Cancel::NotQueued => Err(AppError::Conflict(
+            "this job is no longer waiting in the queue".to_string(),
+        )),
+    }
 }
 
 #[cfg(test)]

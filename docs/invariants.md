@@ -101,7 +101,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
 - **The consent wording covers everything the grant can do.** The consent page's text for
   each resource kind (`web/src/lib/oauthConsent.ts` `OAUTH_ACCESS_DESCRIPTIONS`) is the
   user's informed consent, so it must describe every power the token gets: for `mcp`, what
-  the one hundred and five (or, with printers on, one hundred and seven) MCP tools can read and write (read — the collection and wish list, cards and
+  the one hundred and five (or, with printers on, one hundred and eleven) MCP tools can read and write (read — the collection and wish list, cards and
   sealed products both, with their analytics and value history and how much of each precon the
   collection already holds, exports of them and of any
   deck, the status of an import, the user's decks, deck folders, deck snapshots (saved
@@ -130,8 +130,10 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   leagues — their players, server-drawn pairings, tables (attaching a tracked game links its
   seats to the roster) and starting a table's life-counter game — **taking an assistant seat of its own at the user's online play
   tables and playing it against them**, and creating, changing and deleting price alerts — and,
-  on a deployment with printers on, listing the user's thermal printers and **printing cards on
-  them** (`list_printers`, `print_card`; `PRINTER_ACCESS`, appended only when the consent
+  on a deployment with printers on, listing the user's thermal printers and their print jobs, and
+  **printing cards, text-only slips (tabletop helpers, custom tokens) and the test page on them
+  and cancelling queued jobs** (`list_printers`, `list_print_jobs`, `print_card`, `print_slip`,
+  `print_test_page`, `cancel_print_job`; `PRINTER_ACCESS`, appended only when the consent
   preview's own `printers` field — `Config::printers_enabled`, never the separately fetched
   `/api/config` — is true)); for `api`, **every `AuthUser` route** (read — the
   account details including the email address, the collection / wish list / sealed
@@ -297,8 +299,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   the extractor. `mcp/server.rs`'s dispatch refuses every write tool (`is_write_tool`) for a
   read-only credential (a `read` key or `read` grant) **before** its arguments are read,
   answering `isError: true` with a message that names the fix — nothing is written. Of the
-  one hundred and seven tools (one hundred and five when printers are off — `tool_list_for` drops
-  `list_printers` and `print_card`), forty-nine read and fifty-eight write: `add_cards`, `remove_cards`,
+  one hundred and eleven tools (one hundred and five when printers are off — `tool_list_for` drops
+  the six printer tools, `tools::printers::NAMES`), fifty read and sixty-one write: `add_cards`, `remove_cards`,
   `change_card_printings`, `add_products`, `remove_products`, `import_collection`, `import_deck`, `create_deck`,
   `update_deck`, `delete_deck`, `copy_deck`, `add_deck_cards`, `remove_deck_cards`,
   `move_deck_cards`, `change_deck_card_printings`, `create_deck_section`,
@@ -311,9 +313,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `pair_league_round`, `add_league_match`, `delete_league_match`, `start_league_match`,
   `join_play_room`, `load_play_deck`,
   `play_action`, `leave_play_room`, `create_price_alert`, `update_price_alert`,
-  `delete_price_alert` and `print_card`; a new write tool must be added to `is_write_tool` (a test pins every
+  `delete_price_alert`, `print_card`, `print_slip`, `print_test_page` and `cancel_print_job`; a new write tool must be added to `is_write_tool` (a test pins every
   tool's `readOnlyHint` to that predicate, the write list and its count — a deliberate
-  tripwire at 58 — and which thirty writes are destructive, i.e. delete, overwrite or clear
+  tripwire at 61 — and which thirty-one writes are destructive, i.e. delete, overwrite or clear
   something stored: `remove_cards`, `change_card_printings` (it removes copies of one printing
   and can delete its row), `remove_products`, `import_collection` (replace mode
   deletes every card the import lacks), `update_deck`, `delete_deck`, `remove_deck_cards`,
@@ -326,7 +328,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `update_league_player`, `remove_league_player`, `delete_league_match`, `load_play_deck` (it
   replaces the seat's loaded deck), `play_action`
   (a move — a concession above all — cannot be taken back), `leave_play_room`,
-  `update_price_alert` and `delete_price_alert`; `security_tests::mcp`
+  `update_price_alert`, `delete_price_alert` and `cancel_print_job` (the queued print is dropped); `security_tests::mcp`
   pins the same lists over the wire). Right after that check — so a read-only credential still
   gets its own refusal — the same seam refuses a **write** tool's call whose arguments carry a
   key its advertised input schema does not declare, or a `preview` that is present but not a
@@ -334,7 +336,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`server.rs` `refuse_undeclared_arguments`, the allowed keys read once off `tool_list()`'s
   schemas into `WRITE_TOOL_ARGUMENTS` — never a hand-kept list); the deck seal's argument check
   runs after it. Serde alone ignores an unknown
-  key and reads `null` as absent, so `preview: true` on one of the forty-two write tools that
+  key and reads `null` as absent, so `preview: true` on one of the forty-five write tools that
   have no preview (the four play-table writes among them), a misspelled `previw`, or
   `preview: null` would otherwise run as the **real**
   write the assistant meant to dry-run before asking for confirmation; `preview` on a tool
@@ -447,7 +449,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   exactly the six carved out, the instructions must hold the generic rule, the preview rule and
   both carve-outs' scope sentences in that order before anything else, within
   `INSTRUCTIONS_MAX_CHARS` (3,000 — clients truncate instructions; `tradeoffs.md`), exactly
-  fifty-two write tools' descriptions must ask for explicit confirmation, and every write tool's
+  fifty-five write tools' descriptions must ask for explicit confirmation, and every write tool's
   description must end with the sentence its row
   of the test's tool → sentence table (`closing_sentence_of`) gives (a new write tool with no
   row fails it); every sentence but `STATED_CHANGE` and `PLAY_CARVE_OUT` contains "explicit
@@ -485,7 +487,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (`the_tool_list_stays_under_its_byte_budget`); `print_tool_sizes` (`#[ignore]`d: `cargo test
   --bin tcglense-api print_tool_sizes -- --ignored --nocapture`) shows where the bytes are. A new
   tool or a longer description that trips the budget trims first and raises it deliberately
-  (250,300 bytes before the diet, 157,908 after, 160,279 with `play_action`'s closed moves — rounded up to 157 KiB — and 172,267 with the twelve league tools, so the budget was raised deliberately to 169 KiB, then to 170 KiB for the two printer tools and to 175 KiB for the five binder tools — 179,028 bytes with them).
+  (250,300 bytes before the diet, 157,908 after, 160,279 with `play_action`'s closed moves — rounded up to 157 KiB — and 172,267 with the twelve league tools, so the budget was raised deliberately to 169 KiB, then to 170 KiB for the two printer tools and to 175 KiB for the five binder tools — 179,028 bytes with them — and to 179 KiB for the four further printer tools — 182,442 with them).
 - **A tool definition is prompt text: model-facing words only, each fact once.** The `///` doc
   comments on an MCP input type — its fields, the type and its enum variants — become the
   schema's descriptions, served to the model on every connection: implementer notes (a REST
@@ -990,8 +992,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   charges `/import`, `/import/csv` and `/import/text` alike), `import_deck` (`DECK_IMPORT`) and
   `create_deck` **with `from_opening`** (`OPENING_DECK` — the REST `…/from-opening` save is
   Import; `create_deck` otherwise, `from_precon` included, matches General routes and charges
-  nothing), `print_card` (`PRINT` — the REST card print is Import; `list_printers` charges
-  nothing) and the binder gap writes `fill_binder_gaps` (`BINDER_FILL`) and
+  nothing), `print_card` and `print_slip` (`PRINT` — the REST card and slip prints are Import; the other
+  printer tools, `print_test_page` and `cancel_print_job` included, match General routes and
+  charge nothing) and the binder gap writes `fill_binder_gaps` (`BINDER_FILL`) and
   `add_binder_gaps_to_wish_list` (`BINDER_WISHLIST`), previews included — the REST
   `…/reservations/{fill,wishlist}` are Import; the binder reads match General routes and
   charge nothing.
@@ -2914,7 +2917,7 @@ secrets, tokens and ids never cross kinds — are in [Life-counter devices](#lif
 the second kind; [Card displays](#card-displays) are the third. The printer's wire contract did not change with the move.
 
 - **Off means absent.** `Config::printers_enabled` gates every `/api/printers…` route
-  (none registered → 404, the OAuth/mirror precedent) and the two MCP
+  (none registered → 404, the OAuth/mirror precedent) and the six MCP
   printer tools (`mcp::server::tool_list_for` drops them: neither listed nor callable — an
   unknown tool). The delegated-credential routes (list, print, preview, test print, raw
   raster, the job list, cancel, and the slips' catalog, preview and print) are in OpenAPI under "Printers" (documented as opt-in, 404
@@ -2992,8 +2995,9 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   `custom` (both or neither **422**, an unknown helper id **422** naming the valid ids); a slip
   too long for one strip is the render's **422**. Order: the body's shape (slip, then copies)
   → the printer (**404**) → render → queue; a slip job has `card_id: null` and the slip's name
-  as its title. No memo (no art, a few ms). No MCP tool yet — adding one is a tool-count,
-  tool-list-budget and consent-wording change.
+  as its title. No memo (no art, a few ms). The MCP `print_slip` runs
+  the same `slip_spec` and `print_slip_for`; its schema's helper enum and field bounds are read
+  off `HelperSlip::ALL` and `CUSTOM_*_MAX` (pinned by test).
 - **Fonts are embedded and licensed.** `render::fonts` `include_bytes!`es static instances of
   Inter (500/600/700/800, italic 500) and a subset of the Mana symbol font from
   `api/assets/fonts/`, each beside its SIL OFL 1.1 text; a font change rebuilds those files
@@ -3065,20 +3069,30 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   (`/api/printers/{id}/slips`) is **Import** too (paper comes out); the slip preview
   (`/api/printers/slips/preview`) and catalog stay **General** on purpose — no art fetch, no DB,
   a few ms of CPU already bounded by `RENDER_LIMIT`, and the SPA re-previews as a custom token
-  is typed (`UserRoute::from_path` keeps `slips/…` off the `{id}/…` arms, pinned by test). The MCP `print_card` charges the same
+  is typed (`UserRoute::from_path` keeps `slips/…` off the `{id}/…` arms, pinned by test). The MCP `print_card` and `print_slip` charge the same
   Import class in-tool (`tools::rate::PRINT`) after its shape checks, before any DB work. Guessing a live code is bounded by the
   40-bit space, the 10-minute TTL and those two limiters (≤ 30 guesses a minute per address,
   ≤ 300 per account). The device routes are in their own `no-store` group outside the
   per-user limiter; a `429` carries `Retry-After`.
-- **The MCP printer tools** (`mcp/tools/printers.rs`, listed only with `PRINTERS_ENABLED`):
-  `list_printers` (read — name, model, online, last seen, queued jobs; never a token) and
-  `print_card` (write — `is_write_tool`, so a read-only credential is refused in the dispatch
-  seam, and `refuse_undeclared_arguments` refuses a stray key or `preview`). `print_card` has
-  **no `preview` and no carve-out**: a print cannot be undone (paper comes out), so its
-  description ends with `PRINT_CONFIRMATION` — show the card (name, set, collector number), the
-  printer (its name) and the copies, then the user's explicit confirmation. It calls
-  `print_card_for` (the REST print's core) after its shape checks and the Import charge.
-  Pairing, renaming and unpairing are never tools.
+- **The MCP printer tools** (`mcp/tools/printers/`, listed only with `PRINTERS_ENABLED`), each
+  over the core its REST route runs: the reads `list_printers` (name, model, online, last seen,
+  queued jobs; never a token) and `list_print_jobs` (`printers::print::jobs_for` — the route's 50
+  newest, never a raster; titles and details are user/device text, described as data), and the
+  writes `print_card` (`print_card_for`), `print_slip` (`slips::slip_spec`, then `print_slip_for`;
+  exactly one of `helper` / `custom`, `custom` closed by `deny_unknown_fields` because the
+  dispatch guard reads top-level keys only), `print_test_page` (`test_print_for`) and
+  `cancel_print_job` (`cancel_job_for`; destructive — the queued raster is dropped; only a job
+  still queued, the REST `409` otherwise). The writes are in `is_write_tool`, so a read-only
+  credential is refused in the dispatch seam and `refuse_undeclared_arguments` refuses a stray key
+  or `preview`. They have **no `preview` and no carve-out**: a print cannot be undone (paper comes
+  out), so each description ends with a confirmation sentence — what prints (the card; the
+  helper, or the custom token's full text), on which printer, how many copies; the job's title and
+  printer for a cancel — then the user's explicit confirmation. Shape checks come first, then the
+  rate charge (`print_card` / `print_slip`: Import; the rest are General routes and charge
+  nothing), then DB work. A foreign and an unknown printer (or job) are one not-found.
+  **Never tools**: pairing, renaming and unpairing (session-only), the device protocol, and the
+  raw-raster enqueue — a model cannot usefully author bitmap bytes and the user could not confirm
+  what they would print.
 
 ## Life-counter devices
 

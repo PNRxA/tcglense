@@ -1720,9 +1720,9 @@ async fn read_only_credentials_can_read_but_never_write() {
         // (`a_read_only_credential_reads_leagues_but_every_league_write_is_refused`).
         covered.push("get_league");
         // The printer tools are listed only with `PRINTERS_ENABLED` (off here), so their
-        // read-only calls — `list_printers` answering, `print_card` refused — are in
-        // `printer_print`'s own suite (`mcp_print_card_needs_write_scope_and_its_declared_arguments`).
-        covered.extend(["list_printers", "print_card"]);
+        // read-only calls — the two reads answering, the writes refused — are in
+        // `mcp_printers`' own suite (`every_print_write_needs_write_scope`).
+        covered.extend(crate::mcp::tools::printers::NAMES);
         covered.extend(WRITE_TOOLS);
         for name in crate::mcp::server::tool_list()
             .iter()

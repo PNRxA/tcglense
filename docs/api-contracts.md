@@ -88,7 +88,7 @@ email bypass is active.
 | `POST /api/auth/cli/token` | `{ code, code_verifier }` | `200 { access_token, user }` + refresh cookie — exchanges the one-time code + its PKCE verifier for a session, identical to `login` (so the CLI holds a refreshable session) | unauthenticated (the code + verifier **are** the credential) · `401 "invalid or expired code"` for an unknown/expired/already-spent code or a verifier that doesn't match the challenge (generic — no oracle); a wrong verifier does **not** burn the code · a password reset landing after the code was minted invalidates it (session-generation check) |
 | `GET /api/health` | — | `200 { status: "ok" }` (including maintenance mode) | — |
 | `GET /api/ready` | — | `200 { status: "ready" }` after a database round-trip | `503 { status: "unavailable" }` without internal details when storage is unavailable · `503 { status: "maintenance" }` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running (the listener binds first so `/api/health` stays 200; the site presents as maintenance until the schema is ready) |
-| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null, printers_enabled: bool, life_devices_enabled: bool, card_displays_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `printers_enabled` mirrors `PRINTERS_ENABLED`, `life_devices_enabled` `LIFE_DEVICES_ENABLED` and `card_displays_enabled` `CARD_DISPLAYS_ENABLED` (display-only: the device pages, menu links and print buttons, and the live life game's refresh; their routes' 404 when off stays the source of truth); `no-store` | — |
+| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null, printers_enabled: bool, life_devices_enabled: bool, card_displays_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `printers_enabled` mirrors `PRINTERS_ENABLED`, `life_devices_enabled` `LIFE_DEVICES_ENABLED` and `card_displays_enabled` `CARD_DISPLAYS_ENABLED` (display-only: the device pages, their API & apps links and print buttons, and the live life game's refresh; their routes' 404 when off stays the source of truth); `no-store` | — |
 | `GET /api/currencies` | — | `200 { base: "USD", as_of: "YYYY-MM-DD", rates: Record<string, number> }` — daily display rates; `rates.USD` is `1`; after 12h the last-good snapshot is returned immediately while one background refresh runs, with a hard seven-day stale limit | `502` when no snapshot exists or the last-good snapshot is over seven days old and refresh is unavailable |
 
 With `MAINTENANCE_MODE=true`, startup still applies database migrations but does not
@@ -631,7 +631,7 @@ Content-Type: application/json
   `COLLECTION_IMPORT`), `import_deck` (`DECK_IMPORT`), `create_deck` **with
   `from_opening`** (`OPENING_DECK`), `fill_binder_gaps` (`BINDER_FILL`) and
   `add_binder_gaps_to_wish_list` (`BINDER_WISHLIST`) — previews included — and, with printers
-  on, `print_card` (`PRINT`). That refusal is a tool result with
+  on, `print_card` and `print_slip` (`PRINT`). That refusal is a tool result with
   `isError: true` naming the wait in seconds (not a `429`), and nothing is computed or
   written. Every other tool — the public `handle` reads, `get_needed_cards` without a
   `precon` and `create_deck` without `from_opening` included — rides the General bucket only. Every response is `Cache-Control: no-store`.
@@ -732,7 +732,7 @@ Show the user the link and the mode instead, or paste the collection's export as
 preview it."; `import_deck`: "preview is not available for a link import: nothing was fetched
 or created. Show the user the link and the provider instead, or paste the deck's export as
 content to preview it". **An undeclared argument on a write tool is refused, never ignored:**
-`preview` (any value) on one of the other forty-two write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
+`preview` (any value) on one of the other forty-five write tools (the four play-table writes and the ten league writes included) is `isError` — "<tool> has no
 preview (it does not take `preview`), so nothing was changed. Show the user exactly what the
 call will change, get their explicit confirmation, then call <tool> again without `preview`."
 — any other key a write tool's input schema does not list (a misspelled `previw`) is `isError`
@@ -787,9 +787,10 @@ sharing and public profiles
 (`join_play_room`, `load_play_deck`, `get_play_table`, `play_action`, `leave_play_room`), and
 price alerts (`list_price_alerts`, `create_price_alert`, `update_price_alert`,
 `delete_price_alert`), and last — listed only with `PRINTERS_ENABLED` — the thermal printers
-(`list_printers`, `print_card`) — one hundred and seven tools (one hundred and five without
-printers), forty-nine read and fifty-eight write (`print_card` is a write, not destructive). The
-thirty **destructive** writes
+(`list_printers`, `print_card`, `print_slip`, `print_test_page`, `list_print_jobs`,
+`cancel_print_job`) — one hundred and eleven tools (one hundred and five without
+printers), fifty read and sixty-one write (the three prints are writes, not destructive). The
+thirty-one **destructive** writes
 are `remove_cards`, `change_card_printings` (it removes copies and can delete a row), `remove_products`, `import_collection` (replace mode deletes),
 `update_deck`, `delete_deck`, `remove_deck_cards`, `change_deck_card_printings`,
 `update_deck_section`, `delete_deck_section`, `restore_deck_snapshot` (it replaces the deck's
@@ -799,7 +800,8 @@ cards and sections), `delete_deck_snapshot`, `rename_deck_folder`, `delete_deck_
 `delete_league`, `update_league_player`, `remove_league_player`, `delete_league_match`,
 `load_play_deck` (it replaces
 the seat's deck), `play_action` (a move, a concession above all, cannot be taken back),
-`leave_play_room`, `update_price_alert` and `delete_price_alert`.
+`leave_play_room`, `update_price_alert`, `delete_price_alert` and `cancel_print_job` (the queued
+print is dropped).
 
 `CardSummary` (the card shape of the search, printings and collection tools):
 
@@ -1104,7 +1106,7 @@ import will be removed from the collection, the preview's `removed_cards`), `imp
 `DECK_IMPORT_CONFIRMATION` (for pasted content a preview first and the deck it returned — name,
 card count, the cards left out; for a link the source and that the deck keeps the provider's
 name — and that calling it again creates a second deck). The two imports are
-the only tools of the one hundred and seven marked `openWorldHint: true` (`tools::write_open_world`):
+the only tools of the one hundred and eleven marked `openWorldHint: true` (`tools::write_open_world`):
 with a `url` the server fetches the deck or collection from the third-party site the user
 names; every other tool reads and writes this server's own data only (pinned by the
 annotation tests in `mcp/server.rs` and `security_tests/mcp.rs`).
@@ -1351,6 +1353,10 @@ applies; email also needs `ALERTS_EMAIL_ENABLED` and a provider), `checked_every
 | `delete_price_alert` | not read-only, **destructive**, not idempotent | `alert_id` | `{ deleted: AlertSummary }` (dressed before the delete) — `load_alert`, then `handlers::alerts::delete_alert_for`. Cannot be undone |
 | `list_printers` | read-only (only with `PRINTERS_ENABLED`) | — | `{ printers: [{ printer_id, name, model, online, last_seen_at, queued_jobs }], note? }` — `devices::store::list_for_user(…, DeviceKind::Printer, …)` (kind-filtered, so a life counter never appears) + `jobs::queued_count`; never a token; `note` (with the app's `/printers` link) when none is paired |
 | `print_card` | not read-only, not destructive, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id` (from `list_printers`), `card_id` (≤ 64), `copies?: 1–10`, `game?` — no `preview` | `{ job_id, status, printer_id, copies, card { card_id, name, set_code, collector_number, url }, layout, length_mm, missing_art }` — shape checks, then the Import charge (`tools::rate::PRINT`, shared with `POST /api/printers/{id}/print`), then `printers::print::print_card_for` (the REST print's core: render server-side, queue). Ends with `PRINT_CONFIRMATION` (card, printer, copies; a print cannot be undone) |
+| `print_slip` | not read-only, not destructive, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id`, exactly one of `helper?` (enum: `monarch`, `initiative`, `day_night`, `citys_blessing`, `ring`) or `custom?: { name ≤ 60, type_line? ≤ 60, text? ≤ 500, power? ≤ 4, toughness? ≤ 4 }` (an unknown key inside is `-32602`), `copies?: 1–10` — no `preview` | `{ job_id, status, printer_id, title, copies, layout, length_mm }` — `printers::slips::slip_spec` (the REST slip's one validator) and `copies`, then the Import charge (`PRINT`, shared with `POST /api/printers/{id}/slips`), then `print_slip_for`. Too long for one strip = `isError`, nothing queued. Ends with `SLIP_CONFIRMATION` (the helper or the custom token's full text, printer, copies) |
+| `print_test_page` | not read-only, not destructive, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id` | `{ job_id, status, printer_id, title, copies, length_mm }` — `test_print_for` (the REST test print's core), General class |
+| `list_print_jobs` | read-only (only with `PRINTERS_ENABLED`) | `printer_id` | `{ printer_id, jobs: [{ job_id, title, card_id?, status, copies, length_mm, created_at, finished_at?, detail? }] }`, newest first, ≤ 50 — `jobs_for` (the REST job list's core); never a raster |
+| `cancel_print_job` | not read-only, **destructive**, not idempotent (only with `PRINTERS_ENABLED`) | `printer_id`, `job_id` | `{ printer_id, job_id, status: "canceled" }` — `cancel_job_for` (the REST cancel's core): only a job still queued, else `isError` "this job is no longer waiting in the queue"; a foreign or unknown printer or job is one "job not found" |
 
 ## Card catalog API contract
 
@@ -3344,7 +3350,7 @@ In the OpenAPI spec under **Printers** (`security: api_key`; a session works too
 `AuthUser`; writes are `WritableUser` (a read-only key or `read` grant is `403`
 `read_only_credential`). A foreign or unknown printer or job is `404` on every route, checked
 before any rendering. Per-user General bucket, except the card print (**Import**, 10/min —
-shared with imports and the MCP `print_card` tool), its preview (**Analytics**, 30/min) and the
+shared with imports and the MCP `print_card` / `print_slip` tools), its preview (**Analytics**, 30/min) and the
 slip print (**Import**); the slip catalog and preview stay General.
 
 | Method & path | Body | Returns |
@@ -3360,14 +3366,17 @@ slip print (**Import**); the slip catalog and preview stay General.
 | `POST /api/printers/{id}/jobs` (write) | `EnqueuePrintJobRequest { title, card_id?, width, height, copies?, raster }` | `201 PrintJobInfo` (`status: "queued"`). `title` 1–100 characters (control/bidi dropped); `card_id` an optional external card id ≤ 64; `width` exactly `384`; `height` 1–1600; `copies` 1–10 (default 1); `raster` **standard base64** of the packed bytes (format below), exactly `48 × height` bytes. Any violation, or **20** live jobs already queued on the printer, is `422`. The only printer route with a large body: 128 KiB (every other is 4 KiB; a body over the cap is `400`) For an API client's **own** artwork or label; card prints go through `…/print` |
 | `DELETE /api/printers/{id}/jobs/{job_id}` (write) | — | `204` — cancel a job still queued. `409` once it was claimed, finished, canceled or expired |
 
-**MCP.** With `MCP_ENABLED` too, two tools over the same core: `list_printers` (read: each
+**MCP.** With `MCP_ENABLED` too, six tools over the same cores: `list_printers` (read: each
 printer's `printer_id`, name, model, `online`, `last_seen_at`, `queued_jobs`; a `note` with the
 app's `/printers` link when none is paired) and `print_card` (write: `printer_id`, `card_id`,
 `copies?` 1–10, `game?` → `{ job_id, status, printer_id, copies, card { card_id, name,
 set_code, collector_number, url }, layout, length_mm, missing_art }`). `print_card` has no
 `preview`, is refused for a read-only credential, charges the Import class, and its
 description requires the user's explicit confirmation of the card, printer and copies (a print
-cannot be undone).
+cannot be undone). `print_slip` (a helper or a custom token; Import), `print_test_page`,
+`list_print_jobs` and `cancel_print_job` (General) follow the slip, test-print, job-list and
+cancel routes above under the same rules — shapes in the [MCP](#mcp-server) tool
+table. The raw raster, the previews, pairing, rename and unpair have no tool.
 
 Rows are deleted 24 h after creation; a `sent` job the device never acknowledges stays
 `sent` until then.

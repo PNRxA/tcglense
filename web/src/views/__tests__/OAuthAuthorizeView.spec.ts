@@ -197,8 +197,14 @@ describe('OAuthAuthorizeView', () => {
     for (const resource_kind of ['mcp', 'api'] as const) {
       mocks.preview.mockResolvedValue(consent({ resource_kind, printers: true }))
       const wrapper = await mountView()
-      expect(wrapper.find('[data-test="access-read"]').text()).toContain('thermal printers')
-      expect(wrapper.find('[data-test="access-write"]').text()).toContain('thermal printers')
+      const read = wrapper.find('[data-test="access-read"]').text()
+      expect(read).toContain('thermal printers')
+      expect(read).toMatch(/print (jobs|queues)/)
+      const write = wrapper.find('[data-test="access-write"]').text()
+      expect(write).toContain('thermal printers')
+      for (const power of ['tabletop helpers', 'tokens', 'test pages', 'cancel waiting prints']) {
+        expect(write).toContain(power)
+      }
       wrapper.unmount()
     }
     // Off: never mentioned (and no other request decides it).

@@ -1,6 +1,6 @@
 //! Server-rendered prints (`printers::print`, `printers::render`) through every door: the REST
 //! print, preview and test-print routes for a session, an API key and an OAuth app; the MCP
-//! `list_printers` / `print_card` tools; the write-scope, ownership, flag and rate-class
+//! `list_printers` / `print_card` tools (the other printer tools: `mcp_printers`); the write-scope, ownership, flag and rate-class
 //! rules — and that what a door queues is exactly the raster the device then streams.
 
 use base64::Engine;
@@ -10,16 +10,16 @@ use super::mcp::{call, legacy, structured, token_for, tool_error};
 use super::printers::{PW, paired_printer, printer_app_with};
 
 /// A seeded dummy card (text only: the dummy catalog has no images).
-const CARD: &str = "dummy-dmb-0001";
+pub(super) const CARD: &str = "dummy-dmb-0001";
 
 /// A printer app with the dummy catalog (and MCP when asked).
-async fn print_app(mcp: bool) -> TestApp {
+pub(super) async fn print_app(mcp: bool) -> TestApp {
     let app = printer_app_with(mcp).await;
     crate::catalog::seed_all(&app.state.db).await;
     app
 }
 
-async fn key_of(app: &TestApp, session: &str, scope: &str) -> String {
+pub(super) async fn key_of(app: &TestApp, session: &str, scope: &str) -> String {
     let (status, _, body) = send(
         app,
         json_with_bearer(
@@ -63,7 +63,7 @@ async fn preview(app: &TestApp, credential: &str, card: &str) -> (StatusCode, Va
 }
 
 /// Claim the device's next job and fetch its raster: `(job, bytes)`.
-async fn device_takes(app: &TestApp, token: &str) -> (Value, Vec<u8>) {
+pub(super) async fn device_takes(app: &TestApp, token: &str) -> (Value, Vec<u8>) {
     let (status, _, body) = send(
         app,
         get_with_bearer("/api/printers/device/jobs/next", token),
@@ -423,24 +423,28 @@ async fn with_the_flag_off_the_print_routes_and_tools_do_not_exist() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(!names.contains(&"print_card") && !names.contains(&"list_printers"));
+    for name in crate::mcp::tools::printers::NAMES {
+        assert!(!names.contains(&name), "{name}");
+    }
     assert_eq!(names.len(), 105);
-    let (status, _, body) = send(
-        &app,
-        legacy(
-            &key,
-            "tools/call",
-            json!({ "name": "print_card", "arguments": { "printer_id": 1, "card_id": CARD } }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("unknown tool")),
-        "{body:?}"
-    );
+    for name in crate::mcp::tools::printers::NAMES {
+        let (status, _, body) = send(
+            &app,
+            legacy(
+                &key,
+                "tools/call",
+                json!({ "name": name, "arguments": { "printer_id": 1, "card_id": CARD } }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("unknown tool")),
+            "{name}: {body:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -126,11 +126,11 @@ pub const BINDER_WISHLIST: Budget = Budget {
     untouched: "nothing was added",
 };
 
-/// `print_card`: the REST card print route's (`printers/{id}/print`) Import class — a
-/// server-side render (an art fetch and CPU) that queues paper.
+/// `print_card` and `print_slip`: the REST card and slip print routes'
+/// (`printers/{id}/{print,slips}`) Import class — a server-side render that queues paper.
 pub const PRINT: Budget = Budget {
     class: StricterClass::Import,
-    work: "printing cards",
+    work: "printing cards and slips",
     shared_with: "printing and imports in the TCGLense app",
     untouched: "nothing was printed",
 };
