@@ -8,7 +8,11 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
 
 use super::harness::*;
 use super::printers::{PW, paired_printer, printer_app};
-use crate::entities::{prelude::PrintJob, print_job};
+use crate::entities::{
+    paired_device,
+    prelude::{PairedDevice, PrintJob},
+    print_job,
+};
 
 /// A deterministic raster of `height` rows.
 fn raster(height: usize) -> Vec<u8> {
@@ -422,4 +426,49 @@ async fn a_long_poll_is_woken_by_an_enqueue_and_bounded_by_its_wait() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["job"]["id"], job["id"]);
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn raster_reads_and_acks_keep_the_printer_seen() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "seen-print@example.com", PW).await;
+    let (printer_id, token) = paired_printer(&app, &session, "198.51.100.87").await;
+
+    let (_, job) = enqueue(&app, &session, printer_id, job_body(1)).await;
+    let job_id = next(&app, &token).await["id"].as_i64().unwrap();
+    assert_eq!(job["id"].as_i64(), Some(job_id));
+
+    let age_offline = || async {
+        PairedDevice::update_many()
+            .col_expr(
+                paired_device::Column::LastSeenAt,
+                Expr::value(Utc::now() - Duration::seconds(crate::devices::ONLINE_WINDOW_SECS + 5)),
+            )
+            .filter(paired_device::Column::Id.eq(printer_id as i32))
+            .exec(&app.state.db)
+            .await
+            .unwrap();
+    };
+    let is_online = || async {
+        let (status, _, body) = send(&app, get_with_bearer("/api/printers", &session)).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        body["printers"][0]["online"].as_bool().unwrap()
+    };
+
+    // Downloading the raster refreshes last_seen_at.
+    age_offline().await;
+    assert!(!is_online().await);
+    let uri = format!("/api/printers/device/jobs/{job_id}/raster");
+    let (status, _, _) = send_bytes(&app, get_with_bearer(&uri, &token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_online().await);
+
+    // Acknowledging after a slow print refreshes last_seen_at too.
+    age_offline().await;
+    assert!(!is_online().await);
+    assert_eq!(
+        ack(&app, &token, job_id, json!({ "status": "printed" })).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(is_online().await);
 }
