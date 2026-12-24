@@ -118,7 +118,8 @@ pub struct PrintSlipInput {
     #[serde(default)]
     #[schemars(with = "String", extend("enum" = helper_ids()))]
     pub helper: Option<String>,
-    /// A token in your own words, in Latin letters and common punctuation only.
+    /// A token with the text given here (copy the user's or a card's wording exactly); Latin
+    /// letters and common punctuation only.
     #[serde(default)]
     #[schemars(with = "CustomToken")]
     pub custom: Option<CustomToken>,
@@ -204,8 +205,7 @@ pub fn card_tool() -> Tool {
     Tool::new(
         CARD_NAME,
         format!(
-            "Print a card (every face, with its art) on a printer; a job not printed within \
-             10 minutes expires. {} {PRINT_CONFIRMATION}",
+            "Print a card (every face, with its art) on a printer. {} {PRINT_CONFIRMATION}",
             PRINT.sentence()
         ),
         input_schema::<PrintCardInput>(),

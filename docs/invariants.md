@@ -3107,7 +3107,7 @@ and `api/src/handlers/devices/`; the wire contract in
 
 - **Off means absent.** `Config::life_devices_enabled` gates every `/api/life-devices…` route
   (none registered → 404); `/api/config`'s `life_devices_enabled` is display-only (the SPA's
-  pages, its menu link and the live game's refresh). Every route is out of OpenAPI
+  pages, its API & apps link and the live game's refresh). Every route is out of OpenAPI
   (`INTENTIONALLY_UNDOCUMENTED`: the session flow and the device protocol). No MCP tool, no
   `AuthUser`/`WritableUser` route — so `oauthConsent.ts` is untouched; a new delegated-credential
   route here would mean revisiting it.

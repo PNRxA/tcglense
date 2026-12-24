@@ -99,8 +99,8 @@ their prices and analysis), the user's collection, wish list, decks and price al
 what another player shares publicly under their handle; track games on the life counter; \
 and, with the user's confirmation, add or remove collection and wish-list cards and sealed \
 products, import cards and decks, create, copy, edit and delete decks, their sections and \
-folders, change what the user shares, manage price alerts and print cards on a paired \
-thermal printer (where the instance enables printers), through the Model Context \
+folders, change what the user shares, manage price alerts, and print cards, text-only \
+slips and test pages on a paired thermal printer or cancel waiting prints (where the instance enables printers), through the Model Context \
 Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
 an OAuth access token issued for the resource `{origin}/api/mcp`.",
         license(name = "See repository")

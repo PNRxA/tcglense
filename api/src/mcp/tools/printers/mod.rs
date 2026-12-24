@@ -65,7 +65,8 @@ pub fn list_tool() -> Tool {
     Tool::new(
         LIST_NAME,
         "The user's paired thermal (card-token) printers: online or not, jobs waiting. \
-         Pairing is done in the app, never here.",
+         A queued job not printed within 10 minutes expires, so an offline printer may never \
+         print it. Pairing is done in the app, never here.",
         input_schema::<ListPrintersInput>(),
     )
     .with_title("List printers")
