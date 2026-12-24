@@ -651,8 +651,8 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `PRINTERS_ENABLED` (`false`; turn on **thermal token printers** — a 58 mm ESP32 receipt
   printer such as the M5Stack ATOM Printer, paired to an account with a code it prints, then
   sent cards — rendered by the server — from the SPA, the REST API (API keys / OAuth apps) or,
-  with `MCP_ENABLED`, the `print_card` MCP tool. Adds the `/api/printers…` routes (pairing
-  and device management session-only), the two printer MCP tools, and the device protocol
+  with `MCP_ENABLED`, the MCP `print_card` / `print_slip` tools. Adds the `/api/printers…` routes (pairing
+  and device management session-only), the six printer MCP tools, and the device protocol
   under `/api/printers/device/…` (the printer's `tcgp_` token is accepted there and nowhere
   else); the pairing link the device prints is `PUBLIC_SITE_URL/printers/pair?code=…`, so set
   that to the real public origin. A print fetches the card's art crop through the image cache

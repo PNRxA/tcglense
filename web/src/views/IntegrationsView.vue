@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import ApiKeysManager from '@/components/account/ApiKeysManager.vue'
 import ConnectedAppsManager from '@/components/account/ConnectedAppsManager.vue'
+import DeviceLinks from '@/components/account/DeviceLinks.vue'
+import { useDeviceKinds } from '@/composables/useDeviceKinds'
 import { usePageMeta } from '@/lib/seo'
 
-// The account's programmatic access, split off the profile page: personal API keys, then the
-// OAuth-connected apps and AI assistants (with the MCP server URL when the site serves one).
+// Everything that connects to the account, split off the profile page: personal API keys, then
+// the OAuth-connected apps and AI assistants (with the MCP server URL when the site serves one),
+// then links to the paired-device pages of the kinds the site runs.
 usePageMeta({ title: 'API & apps', canonicalPath: '/integrations', noindex: true })
+
+const deviceKinds = useDeviceKinds()
 </script>
 
 <template>
@@ -13,7 +18,10 @@ usePageMeta({ title: 'API & apps', canonicalPath: '/integrations', noindex: true
     <div class="mb-8">
       <h1 class="text-3xl font-semibold tracking-tight">API &amp; apps</h1>
       <p class="text-muted-foreground mt-2">
-        Manage your API keys and the apps connected to your account.
+        <template v-if="deviceKinds.length">
+          Manage your API keys, the apps connected to your account and your paired devices.
+        </template>
+        <template v-else>Manage your API keys and the apps connected to your account.</template>
       </p>
     </div>
 
@@ -25,5 +33,7 @@ usePageMeta({ title: 'API & apps', canonicalPath: '/integrations', noindex: true
     <div class="mt-6 empty:hidden">
       <ConnectedAppsManager />
     </div>
+
+    <DeviceLinks v-if="deviceKinds.length" :kinds="deviceKinds" class="mt-6" />
   </div>
 </template>

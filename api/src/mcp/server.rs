@@ -259,7 +259,11 @@ pub fn tool_list() -> Vec<Tool> {
         alerts::write::delete_tool(),
         // Thermal printers (listed only with `PRINTERS_ENABLED` — `tool_list_for`).
         printers::list_tool(),
-        printers::print_tool(),
+        printers::print::card_tool(),
+        printers::print::slip_tool(),
+        printers::print::test_page_tool(),
+        printers::jobs::list_tool(),
+        printers::jobs::cancel_tool(),
     ]
 }
 
@@ -269,13 +273,7 @@ pub fn tool_list() -> Vec<Tool> {
 pub fn tool_list_for(config: &crate::config::Config) -> Vec<Tool> {
     tool_list()
         .into_iter()
-        .filter(|tool| {
-            config.printers_enabled
-                || !matches!(
-                    tool.name.as_ref(),
-                    printers::LIST_NAME | printers::PRINT_NAME
-                )
-        })
+        .filter(|tool| config.printers_enabled || !printers::NAMES.contains(&tool.name.as_ref()))
         .collect()
 }
 
@@ -340,7 +338,10 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
             | alerts::write::CREATE_NAME
             | alerts::write::UPDATE_NAME
             | alerts::write::DELETE_NAME
-            | printers::PRINT_NAME
+            | printers::print::CARD_NAME
+            | printers::print::SLIP_NAME
+            | printers::print::TEST_PAGE_NAME
+            | printers::jobs::CANCEL_NAME
     )
 }
 
@@ -727,7 +728,21 @@ impl TcgLenseMcp {
             }
             // Thermal printers.
             printers::LIST_NAME => finish(printers::list(&ctx, parse(arguments)?).await),
-            printers::PRINT_NAME => finish(printers::print(&ctx, parse(arguments)?).await),
+            printers::print::CARD_NAME => {
+                finish(printers::print::card(&ctx, parse(arguments)?).await)
+            }
+            printers::print::SLIP_NAME => {
+                finish(printers::print::slip(&ctx, parse(arguments)?).await)
+            }
+            printers::print::TEST_PAGE_NAME => {
+                finish(printers::print::test_page(&ctx, parse(arguments)?).await)
+            }
+            printers::jobs::LIST_NAME => {
+                finish(printers::jobs::list(&ctx, parse(arguments)?).await)
+            }
+            printers::jobs::CANCEL_NAME => {
+                finish(printers::jobs::cancel(&ctx, parse(arguments)?).await)
+            }
             _ => Err(ErrorData::invalid_params(
                 format!("unknown tool: {name}"),
                 None,
@@ -865,7 +880,10 @@ mod tests {
         PLAYER_REMOVE_CONFIRMATION, START_CONFIRMATION, STATED_CHANGE,
     };
     use crate::mcp::tools::play::PLAY_CARVE_OUT;
-    use crate::mcp::tools::printers::PRINT_CONFIRMATION;
+    use crate::mcp::tools::printers::{
+        jobs::CANCEL_CONFIRMATION,
+        print::{PRINT_CONFIRMATION, SLIP_CONFIRMATION, TEST_PAGE_CONFIRMATION},
+    };
     use crate::mcp::tools::sharing::SHARING_CONFIRMATION;
     use crate::mcp::tools::transfer::{COLLECTION_IMPORT_CONFIRMATION, DECK_IMPORT_CONFIRMATION};
     use crate::mcp::tools::{
@@ -999,6 +1017,10 @@ mod tests {
                 "delete_price_alert",
                 "list_printers",
                 "print_card",
+                "print_slip",
+                "print_test_page",
+                "list_print_jobs",
+                "cancel_print_job",
             ]
         );
         let writes: Vec<String> = tool_list()
@@ -1067,6 +1089,9 @@ mod tests {
                 "update_price_alert",
                 "delete_price_alert",
                 "print_card",
+                "print_slip",
+                "print_test_page",
+                "cancel_print_job",
             ]
         );
         for tool in tool_list() {
@@ -1124,6 +1149,7 @@ mod tests {
                             | "leave_play_room"
                             | "update_price_alert"
                             | "delete_price_alert"
+                            | "cancel_print_job"
                     )),
                     "{}",
                     tool.name
@@ -1136,7 +1162,7 @@ mod tests {
                 .iter()
                 .filter(|t| is_write_tool(&t.name))
                 .count(),
-            58
+            61
         );
     }
 
@@ -1157,7 +1183,7 @@ mod tests {
     /// The sentence a write tool's description ends with — one per kind of change (cards,
     /// sealed products, a collection or deck import, a deck or its cards, a section, a snapshot,
     /// a folder, a deck into the collection, a deck copy, sharing, starting, finishing, editing or
-    /// deleting a life-counter game, its players, a price alert), or the stated-change
+    /// deleting a life-counter game, its players, a price alert, a print or a queued print job), or the stated-change
     /// carve-out.
     fn closing_sentence_of(name: &str) -> &'static str {
         match name {
@@ -1206,6 +1232,9 @@ mod tests {
                 ALERT_CONFIRMATION
             }
             "print_card" => PRINT_CONFIRMATION,
+            "print_slip" => SLIP_CONFIRMATION,
+            "print_test_page" => TEST_PAGE_CONFIRMATION,
+            "cancel_print_job" => CANCEL_CONFIRMATION,
             "change_life" | "undo_life_change" => STATED_CHANGE,
             "join_play_room" | "load_play_deck" | "play_action" | "leave_play_room" => {
                 PLAY_CARVE_OUT
@@ -1386,6 +1415,9 @@ mod tests {
             LEAGUE_MATCH_CONFIRMATION,
             ALERT_CONFIRMATION,
             PRINT_CONFIRMATION,
+            SLIP_CONFIRMATION,
+            TEST_PAGE_CONFIRMATION,
+            CANCEL_CONFIRMATION,
         ] {
             assert!(sentence.contains("explicit confirmation"), "{sentence}");
         }
@@ -1402,7 +1434,7 @@ mod tests {
             exempt.push(name);
         }
         // The write tools that confirm first: every write but the six carved out.
-        assert_eq!(confirming, 52);
+        assert_eq!(confirming, 55);
         // Pinned so a new write tool cannot silently join either carve-out.
         let carved_out: Vec<&str> = STATED_CHANGE_TOOLS
             .iter()
@@ -2157,7 +2189,11 @@ mod tests {
     /// Raised deliberately to 175 KiB for the five binder tools and `get_buy_list`'s `binder`
     /// source (179,028 bytes with them, about 5,300 of it theirs, after trimming their
     /// descriptions to the confirmation rule, the rate sentence and what each field means).
-    const TOOL_LIST_BUDGET_BYTES: usize = 175 * 1024;
+    /// Raised deliberately to 179 KiB for the four further printer tools — `print_slip`,
+    /// `print_test_page`, `list_print_jobs`, `cancel_print_job` (182,442 bytes with them, about
+    /// 3,400 of it theirs, half of that `print_slip`'s schema: the helper ids and the custom
+    /// token's bounds, which save a catalog tool).
+    const TOOL_LIST_BUDGET_BYTES: usize = 179 * 1024;
 
     #[test]
     fn the_tool_list_stays_under_its_byte_budget() {

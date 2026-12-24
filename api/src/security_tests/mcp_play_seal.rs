@@ -393,9 +393,10 @@ fn reach(tool: &str, ids: Ids, code: &str) -> Reach {
         | "add_binder_gaps_to_wish_list" => {
             Reach::Not("binders: a binder's own slots and gaps, never a deck")
         }
-        "list_printers" | "print_card" => {
-            Reach::Not("printers: a printer and one catalog card by id, never a deck")
-        }
+        "list_printers" | "print_card" | "print_slip" | "print_test_page" | "list_print_jobs"
+        | "cancel_print_job" => Reach::Not(
+            "printers: a printer, its jobs, one catalog card by id or typed text, never a deck",
+        ),
         other => panic!(
             "tool `{other}` is not classified: decide in mcp_play_seal::reach whether it can \
              reveal a deck's cards (and how the deck seal covers it)"

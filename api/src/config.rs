@@ -211,8 +211,9 @@ pub struct Config {
     /// Master switch for **thermal token printers** (`PRINTERS_ENABLED`, see
     /// [`crate::printers`]): pairing a small receipt printer (an ESP32 + 58 mm head) to an
     /// account with a pairing code, and the print queue it polls. Default `false`: when off
-    /// **none** of the `/api/printers…` routes are registered (they 404) and a `tcgp_`
-    /// printer token is a plain `401` everywhere. **Not** a secret.
+    /// **none** of the `/api/printers…` routes are registered (they 404), the MCP printer
+    /// tools are not listed, and a `tcgp_` printer token is a plain `401` everywhere.
+    /// **Not** a secret.
     pub printers_enabled: bool,
     /// Master switch for **life-counter devices** (`LIFE_DEVICES_ENABLED`, see
     /// [`crate::life_devices`]): pairing a small table device (an ESP32 with a knob) to an

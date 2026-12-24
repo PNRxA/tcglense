@@ -207,7 +207,7 @@ swap in these cards", "import my Archidekt collection", "what does my deck still
 give me a TCGplayer link", "tell me when this drops under $5" — and have it search, confirm
 with them, and write, or keep a game's life totals by voice through the life counter, run a
 pod or league night over it — or sit down at the online table and play a game against it. Its
-one hundred and five tools (one hundred and seven on a deployment with printers on) cover nearly everything the REST API does for the user's own library; what
+one hundred and five tools (one hundred and eleven on a deployment with printers on) cover nearly everything the REST API does for the user's own library; what
 it deliberately leaves out is listed at the end of this section.
 
 - **In-process in the API binary, not a separate service.** Every tool is a thin wrapper
@@ -613,7 +613,7 @@ page of its own). Two choices to keep:
 - **The stricter classes are charged in the tool, not by classifying `/api/mcp`.** On REST
   the per-user class is picked from the path (`UserRoute::from_path`): the analysis reads
   are Analytics (30/min) and an add-to-collection is Import (10/min), because each does far
-  more work than a page read. `/api/mcp` is one path for one hundred and five (with printers, one hundred and seven) tools, so classifying it
+  more work than a page read. `/api/mcp` is one path for one hundred and five (with printers, one hundred and eleven) tools, so classifying it
   would put every search under the analysis or import quota, and peeking into the JSON-RPC
   body from the limiter would couple the middleware to the protocol. Instead the tools
   that do that work (`get_deck_analysis`, `get_holdings_analysis`' analytics kinds,
@@ -849,6 +849,7 @@ page of its own). Two choices to keep:
   **channels** and release heads-ups (above) and test notifications; the online table **as the
   user** (their own seat, hosting, starting or closing a room — the assistant only ever plays a
   seat of its own, below); card scanning (an image upload);
+  managing a paired printer and printing a raw raster (§ Thermal printers);
   absolute quantity sets (every count change is a delta — no tool "sets" a count); a deck
   diff against a public deck; and every MCP protocol feature beyond `tools`, `prompts` and the
   caller's own decks as `resources` (no other resources, no sampling, subscriptions,
@@ -1127,21 +1128,29 @@ rules in `invariants.md` § Thermal printers):
   symbols, or 45 short lines stepping down to compact), so even a full General burst on one
   account is well under a second of one render permit. The slip *print* is Import
   like the card print: paper comes out.
-- **No MCP slip tool yet.** A tool means a new write tool (counts pinned by test), bytes against
-  the tool-list budget and a consent-wording change — a follow-up, not part of shipping the
-  REST surface. API keys and OAuth API grants reach the REST routes already.
+- **The slip is an MCP tool; its catalog and preview are not.** `print_slip` puts the helper
+  ids and the custom token's bounds in its own schema, read off the core's constants, so a
+  separate "list the slips" tool would only cost a call and tool-list bytes. The preview is a
+  raster, which a model can't usefully read or show; the user confirms the slip's words instead.
+  A helper's wording is fixed server-side and not in the tool list (about 1.5 KB of prompt text
+  on every connection), so there the user confirms which helper. The test page, the job list and the
+  cancel are tools too: "is it working?", "did it print?" and "stop that one" are what a user asks
+  next.
+- **The raw raster is not an MCP tool.** A model cannot usefully author 48 bytes × 1,600 rows of
+  bitmap, and the user could not confirm what such bytes would print — the confirmation every
+  print rests on would be empty. API clients have the REST route.
 - **The raw-raster upload stays, for API clients.** `POST /api/printers/{id}/jobs` takes an
   already-packed 1-bit raster (an API client's own artwork or label) and the server validates
   and relays it byte for byte, never interpreting it. The cost: the request body is up to
   ~100 KiB (that route alone gets a 128 KiB cap), and a raster is device-specific (fixed 384
   wide).
 - **Delegated credentials print, but never pair.** Printing is ordinary account use, so an API
-  key or an OAuth app (and the MCP tool) may list printers and print — the consent page says
+  key or an OAuth app (and the MCP tools) may list printers and print — the consent page says
   so, only on a deployment that runs printers. Pairing, renaming and unpairing stay
   session-only: they decide which physical device holds a credential for the account, which is
-  not something an app acting for the user should change. `print_card` has no preview and no
-  carve-out: the preview the SPA shows is the REST preview, and an assistant must show the user
-  the card, printer and copies and get a yes, because paper cannot be un-printed.
+  not something an app acting for the user should change. The MCP printer writes have no preview
+  and no carve-out: the preview the SPA shows is the REST preview, and an assistant must show the
+  user the card or slip, printer and copies and get a yes, because paper cannot be un-printed.
 - **Device code flow, not a password or an API key on the device.** The printer has no
   keyboard; typing account credentials onto it is out of the question and a pasted API key
   would be a full-account credential sitting in a cheap device's flash. Instead it shows a

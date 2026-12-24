@@ -60,8 +60,9 @@ async fn tables(app: &TestApp) -> String {
 }
 
 /// The write tools whose input schema has no `preview` property, read off the tool list.
-/// The served list (`tool_list_for`): `print_card`, a write without a preview, is listed only
-/// with `PRINTERS_ENABLED` (off here); its refusal is in `printer_print`'s own suite.
+/// The served list (`tool_list_for`): the printer writes, which have no preview, are listed only
+/// with `PRINTERS_ENABLED` (off here); their refusals are in `mcp_printers`' and
+/// `printer_print`'s own suites.
 fn tools_without_preview() -> Vec<String> {
     let config = crate::test_support::test_config();
     let mut names: Vec<String> = crate::mcp::server::tool_list_for(&config)
