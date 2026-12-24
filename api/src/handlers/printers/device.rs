@@ -81,6 +81,9 @@ pub async fn next_job(
         },
     )
     .await?;
+    if job.is_some() {
+        store::stamp_seen(&state.db, DeviceKind::Printer, printer.id).await?;
+    }
     Ok(Json(NextJobResponse { job }))
 }
 
@@ -106,6 +109,7 @@ pub async fn job_raster(
     let bytes = jobs::sent_raster(&state.db, printer.id, job_id)
         .await?
         .ok_or_else(|| AppError::NotFound("job not found".to_string()))?;
+    store::stamp_seen(&state.db, DeviceKind::Printer, printer.id).await?;
     Ok(raster_response(&bytes, &query))
 }
 
@@ -119,6 +123,7 @@ pub async fn ack_job(
 ) -> Result<StatusCode, AppError> {
     let detail = printers::clean_optional(body.detail.as_deref(), "detail", MAX_ACK_DETAIL_CHARS)?;
     if jobs::ack(&state.db, printer.id, job_id, body.status, detail).await? {
+        store::stamp_seen(&state.db, DeviceKind::Printer, printer.id).await?;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(AppError::NotFound("job not found".to_string()))
