@@ -46,8 +46,8 @@ function makeEngine(over: Record<string, unknown> = {}) {
     wishlistCounts: undefined,
     wishlistReady: false,
     copiesFilter: EMPTY_COPIES_FILTER,
-    copiesActive: false,
-    copiesDescription: null,
+    leavingActive: false,
+    heldFilterLabel: null,
     scopeTotalValue: '$12.00',
     scopeBulkValue: '$3.00',
     scopeCopiesLabel: '4 copies',
@@ -77,6 +77,7 @@ function makeEngine(over: Record<string, unknown> = {}) {
     'setGroupView',
     'setCopies',
     'clearCopies',
+    'clearLeaving',
   ])
     engine[name] = verb(name)
   return { engine: engine as unknown as Engine, calls }
@@ -176,14 +177,27 @@ describe('HoldingsBrowse', () => {
 
     const filtered = mountBrowse({
       hasCards: false,
-      copiesActive: true,
-      copiesDescription: '5 or more copies',
+      heldFilterLabel: 'with 5 or more copies',
     }).wrapper
     expect(filtered.text()).toContain('No cards with 5 or more copies.')
     expect(filtered.text()).not.toContain('You own nothing here.')
 
     const searched = mountBrowse({ hasCards: false, query: 'zzz' }).wrapper
     expect(searched.text()).toContain('No cards match “zzz”.')
+  })
+
+  it('marks an active leaving-Standard filter and takes it off', async () => {
+    const remove = '[aria-label="Remove the Leaving Standard filter"]'
+    expect(mountBrowse().wrapper.find(remove).exists()).toBe(false)
+    const { wrapper, calls } = mountBrowse({
+      hasCards: false,
+      leavingActive: true,
+      heldFilterLabel: 'leaving Standard',
+    })
+    expect(wrapper.text()).toContain('No cards leaving Standard.')
+    await wrapper.get(remove).trigger('click')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]![0]).toBe('clearLeaving')
   })
 
   it('shows a bad search in place of the grid', () => {

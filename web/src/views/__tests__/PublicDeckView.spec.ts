@@ -5,7 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { makeCard } from '@/test/fixtures'
 import { useCardSizeStore } from '@/stores/cardSize'
-import type { DeckDetail } from '@/lib/api'
+import type { DeckDetail, DeckLegality } from '@/lib/api'
 
 // A single shared copy-mutation spy so tests can assert what the copy button dispatched.
 const copyMutateAsync = vi.hoisted(() =>
@@ -21,6 +21,9 @@ const addMutateAsync = vi.hoisted(() =>
     skipped_cards: 0,
   })),
 )
+
+// What the legality read answers; null (no tracked format) unless a test says otherwise.
+const verdict = vi.hoisted(() => ({ data: null as DeckLegality | null }))
 
 // Mutable auth state the mocked store returns; each test sets it before mounting.
 const authState = vi.hoisted(() => ({
@@ -92,7 +95,7 @@ vi.mock('@/composables/useDeckAnalysis', async () => {
     error: vueRef(null),
   })
   return {
-    usePublicDeckLegalityQuery: () => ({ data: vueRef({ data: null }), ...settled() }),
+    usePublicDeckLegalityQuery: () => ({ data: vueRef(verdict), ...settled() }),
     usePublicDeckBracketQuery: () => ({ data: vueRef({ data: null }), ...settled() }),
     usePublicDeckStatsQuery: () => ({ data: vueRef(undefined), ...settled() }),
     usePublicDeckGoldfishQuery: () => ({ data: vueRef(undefined), ...settled() }),
@@ -269,6 +272,54 @@ describe('PublicDeckView card display (issue #562)', () => {
     const { wrapper } = mountView(pinia)
     const grid = wrapper.get('section div.grid')
     expect(grid.classes()).toContain('grid-cols-2')
+    wrapper.unmount()
+  })
+})
+
+describe('PublicDeckView Standard rotation', () => {
+  afterEach(() => {
+    verdict.data = null
+    localStorage.removeItem('tcglense_deck_overview_expanded')
+    localStorage.removeItem('tcglense_deck_view_mode')
+  })
+  const legal: DeckLegality = {
+    format_key: 'standard',
+    format_label: 'Standard',
+    issues: [],
+    violations: [],
+    card_statuses: {},
+    unknown_count: 0,
+    legal: true,
+    rotation: null,
+  }
+
+  it('warns under a legal verdict and chips the leaving card', () => {
+    localStorage.setItem('tcglense_deck_overview_expanded', '1')
+    localStorage.setItem('tcglense_deck_view_mode', 'list')
+    verdict.data = {
+      ...legal,
+      rotation: {
+        rotates_on: '2030-02-03',
+        sets: [{ code: 'aaa', name: 'Alpha Set' }],
+        cards: [{ card_id: 'c1', name: 'Goblin', quantity: 3 }],
+        copies: 3,
+        card_ids: ['c1'],
+      },
+    }
+    const { wrapper } = mountView()
+    expect(wrapper.text()).toContain('No Standard legality issues')
+    expect(wrapper.text()).toContain('1 card (3 copies) leaves Standard on February 3, 2030')
+    // The row's own chip.
+    expect(wrapper.text()).toContain('Leaving Standard')
+    wrapper.unmount()
+  })
+
+  it('says nothing when the server names no rotation', () => {
+    localStorage.setItem('tcglense_deck_overview_expanded', '1')
+    verdict.data = legal
+    const { wrapper } = mountView()
+    expect(wrapper.text()).toContain('No Standard legality issues')
+    expect(wrapper.text()).not.toMatch(/leaves? Standard|Leaving Standard/)
     wrapper.unmount()
   })
 })

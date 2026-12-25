@@ -13,11 +13,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
+use super::rotation::{DeckRotation, deck_rotation};
 use super::rules::{
     DeckRuleCardStatus, DeckRuleSeverity, DeckRuleViolation, command_zone_section_ids,
     evaluate_deck_rules, plainer_name,
 };
 use super::{CardFacts, DeckAnalysisInput};
+use crate::catalog::rotation::{self, Rotation};
 use crate::handlers::decks::needed::identity_key;
 
 /// A legality value as the provider writes it. Anything else is treated as unknown.
@@ -88,6 +90,10 @@ pub struct DeckLegality {
     pub unknown_count: i64,
     /// No card issues and no error-severity violation — a deck you could sit down with.
     pub legal: bool,
+    /// What a **Standard** deck loses at the next announced rotation; `null` for any other
+    /// format, when no rotation is upcoming (from the rotation day on), or when nothing in the
+    /// deck leaves. A heads-up only: it never affects `legal`, `issues` or `violations`.
+    pub rotation: Option<DeckRotation>,
 }
 
 /// A card's status in one format, or `None` when unknown (no data / unexpected value).
@@ -240,6 +246,7 @@ pub(crate) fn evaluate_deck_legality(format_key: &str, input: &DeckAnalysisInput
         card_statuses,
         unknown_count,
         legal,
+        rotation: None,
     }
 }
 
@@ -250,8 +257,20 @@ pub(crate) fn analyse_legality(
     format: Option<&str>,
     input: &DeckAnalysisInput,
 ) -> Option<DeckLegality> {
+    analyse_legality_at(format, input, rotation::current())
+}
+
+/// [`analyse_legality`] with the upcoming rotation (if any) given rather than read off the clock.
+pub(super) fn analyse_legality_at(
+    format: Option<&str>,
+    input: &DeckAnalysisInput,
+    next: Option<&Rotation>,
+) -> Option<DeckLegality> {
     let key = super::formats::normalize_format_key(format)?;
-    Some(evaluate_deck_legality(key, input))
+    Some(DeckLegality {
+        rotation: deck_rotation(key, input, next),
+        ..evaluate_deck_legality(key, input)
+    })
 }
 
 #[cfg(test)]

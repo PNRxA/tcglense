@@ -131,6 +131,7 @@ function deck(id: number, name: string, overrides: Partial<Deck> = {}): Deck {
     color_identity: ['R'],
     commanders: [],
     value_usd: null,
+    rotation: null,
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
     ...overrides,

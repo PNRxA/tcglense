@@ -20,6 +20,7 @@ const api = vi.hoisted(() => {
     getCollectionValueChange: read(),
     getCollectionVisibility: read(),
     getCollectionMovers: read(),
+    getCollectionRotation: read(),
   }
 })
 vi.mock('@/lib/api', async (original) => ({
@@ -48,6 +49,7 @@ beforeEach(() => {
   })
   api.getCollectionValueChange.mockResolvedValue({ total: null, cards: null, sealed: null })
   api.getCollectionVisibility.mockResolvedValue({ show_value_chart: true, show_movers: true })
+  api.getCollectionRotation.mockResolvedValue({ data: null })
   // Never answered: these tests only ask whether it was sent.
   api.getCollectionMovers.mockReturnValue(new Promise(() => {}))
   vi.stubGlobal('scrollTo', () => calls.push('router'))
@@ -141,5 +143,35 @@ describe('GameCollectionView insights', () => {
       expect(api.getCollectionMovers).toHaveBeenCalledTimes(1)
       wrapper.unmount()
     }
+  })
+})
+
+describe('GameCollectionView rotation banner', () => {
+  it('draws nothing when no rotation is coming up', async () => {
+    const { wrapper } = await start('/collection/mtg')
+    expect(api.getCollectionRotation).toHaveBeenCalledWith('token', 'mtg')
+    expect(wrapper.find('[aria-label="Standard rotation"]').exists()).toBe(false)
+  })
+
+  it('names the cards, copies, value, date and sets, and links to those cards', async () => {
+    api.getCollectionRotation.mockResolvedValue({
+      data: {
+        rotates_on: '2030-02-03',
+        sets: [
+          { code: 'aaa', name: 'Alpha Set' },
+          { code: 'bbb', name: 'Beta Set' },
+        ],
+        unique_cards: 12,
+        copies: 31,
+        value_usd: '45.20',
+        unpriced_cards: 1,
+      },
+    })
+    const { wrapper } = await start('/collection/mtg')
+    const banner = wrapper.get('[aria-label="Standard rotation"]')
+    expect(banner.get('h2').text()).toBe('12 cards you own leave Standard on February 3, 2030')
+    expect(banner.text()).toContain('31 copies worth $45.20 · 1 card has no price')
+    expect(banner.text()).toContain('Sets leaving: Alpha Set and Beta Set.')
+    expect(banner.get('a').attributes('href')).toBe('/collection/mtg/cards?leaving=standard')
   })
 })

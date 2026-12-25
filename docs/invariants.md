@@ -1722,6 +1722,38 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `after_product_write`; a sealed-product read added to the wish-list breakdown (or any other
   wish-list analytics) must make its wish-list arm bump.
 
+## Standard rotation
+
+- **"Leaving Standard" is decided once, in `catalog/rotation.rs`**, and every surface reads it:
+  the legality verdict's `rotation`, the `rotation` on every deck header, the collection's
+  `…/rotation` read, and the holdings lists' `leaving_standard`. It takes two facts. A curated
+  `Rotation` gives the date and the sets (`upcoming(today)`: strictly before `rotates_on`, UTC);
+  the card's legalities say whether it leaves (`standard` = `legal` and `future` = `not_legal`).
+  Never infer it from the set code: legality is per card, so a reprint stays and a promo of a
+  leaving card goes. Missing data and a banned card are never flagged. `is_leaving` (Rust) and
+  `leaving_condition` (SQL, through the search compiler's own `legality_in`) are one predicate,
+  pinned to agree. The reasoning is in `docs/tradeoffs.md`.
+- **Nothing answers without an upcoming event.** `future` means "after *this* rotation" only
+  until it happens, so from the date on every surface is `null` and the filter matches nothing
+  (`leaving_now_condition`) — a new surface asks `rotation::current()` first. The collection read
+  has the date in its cache key's params, so a body can't outlive it.
+- **It is a heads-up, never a verdict**: `rotation` must not change `legal`, `issues` or
+  `violations`. Standard decks only (`normalize_format_key`), the deck proper only (sideboard in,
+  maybeboards out). The header's counts (`deck_rotations_by_deck`) and the legality read's cards
+  share `fold_leaving` and are pinned equal; the header costs one query, and none without a
+  Standard deck or an event.
+- **`leaving_standard` is a `ListParams` field**, folded with the search in
+  `ListParams::card_condition` (which `resolve_holdings_list` and the grouped set views read),
+  never a `q:` leaf. `CollectionRotation.unique_cards` is that list's `total`.
+- **Tests never read the real date**: under `cfg(test)` "today" is a fixed day before the first
+  curated rotation, moved per test with `rotation::test_clock` (`set_last_rotation_day` for "none
+  upcoming", never a literal date, so next year's entry breaks no test; thread-local, so use
+  the default single-threaded `#[tokio::test]`).
+- **Next year's rotation**: once Wizards has announced it *and* the provider's `future` flag
+  describes it, append an entry to `ROTATIONS` (date, sets, source links), after checking that
+  the cards the predicate accepts are exactly those with a printing in a leaving set and none in
+  a staying one. Adding it needs no other change.
+
 ## Sealed products and booster odds
 
 - **No number on a sealed product's page is a count of a copy's physical cards** — with two

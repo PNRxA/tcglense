@@ -205,6 +205,8 @@ export interface CardExportParams {
   minCopies?: number
   maxCopies?: number
   finish?: HoldingFinish
+  /** Holdings exports only: the "leaving Standard" filter the browse grid is showing. */
+  leavingStandard?: boolean
 }
 
 /** Build a card export's query string. Shared with the collection / wish-list card
@@ -220,6 +222,7 @@ export function cardExportQuery(params: CardExportParams = {}): string {
   if (params.minCopies != null) search.set('min_copies', String(params.minCopies))
   if (params.maxCopies != null) search.set('max_copies', String(params.maxCopies))
   if (params.finish && params.finish !== 'any') search.set('finish', params.finish)
+  if (params.leavingStandard) search.set('leaving_standard', 'true')
   // `text` is the server default, so only a non-default shape needs stating.
   if (params.format && params.format !== 'text') search.set('format', params.format)
   const qs = search.toString()

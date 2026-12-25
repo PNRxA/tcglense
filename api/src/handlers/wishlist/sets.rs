@@ -12,7 +12,7 @@ use crate::extract::{Path, Query};
 use crate::handlers::shared::{
     CollectionDropGroup, CollectionSetsResponse, CollectionSort, CollectionSubtypeGroup,
     ListParams, Page, SetsParams, SortDir, SortField, build_collection_sets, holding_drop_page,
-    holding_subtype_page, load_set, require_drop_table, require_game, search_condition,
+    holding_subtype_page, load_set, require_drop_table, require_game,
 };
 use crate::state::AppState;
 
@@ -104,6 +104,7 @@ pub(crate) async fn wanted_sets(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the wish-list list"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the wish-list list"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the wish-list list"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the user's wanted cards in the set, grouped by Secret Lair drop.", body = Page<CollectionDropGroup>),
@@ -142,10 +143,7 @@ pub(crate) async fn wanted_drop_page(
 
     // Parse the optional Scryfall-syntax query up front so a malformed one 422s before
     // we touch the DB (mirrors the list handler).
-    let search = params
-        .search()
-        .map(|s| search_condition(game_meta, s, dialect))
-        .transpose()?;
+    let search = params.card_condition(game_meta, dialect)?;
     // The copy-count / finish filter (issue #677) narrows the grouped views exactly as it
     // does the flat list, so the browse chip can't disagree with the grouping toggle.
     let copies = params.copy_filter()?;
@@ -195,6 +193,7 @@ pub(crate) async fn wanted_drop_page(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the wish-list list"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the wish-list list"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the wish-list list"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the user's wanted cards in the set, grouped by card sub-type.", body = Page<CollectionSubtypeGroup>),
@@ -232,10 +231,7 @@ pub(crate) async fn wanted_subtype_page(
 
     // Parse the optional Scryfall-syntax query up front so a malformed one 422s before we
     // touch the DB (mirrors the by-drop handler).
-    let search = params
-        .search()
-        .map(|s| search_condition(game_meta, s, dialect))
-        .transpose()?;
+    let search = params.card_condition(game_meta, dialect)?;
     // The copy-count / finish filter (issue #677) narrows the grouped views exactly as it
     // does the flat list, so the browse chip can't disagree with the grouping toggle.
     let copies = params.copy_filter()?;

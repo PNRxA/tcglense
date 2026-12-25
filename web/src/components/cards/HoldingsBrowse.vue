@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { CalendarClock, X } from '@lucide/vue'
 import { buttonVariants } from '@/components/ui/button'
 import BrowseFrame from '@/components/cards/BrowseFrame.vue'
 import BrowseHeader from '@/components/cards/BrowseHeader.vue'
@@ -80,10 +81,11 @@ const {
   wishlistCounts,
   wishlistReady,
   copiesFilter,
-  copiesActive,
-  copiesDescription,
   setCopies,
   clearCopies,
+  leavingActive,
+  clearLeaving,
+  heldFilterLabel,
   scopeTotalValue,
   scopeBulkValue,
   scopeCopiesLabel,
@@ -167,6 +169,20 @@ const {
           @apply="setCopies"
           @clear="clearCopies"
         />
+        <!-- Turned on by a link (the landing's rotation banner), so all the page owes it is
+             saying that it is on and taking it off. -->
+        <button
+          v-if="leavingActive"
+          type="button"
+          class="border-warning/40 bg-warning/15 text-warning focus-visible:ring-ring inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium outline-none focus-visible:ring-2"
+          aria-label="Remove the Leaving Standard filter"
+          title="Remove this filter"
+          @click="clearLeaving"
+        >
+          <CalendarClock class="size-4" aria-hidden="true" />
+          Leaving Standard
+          <X class="size-4" aria-hidden="true" />
+        </button>
       </template>
 
       <CardGridSkeleton v-if="listPending" />
@@ -183,10 +199,10 @@ const {
         No cards match “{{ query }}”.
       </p>
 
-      <!-- The copy-count filter matched nothing: say so, rather than the empty-holding state
+      <!-- A held-card filter (copy count, leaving Standard) matched nothing: say so, rather than the empty-holding state
            below, which isn't true (and whose button would leave the filter behind). -->
-      <p v-else-if="!hasCards && copiesActive" class="text-muted-foreground py-12">
-        No cards with {{ copiesDescription }}.
+      <p v-else-if="!hasCards && heldFilterLabel" class="text-muted-foreground py-12">
+        No cards {{ heldFilterLabel }}.
       </p>
 
       <!-- Nothing to show. With ghosts on, the catalog has no cards in scope; otherwise the

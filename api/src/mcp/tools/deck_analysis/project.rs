@@ -19,7 +19,7 @@ use crate::handlers::decks::{
     DeckAnalytics, DeckBracketCard, DeckBracketCategory, DeckBracketEstimate, DeckBracketSignal,
     DeckComposition, DeckGroupOdds, DeckLegality, DeckManaBase, DeckManaColor, DeckManaDemandCard,
     DeckManaSource, DeckManaStatus, DeckOddsGroup, DeckRole, DeckRoleCard, DeckRoleGroup,
-    DeckRoles, DeckStatItem,
+    DeckRoles, DeckRotationSummary, DeckStatItem,
 };
 use crate::mcp::tools::decks::{LegalityIssue, LegalitySummary};
 
@@ -498,6 +498,7 @@ pub fn bracket(estimate: DeckBracketEstimate) -> BracketOut {
 /// offending name and a handful of deck-wide breaches.
 pub fn legality(verdict: DeckLegality) -> LegalitySummary {
     LegalitySummary {
+        rotation: verdict.rotation.as_ref().map(DeckRotationSummary::from),
         format: verdict.format_label,
         legal: verdict.legal,
         issues: verdict
@@ -524,6 +525,31 @@ mod tests {
         assert_eq!(capped(vec![1, 2], 2), (vec![1, 2], false));
         assert!(short_of(25, 26));
         assert!(!short_of(3, 3));
+    }
+
+    #[test]
+    fn a_verdict_carries_the_rotation_as_counts() {
+        use crate::handlers::decks::analyse_legality;
+        use crate::handlers::decks::test_fixtures::{deck, entry, section};
+
+        let input = deck(
+            vec![section(1, "Main", false)],
+            vec![
+                entry("a", "A", 1, 3, 1)
+                    .legal("standard", "legal")
+                    .legal("future", "not_legal"),
+            ],
+        );
+        let rotation = |format| legality(analyse_legality(Some(format), &input).unwrap()).rotation;
+        assert_eq!(
+            rotation("Standard"),
+            Some(DeckRotationSummary {
+                rotates_on: "2027-01-29".to_string(),
+                cards: 1,
+                copies: 4,
+            })
+        );
+        assert_eq!(rotation("Modern"), None);
     }
 
     #[test]

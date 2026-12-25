@@ -12,6 +12,7 @@ import type {
   CollectionEntry,
   CollectionMovers,
   CollectionQuantities,
+  CollectionRotation,
   CollectionSubtypeGroup,
   CollectionValueChange,
   CollectionValuePoint,
@@ -44,6 +45,7 @@ export type {
   CollectionSealedMoverList,
   CollectionSealedMovers,
   CollectionQuantities,
+  CollectionRotation,
   CollectionSet,
   CollectionSubtypeGroup,
   CollectionSummary,
@@ -120,6 +122,9 @@ export interface CollectionListParams {
    * `foil` — each of the latter also requiring at least one copy of that finish, so a bare
    * `finish=foil` means "cards I hold any foil of". */
   finish?: HoldingFinish
+  /** Keep the cards about to leave Standard (the server decides which). Its own query param,
+   * never folded into `q`. */
+  leavingStandard?: boolean
 }
 
 /** A page of collection drop groups — `total`/pagination count *drops*, not cards. */
@@ -136,6 +141,8 @@ export interface CollectionDropsParams {
   minCopies?: number
   maxCopies?: number
   finish?: HoldingFinish
+  /** The same "leaving Standard" filter, applied to the held cards within each group. */
+  leavingStandard?: boolean
 }
 
 /** A page of collection sub-type groups — `total`/pagination count *sub-types*, not cards. */
@@ -171,6 +178,20 @@ export const collectionBreakdownPath = api.breakdownPath
  * plus the top holdings by held value. Carries the bulk-threshold preference so the
  * embedded summary's bulk slice matches the landing header. */
 export const getCollectionBreakdown = api.breakdown
+
+/** Relative `/api/collection/{game}/rotation` path. */
+export function collectionRotationPath(game: string): string {
+  return `/api/collection/${encodeURIComponent(game)}/rotation`
+}
+
+/** What the user owns that is about to leave Standard, or `null` when no rotation is coming up
+ * or nothing owned leaves. Collection only: a wish list has no copies to lose. */
+export function getCollectionRotation(
+  token: string,
+  game: string,
+): Promise<{ data: CollectionRotation | null }> {
+  return request<{ data: CollectionRotation | null }>(collectionRotationPath(game), { token })
+}
 
 /** Relative `/api/collection/{game}/sets/{code}/drops` path (paginated by drop). */
 export const collectionSetDropsPath = api.setDropsPath

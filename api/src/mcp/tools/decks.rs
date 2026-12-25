@@ -26,8 +26,9 @@ use crate::auth::username::handle_of;
 use crate::entities::deck;
 use crate::error::AppError;
 use crate::handlers::decks::{
-    DeckDetail, DeckIssueStatus, DeckResponse, DeckRuleViolation, analyse_legality, deck_detail,
-    deck_header, list_folders_for, load_analysis, load_deck, user_decks,
+    DeckDetail, DeckIssueStatus, DeckResponse, DeckRotationSummary, DeckRuleViolation,
+    analyse_legality, deck_detail, deck_header, list_folders_for, load_analysis, load_deck,
+    user_decks,
 };
 
 use crate::handlers::sharing::decks::public_decks_for;
@@ -343,6 +344,9 @@ pub struct LegalitySummary {
     pub violations: Vec<DeckRuleViolation>,
     /// Cards with no legality data (not counted as issues).
     pub unknown_count: i64,
+    /// What a Standard deck loses at the next rotation (`null` when nothing); its cards are
+    /// still legal until then.
+    pub rotation: Option<DeckRotationSummary>,
 }
 
 #[derive(Debug, Serialize)]

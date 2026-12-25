@@ -70,6 +70,11 @@ describe('holding invalidation', () => {
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['collection-value-change', 'mtg'])
   })
 
+  it('refreshes the rotation banner on a collection write only', () => {
+    expect(invalidatedKeys('collection')).toContainEqual(['collection-rotation', 'mtg'])
+    expect(invalidatedKeys('wishlist')).not.toContainEqual(['collection-rotation', 'mtg'])
+  })
+
   it("refreshes the decks' shared-cards read on a collection write only (issue #762)", () => {
     // Which decks fight over a held card is their demand against the collection: one more
     // copy bought can settle it. The wish list holds no copies, so it never touches it.
@@ -93,6 +98,36 @@ describe('holding invalidation', () => {
     expect(invalidatedKeys('collection')).toContainEqual(['binder-import-preview', 'mtg'])
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['binder', 'mtg'])
     expect(invalidatedKeys('wishlist')).not.toContainEqual(['binder-import-preview', 'mtg'])
+  })
+})
+
+describe('the leaving-Standard filter', () => {
+  it('rides the wire while on, and refetches when it flips', async () => {
+    const getList = vi.fn<(...args: unknown[]) => Promise<never>>(() => new Promise(() => {}))
+    const leavingStandard = ref(true)
+    await mountHook(() =>
+      queries('collection', { getList }).useListQuery(
+        ref('mtg'),
+        ref(1),
+        ref(''),
+        ref('updated:desc'),
+        undefined,
+        { leavingStandard },
+      ),
+    )
+    expect(getList).toHaveBeenLastCalledWith(
+      'token',
+      'mtg',
+      expect.objectContaining({ leavingStandard: true }),
+    )
+    leavingStandard.value = false
+    await settle()
+    expect(getList).toHaveBeenCalledTimes(2)
+    expect(getList).toHaveBeenLastCalledWith(
+      'token',
+      'mtg',
+      expect.objectContaining({ leavingStandard: undefined }),
+    )
   })
 })
 

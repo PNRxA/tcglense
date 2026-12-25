@@ -42,6 +42,7 @@ mod missing;
 mod price_movements;
 mod products;
 mod read;
+mod rotation;
 mod sets;
 mod value_change;
 mod value_history;
@@ -62,6 +63,7 @@ pub use products::{
     list_collection_product_sets, list_collection_products, set_collection_product_entry,
 };
 pub use read::{collection_summary, get_collection_entry, list_collection, owned_counts};
+pub use rotation::collection_rotation;
 pub use sets::{collection_set_drops, collection_set_subtypes, collection_sets};
 pub use value_change::collection_value_change;
 pub use value_history::collection_value_history;
@@ -131,6 +133,7 @@ pub use read::{
     __path_collection_summary, __path_get_collection_entry, __path_list_collection,
     __path_owned_counts,
 };
+pub use rotation::__path_collection_rotation;
 pub use sets::{
     __path_collection_set_drops, __path_collection_set_subtypes, __path_collection_sets,
 };

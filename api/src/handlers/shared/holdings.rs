@@ -19,7 +19,8 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Game;
+use crate::catalog::{Game, rotation};
+use crate::db::Dialect;
 
 use crate::scryfall::subtypes::PrintAttrs;
 
@@ -283,6 +284,11 @@ pub struct ListParams {
     /// finishes, not what the user holds. An unknown value is a 422.
     #[serde(default)]
     pub finish: Option<String>,
+    /// When `true`, keep only cards that leave Standard at the next announced rotation
+    /// ([`crate::catalog::rotation`]) — nothing at all when none is upcoming. Absent/`false` =
+    /// no filter.
+    #[serde(default)]
+    pub leaving_standard: Option<bool>,
 }
 
 /// Query params for the (optionally set-scoped) collection summary.
@@ -472,6 +478,32 @@ impl ListParams {
         self.include_related.unwrap_or(false)
     }
 
+    /// Whether to keep only the cards leaving Standard.
+    pub(crate) fn leaving_standard(&self) -> bool {
+        self.leaving_standard.unwrap_or(false)
+    }
+
+    /// Every filter on *which cards* a holdings view shows, as one condition over the joined
+    /// card: the search query (a malformed one is a 422) and `leaving_standard`. `None` when
+    /// neither narrows. Read by the flat list / export resolver and by the grouped set views.
+    pub(crate) fn card_condition(
+        &self,
+        game_meta: &Game,
+        dialect: Dialect,
+    ) -> Result<Option<Condition>, AppError> {
+        let search = self
+            .search()
+            .map(|s| search_condition(game_meta, s, dialect))
+            .transpose()?;
+        let leaving = self
+            .leaving_standard()
+            .then(|| rotation::leaving_now_condition(dialect));
+        Ok(match (search, leaving) {
+            (Some(search), Some(leaving)) => Some(Condition::all().add(search).add(leaving)),
+            (search, leaving) => search.or(leaving),
+        })
+    }
+
     /// The export shape from `?format=`, or a 422 when it names one we don't emit.
     /// Only the card-export endpoints call this; a stray `?format=` elsewhere is inert.
     pub(crate) fn export_format(&self) -> Result<CardExportFormat, AppError> {
@@ -574,6 +606,7 @@ pub(crate) async fn resolve_set_scope(
 /// resolve a request identically — the export must stay the very query the grid ran,
 /// and sharing the resolution makes that structural rather than a convention.
 pub(crate) struct HoldingsListQuery {
+    /// [`ListParams::card_condition`]: the search query and the rotation filter.
     pub search: Option<Condition>,
     pub set_codes: Option<Vec<String>>,
     /// The copy-count / finish filter (issue #677); inert (`CopyFilter::default()`) when
@@ -597,10 +630,7 @@ pub(crate) async fn resolve_holdings_list(
 ) -> Result<HoldingsListQuery, AppError> {
     let (sort, dir) = params.sort_spec()?;
     let copies = params.copy_filter()?;
-    let search = params
-        .search()
-        .map(|s| search_condition(game_meta, s, state.dialect()))
-        .transpose()?;
+    let search = params.card_condition(game_meta, state.dialect())?;
     let set_codes = resolve_set_scope(state, game, params.set(), params.include_related()).await?;
     Ok(HoldingsListQuery {
         search,

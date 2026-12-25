@@ -69,7 +69,7 @@ impl UserRoute {
                 return Self::Import;
             }
             // Whole-collection × full-history scans, the whole-collection breakdown
-            // (issue #680) and the CSV and card-list export streams: heavy and
+            // (issue #680), the rotation read and the CSV and card-list export streams: heavy and
             // un-cacheable at the HTTP layer, so tighter than General but not as tight
             // as Import.
             if matches!(
@@ -78,6 +78,7 @@ impl UserRoute {
                     | "value-change"
                     | "movers"
                     | "breakdown"
+                    | "rotation"
                     | "export"
                     | "cards/export"
             ) {
@@ -766,6 +767,7 @@ mod tests {
             "/api/collection/mtg/value-change",
             "/api/collection/mtg/movers",
             "/api/collection/mtg/breakdown",
+            "/api/collection/mtg/rotation",
             "/api/wishlist/mtg/breakdown",
             "/api/collection/mtg/export",
             "/api/collection/mtg/cards/export",

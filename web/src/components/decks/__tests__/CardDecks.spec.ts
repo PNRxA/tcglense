@@ -53,6 +53,7 @@ function deck(overrides: Partial<Deck>): Deck {
     color_identity: ['W', 'U'],
     commanders: [],
     value_usd: null,
+    rotation: null,
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-02T00:00:00Z',
     ...overrides,

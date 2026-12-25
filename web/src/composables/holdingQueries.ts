@@ -276,6 +276,7 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
       qc.invalidateQueries({ queryKey: ['collection-value-history', game] })
       qc.invalidateQueries({ queryKey: ['collection-value-change', game] })
       qc.invalidateQueries({ queryKey: ['collection-movers', game] })
+      qc.invalidateQueries({ queryKey: ['collection-rotation', game] })
       qc.invalidateQueries({ queryKey: ['deck-suggestions', game] })
       // …and the decks' shared-cards read (issue #762), which compares the decks' demand
       // with the copies held: one more copy bought can settle a contention.
@@ -323,6 +324,7 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
       includeRelated?: Ref<boolean>
       enabled?: Ref<boolean>
       copies?: Ref<CopiesFilter>
+      leavingStandard?: Ref<boolean>
     } = {},
   ) {
     // Fall back to stable "no scope" / "not grouped" / "unfiltered" refs so the query key is
@@ -330,10 +332,11 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
     const setCode = set ?? ref<string | undefined>(undefined)
     const includeRelated = opts.includeRelated ?? ref(false)
     const copies = opts.copies ?? ref<CopiesFilter>(EMPTY_COPIES_FILTER)
+    const leaving = opts.leavingStandard ?? ref(false)
     const options = {
-      // The copies filter rides the key as the REF (not `.value`), like every other reactive
-      // param here, so flipping it refetches.
-      queryKey: [prefix, game, setCode, query, sort, page, includeRelated, copies],
+      // The copies and leaving filters ride the key as REFS (not `.value`), like every other reactive
+      // param here, so flipping one refetches.
+      queryKey: [prefix, game, setCode, query, sort, page, includeRelated, copies, leaving],
       queryFn: (token: string) =>
         cfg.getList(token, game.value, {
           page: page.value,
@@ -344,6 +347,7 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
           includeRelated: includeRelated.value || undefined,
           ...toSortParam(sort.value, COLLECTION_DEFAULT_SORT),
           ...copiesFilterParams(copies.value),
+          leavingStandard: leaving.value || undefined,
         }),
       // Keep the current grid visible while the next page loads (smoother paging).
       placeholderData: keepPreviousData,
@@ -374,17 +378,23 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
     code: Ref<string>,
     page: Ref<number>,
     query: Ref<string>,
-    opts: { enabled?: Ref<boolean>; copies?: Ref<CopiesFilter> } = {},
+    opts: {
+      enabled?: Ref<boolean>
+      copies?: Ref<CopiesFilter>
+      leavingStandard?: Ref<boolean>
+    } = {},
   ) {
     const copies = opts.copies ?? ref<CopiesFilter>(EMPTY_COPIES_FILTER)
+    const leaving = opts.leavingStandard ?? ref(false)
     const options = {
-      queryKey: [`${prefix}-drops`, game, code, query, page, copies],
+      queryKey: [`${prefix}-drops`, game, code, query, page, copies, leaving],
       queryFn: (token: string) =>
         cfg.getSetDrops(token, game.value, code.value, {
           page: page.value,
           pageSize: DROP_PAGE_SIZE,
           q: query.value || undefined,
           ...copiesFilterParams(copies.value),
+          leavingStandard: leaving.value || undefined,
         }),
       placeholderData: keepPreviousData,
       enabled: opts.enabled,
@@ -402,17 +412,23 @@ export function makeHoldingQueries(cfg: HoldingQueriesConfig) {
     code: Ref<string>,
     page: Ref<number>,
     query: Ref<string>,
-    opts: { enabled?: Ref<boolean>; copies?: Ref<CopiesFilter> } = {},
+    opts: {
+      enabled?: Ref<boolean>
+      copies?: Ref<CopiesFilter>
+      leavingStandard?: Ref<boolean>
+    } = {},
   ) {
     const copies = opts.copies ?? ref<CopiesFilter>(EMPTY_COPIES_FILTER)
+    const leaving = opts.leavingStandard ?? ref(false)
     const options = {
-      queryKey: [`${prefix}-subtypes`, game, code, query, page, copies],
+      queryKey: [`${prefix}-subtypes`, game, code, query, page, copies, leaving],
       queryFn: (token: string) =>
         cfg.getSetSubtypes(token, game.value, code.value, {
           page: page.value,
           pageSize: SUBTYPE_PAGE_SIZE,
           q: query.value || undefined,
           ...copiesFilterParams(copies.value),
+          leavingStandard: leaving.value || undefined,
         }),
       placeholderData: keepPreviousData,
       enabled: opts.enabled,

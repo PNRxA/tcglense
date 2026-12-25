@@ -30,6 +30,7 @@ describe('product holding invalidation', () => {
     expect(keys).toContainEqual(['collection-value-history', 'mtg'])
     expect(keys).toContainEqual(['collection-value-change', 'mtg'])
     expect(keys).toContainEqual(['collection-movers', 'mtg'])
+    expect(keys).toContainEqual(['collection-rotation', 'mtg'])
     // "What can I build" (issue #762) is a collection analytics read like the three above.
     expect(keys).toContainEqual(['collection-buildable', 'mtg'])
   })
@@ -45,6 +46,7 @@ describe('product holding invalidation', () => {
     expect(keys).not.toContainEqual(['collection-value-history', 'mtg'])
     expect(keys).not.toContainEqual(['collection-value-change', 'mtg'])
     expect(keys).not.toContainEqual(['collection-movers', 'mtg'])
+    expect(keys).not.toContainEqual(['collection-rotation', 'mtg'])
     expect(keys).not.toContainEqual(['collection-buildable', 'mtg'])
   })
 })

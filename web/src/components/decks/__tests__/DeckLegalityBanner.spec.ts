@@ -13,6 +13,7 @@ function makeLegality(over: Partial<DeckLegality> = {}): DeckLegality {
     card_statuses: {},
     unknown_count: 0,
     legal: true,
+    rotation: null,
     ...over,
   }
   // `legal` is derived server-side; keep the fixture honest unless a case

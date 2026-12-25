@@ -91,7 +91,7 @@ interface RequestOptions {
 /**
  * Encode the shared list-endpoint query params in one place. Keys are emitted in a fixed
  * order (page, page_size, limit, q, sort, dir, set, include_related, name, drop,
- * bulk_max_cents, min_copies, max_copies, finish) and falsy values are skipped (a 0 page,
+ * bulk_max_cents, min_copies, max_copies, finish, leaving_standard) and falsy values are skipped (a 0 page,
  * empty query, or false flag drops out). Returns '' or a leading `?…` string.
  */
 export function listQuery(params: {
@@ -112,6 +112,8 @@ export function listQuery(params: {
   maxCopies?: number
   /** Holdings listings only: which counter the copy bounds read (`any`/`regular`/`foil`). */
   finish?: string
+  /** Holdings listings only: keep the cards about to leave Standard. */
+  leavingStandard?: boolean
 }): string {
   const search = new URLSearchParams()
   if (params.page) search.set('page', String(params.page))
@@ -132,6 +134,7 @@ export function listQuery(params: {
   if (params.minCopies != null) search.set('min_copies', String(params.minCopies))
   if (params.maxCopies != null) search.set('max_copies', String(params.maxCopies))
   if (params.finish) search.set('finish', params.finish)
+  if (params.leavingStandard) search.set('leaving_standard', 'true')
   const qs = search.toString()
   return qs ? `?${qs}` : ''
 }

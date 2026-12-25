@@ -3,6 +3,7 @@ import { computed, watch } from 'vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import PriceChart from '@/components/cards/PriceChart.vue'
 import CollectionImportControls from '@/components/collection/CollectionImportControls.vue'
+import CollectionRotationBanner from '@/components/collection/CollectionRotationBanner.vue'
 import CollectionSettingsMenu from '@/components/collection/CollectionSettingsMenu.vue'
 import CollectionSignInPrompt from '@/components/collection/CollectionSignInPrompt.vue'
 import HoldingQuickAdd from '@/components/holdings/HoldingQuickAdd.vue'
@@ -28,7 +29,7 @@ import type { MoverWindow, PriceRange } from '@/lib/api'
 
 // The per-game collection landing. The page itself (value card, leading sets, breakdown, the
 // cards/sealed holdings) is the shared HoldingsLanding over `useHoldingsLanding`, the wish list's
-// too; this view adds what only a collection has: import/export, the value change and history,
+// too; this view adds what only a collection has: import/export, the Standard rotation banner, the value change and history,
 // and the movers and "what can I build?" insights. The card grids live on CollectionBrowseView
 // (`/collection/:game/cards` + `.../sets/:code`).
 const props = defineProps<{ game: string }>()
@@ -130,6 +131,8 @@ function fetchValueHistory(range: PriceRange) {
           </template>
         </template>
       </HoldingsHeader>
+
+      <CollectionRotationBanner :game="game" />
 
       <HoldingsLanding
         v-model:change-window="changeWindow"

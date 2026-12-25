@@ -27,6 +27,7 @@ import {
   legalityGlance,
   manaGlance,
   manaValueGlance,
+  rotationGlance,
   savingGlance,
   suggestionsGlance,
   type Glance,
@@ -37,7 +38,7 @@ import { useDeckViewStore } from '@/stores/deckView'
 
 // The **overview** of a deck page: the one collapsible that stands between the header and
 // the card list. Collapsed, it is a single card carrying one chip per analysis — the
-// legality verdict, the bracket, the land count and average mana value, the mana base's
+// legality verdict, any cards about to leave Standard, the bracket, the land count and average mana value, the mana base's
 // verdict, the saving at cheapest printings, and (for the owner) how many cards they
 // already own that fit — each read straight off the response the corresponding panel
 // renders (`lib/deckOverview.ts`), so the strip is the summary *of* the panels, exactly as
@@ -137,7 +138,11 @@ const money = useCurrency()
 
 const chips = computed<Glance[]>(() => {
   const out: Glance[] = []
-  if (props.legality) out.push(legalityGlance(props.legality))
+  if (props.legality) {
+    out.push(legalityGlance(props.legality))
+    const rotation = rotationGlance(props.legality)
+    if (rotation) out.push(rotation)
+  }
   const estimate = bracketQuery.data.value?.data
   if (estimate) out.push(bracketGlance(estimate))
   const deck = statsQuery.data.value?.deck

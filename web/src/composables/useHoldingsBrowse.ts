@@ -2,6 +2,7 @@ import { computed, toRef, type ComputedRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { searchErrorMessage, useCardSearch } from '@/composables/useCardSearch'
 import { useCopiesFilter } from '@/composables/useCopiesFilter'
+import { useLeavingFilter } from '@/composables/useLeavingFilter'
 import {
   CARD_PAGE_SIZE,
   DROP_PAGE_SIZE,
@@ -35,6 +36,7 @@ import {
 import { type Card, type OwnedCountsMap } from '@/lib/api'
 import { EMPTY_COPIES_FILTER, describeCopiesFilter } from '@/lib/holdingsFilter'
 import { formatCompletion, formatCopies, type CountNoun } from '@/lib/ownership'
+import { LEAVING_QUERY_KEY } from '@/lib/rotation'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 import { useGhostDisplayStore } from '@/stores/ghostDisplay'
@@ -89,6 +91,9 @@ export interface HoldingsBrowseSurface {
    * quick-add want edit repaints the heart in place instead of resorting the recency-sorted
    * tiles (the visible list defers its refetch there). Off on surfaces with no heart. */
   enableWishlistHearts?: boolean
+  /** Honour `?leaving=standard` (the owned cards about to leave Standard). The owner's
+   * collection only: the other surfaces never offer it, so there it reads as off. */
+  enableLeavingFilter?: boolean
   /** Display copy that differs between the two holdings. */
   copy: {
     /** The per-account page title for `usePageMeta`. */
@@ -154,6 +159,8 @@ export function useHoldingsBrowse(
     delete next.sort
     delete next.copies
     delete next.finish
+    // Likewise the leaving-Standard filter, which only the holdings listing applies.
+    delete next[LEAVING_QUERY_KEY]
     router.replace({ query: next })
   }
 
@@ -179,9 +186,9 @@ export function useHoldingsBrowse(
     setGroupView,
   } = useSetGrouping(game, groupCode, {
     basePath: surface.basePath,
-    // The grouping / scope nav rebuilds the query from scratch; carry the copy-count filter
+    // The grouping / scope nav rebuilds the query from scratch; carry the held-card filters
     // across it like the ghost mode — a layout change must not silently unfilter the grid.
-    preserveQuery: ['ghosts', 'copies', 'finish'],
+    preserveQuery: ['ghosts', 'copies', 'finish', LEAVING_QUERY_KEY],
   })
 
   // A grouped set breaks down into either Secret Lair drops or card sub-types (never both —
@@ -273,6 +280,13 @@ export function useHoldingsBrowse(
   const copiesFilter = computed(() => (showGhosts.value ? EMPTY_COPIES_FILTER : rawCopies.value))
   const copiesActive = computed(() => !showGhosts.value && rawCopiesActive.value)
 
+  // The "leaving Standard" filter rides the held queries only and reads as off in show-ghosts,
+  // for the copy filter's reasons.
+  const { leaving: rawLeaving, clear: clearLeaving } = useLeavingFilter()
+  const leavingActive = computed(
+    () => surface.enableLeavingFilter === true && !showGhosts.value && rawLeaving.value,
+  )
+
   // A cold scoped link must wait for the set list (which decides byDrop/hasDrops) before
   // firing a flat fetch, so a drop-set link doesn't flash the flat grid then discard it. The
   // unscoped view has no drops/related, so it never waits.
@@ -286,6 +300,7 @@ export function useHoldingsBrowse(
   const listQuery = surface.useListQuery(game, page, query, sort, setCode, {
     includeRelated,
     copies: copiesFilter,
+    leavingStandard: leavingActive,
     enabled: computed(() => !showGhosts.value && !grouped.value && flatReady.value),
   })
   const entries = computed(() => listQuery.data.value?.data ?? [])
@@ -293,10 +308,12 @@ export function useHoldingsBrowse(
   // Held + grouped: the user's held cards grouped into Secret Lair drops or card sub-types.
   const heldDropsQuery = surface.useDropsQuery(game, groupCode, page, query, {
     copies: copiesFilter,
+    leavingStandard: leavingActive,
     enabled: computed(() => !showGhosts.value && byDrop.value),
   })
   const heldSubtypesQuery = surface.useSubtypesQuery(game, groupCode, page, query, {
     copies: copiesFilter,
+    leavingStandard: leavingActive,
     enabled: computed(() => !showGhosts.value && bySubtype.value),
   })
   const heldGroupsQuery = computed(() => (bySubtype.value ? heldSubtypesQuery : heldDropsQuery))
@@ -433,14 +450,20 @@ export function useHoldingsBrowse(
     }
     return setQuery.data.value?.card_count ?? null
   })
-  // Whether the visible list is narrowed at all — by the search box or by the copy-count
-  // filter. The summary is always the WHOLE scope's, so every figure read off it is hidden
-  // while either narrows the list rather than pairing a scope total with a filtered count.
-  const filtered = computed(() => !!query.value || copiesActive.value)
+  // Whether the visible list is narrowed at all — by the search box or by a held-card filter
+  // (copy count, leaving Standard). The summary is always the WHOLE scope's, so every figure
+  // read off it is hidden while any of them narrows the list rather than pairing a scope total
+  // with a filtered count.
+  const filtered = computed(() => !!query.value || copiesActive.value || leavingActive.value)
 
-  // The active copy filter in words ("5 or more foil copies"), or null — the chip's own
-  // prose, reused by the count line and by each view's filtered-but-empty message.
-  const copiesDescription = computed(() => describeCopiesFilter(copiesFilter.value))
+  // The active held-card filters in words, to follow "cards": "with 5 or more foil copies" (the
+  // chip's own prose), "leaving Standard", or both. Null when neither is on. The count line and
+  // the filtered-but-empty message both read it.
+  const heldFilterLabel = computed(() => {
+    const copies = describeCopiesFilter(copiesFilter.value)
+    const parts = [leavingActive.value && 'leaving Standard', copies && `with ${copies}`]
+    return parts.filter(Boolean).join(' ') || null
+  })
 
   // The scope's held value, split into the total and its bulk (< $1/card) slice, both formatted
   // (null while loading or when nothing in scope is priced). The wish-list template never
@@ -503,21 +526,21 @@ export function useHoldingsBrowse(
 
   const countLabel = computed(() => {
     const n = total.value
-    // How the copy-count filter reads in prose ("5 or more foil copies"), or '' when off —
-    // the same wording the filter chip's trigger shows, so the two can't disagree.
-    const copiesPhrase = copiesDescription.value
+    const heldFilter = heldFilterLabel.value
     // A grouped view counts its groups (drops or sub-types).
     if (grouped.value) {
       const unit = bySubtype.value ? 'sub-type' : dropNoun.value
       const label = `${n.toLocaleString()} ${n === 1 ? unit : `${unit}s`}`
-      const withCopies = copiesPhrase ? `${label} with ${copiesPhrase}` : label
-      return query.value ? `${withCopies} matching “${query.value}”` : withCopies
+      // A drop isn't leaving Standard, its cards are.
+      const narrowed = leavingActive.value ? `with cards ${heldFilter}` : heldFilter
+      const withHeld = narrowed ? `${label} ${narrowed}` : label
+      return query.value ? `${withHeld} matching “${query.value}”` : withHeld
     }
     const word = n === 1 ? 'card' : 'cards'
     // Filtered: say what by, and skip the completion forms below — "X/Y owned" is a claim
     // about the whole scope, which a narrowed list is not.
-    if (copiesPhrase) {
-      const label = `${n.toLocaleString()} ${word} with ${copiesPhrase}`
+    if (heldFilter) {
+      const label = `${n.toLocaleString()} ${word} ${heldFilter}`
       return query.value ? `${label} matching “${query.value}”` : label
     }
     if (query.value) return `${n.toLocaleString()} ${word} matching “${query.value}”`
@@ -601,10 +624,11 @@ export function useHoldingsBrowse(
     wishlistCounts,
     wishlistReady,
     copiesFilter,
-    copiesActive,
-    copiesDescription,
     setCopies,
     clearCopies,
+    leavingActive,
+    clearLeaving,
+    heldFilterLabel,
     heldUnique,
     scopeTotal,
     scopeTotalValue,

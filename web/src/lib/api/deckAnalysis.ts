@@ -62,6 +62,7 @@ export type {
   DeckRoleCard,
   DeckRoleGroup,
   DeckRoles,
+  DeckRotation,
   DeckRuleCardStatus,
   DeckRuleId,
   DeckRuleSeverity,

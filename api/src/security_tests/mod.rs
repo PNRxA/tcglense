@@ -128,6 +128,7 @@ mod releases;
 mod reprint_stats;
 mod request_body;
 mod request_params;
+mod rotation;
 mod rules;
 mod rulings;
 mod scan;

@@ -2420,6 +2420,26 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
     edit would be gone the one time it mattered. A preview takes none — nothing changes, and a
     preview would otherwise spend the window.
 
+## Standard rotation
+
+- **Two sources, because neither is enough.** The provider's `future` legality (Standard after the
+  next rotation) says *which cards* leave, and a curated entry in `api/src/catalog/rotation.rs`
+  says *when* and names the sets. The flag has no date, and once the rotation has happened it
+  starts describing the next one, so on its own it would warn about cards with no deadline to
+  give. A curated set list has the opposite fault: legality belongs to a card, not a printing, so
+  "is it in a leaving set" would flag every basic land and Evolving Wilds and miss the promo and
+  Commander printings of a leaving card. Checked against live Scryfall for the 2027-01-29
+  rotation, the flag picks exactly the 1,642 cards with a printing in a leaving set and none in a
+  staying core or expansion set.
+- **The cost is one curated entry a year.** Forgetting it is the safe failure: no event, no
+  warnings. Adding it before the provider's flag describes that rotation is the unsafe one, so
+  the entry waits for both the announcement and the flag.
+- **One date, tabletop's.** MTG Arena rotates a few days later; a second date on every warning
+  would cost more than it tells anyone.
+- **The date turns on UTC midnight**, and a public body cached just before it — a public deck's
+  or a precon's legality read — can linger for its ordinary cache lifetime. `rotates_on` is in
+  the payload, so a stale one still states its date.
+
 ## Binders
 
 - **One row per copy per slot**, not a `(card, quantity)` row like a deck or holding: a binder

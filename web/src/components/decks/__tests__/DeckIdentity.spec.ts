@@ -17,6 +17,7 @@ function makeDeck(over: Partial<Deck> = {}): Deck {
     color_identity: [],
     commanders: [],
     value_usd: null,
+    rotation: null,
     created_at: '',
     updated_at: '',
     ...over,

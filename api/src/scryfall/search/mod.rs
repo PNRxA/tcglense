@@ -52,6 +52,7 @@ use parser::Parser;
 
 pub(crate) use compile::{
     TRGM_INDEXED_TEXT_COLUMNS, array_member_expr, cust_vals, escape_like, indexed_text_expr,
+    legality_in,
 };
 pub use error::SearchError;
 

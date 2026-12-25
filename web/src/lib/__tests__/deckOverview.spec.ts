@@ -14,6 +14,7 @@ import {
   legalityGlance,
   manaGlance,
   manaValueGlance,
+  rotationGlance,
   savingGlance,
   suggestionsGlance,
 } from '@/lib/deckOverview'
@@ -31,6 +32,7 @@ function legality(over: Partial<DeckLegality> = {}): DeckLegality {
     card_statuses: {},
     unknown_count: 0,
     legal: true,
+    rotation: null,
     ...over,
   }
 }
@@ -265,5 +267,30 @@ describe('suggestionsGlance', () => {
     expect(suggestionsGlance(untracked)?.title).toContain(
       'any format (the deck’s format isn’t tracked)',
     )
+  })
+})
+
+describe('rotationGlance', () => {
+  it('is silent without a rotation, and a warning that leaves the verdict alone with one', () => {
+    expect(rotationGlance(legality())).toBeNull()
+    const leaving = legality({
+      rotation: {
+        rotates_on: '2030-02-03',
+        sets: [{ code: 'aaa', name: 'Alpha Set' }],
+        cards: [
+          { card_id: 'a', name: 'Ajani', quantity: 4 },
+          { card_id: 'b', name: 'Bolt', quantity: 3 },
+        ],
+        copies: 7,
+        card_ids: ['a', 'b', 'b2'],
+      },
+    })
+    expect(rotationGlance(leaving)).toEqual({
+      key: 'rotation',
+      label: '2 cards leave Standard on Feb 3, 2030',
+      tone: 'warning',
+      title: '2 cards (7 copies) leave Standard on February 3, 2030',
+    })
+    expect(legalityGlance(leaving).tone).toBe('success')
   })
 })
