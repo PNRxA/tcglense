@@ -21,8 +21,8 @@ import { formatEffectiveDate } from '@/lib/rules'
 //
 // The estimate is a **floor**, and the panel is built to say so rather than hide it: the
 // reasons say what moved it, every counted card is listed so the number can be audited, and
-// the caveats name what a decklist simply cannot show (combos, which Game Changers are fast
-// mana, an extra-turn plan, what the deck was built for). A power rating nobody can check is
+// the caveats name what a decklist simply cannot show (combos, an extra-turn
+// plan, what the deck was built for). A power rating nobody can check is
 // a power rating nobody believes. The bracket definitions it applies are Wizards', revised
 // from time to time, so the details also say which revision (`rules_as_of`) and link it.
 //

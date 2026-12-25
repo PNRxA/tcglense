@@ -615,7 +615,7 @@ async fn the_bracket_is_estimated_only_for_commander() {
     assert_eq!(estimate["ladder"].as_array().expect("ladder").len(), 5);
     assert_eq!(
         estimate["categories"].as_array().expect("categories").len(),
-        4
+        5
     );
     assert!(!estimate["reasons"].as_array().expect("reasons").is_empty());
     assert!(!estimate["caveats"].as_array().expect("caveats").is_empty());

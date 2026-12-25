@@ -34,7 +34,7 @@ export const BRACKET_BAR: Record<number, string> = {
  * restrictions and differs only in intent — the server never estimates it — so the ladder
  * marks it as the player's own call rather than pretending it was ruled out. Bracket 5
  * (Unlimited) is "no restrictions", which a list *can* establish (mass land denial, more than
- * six Game Changers).
+ * six Game Changers, more than three fast-mana ones).
  */
 export const ESTIMATABLE_BRACKETS: readonly number[] = [2, 3, 4, 5]
 

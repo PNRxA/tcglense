@@ -2234,24 +2234,37 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   built byte-level splitter (`spellbook::stream`) rather than `serde_json` — parsing 650 MB
   whole was never an option, and a general streaming JSON parser would be a dependency for a
   problem that needs only string boundaries and brace depth.
-- **The bracket estimate reaches bracket 5, models no fast mana, and keeps Tutor as
-  information (the December 2026 ladder).** Wizards' 2026-12-14 revision merged the old
+- **The bracket estimate reaches bracket 5, counts fast mana off a transcribed list, and keeps
+  Tutor as information (the December 2026 ladder).** Wizards' 2026-12-14 revision merged the old
   Optimized and cEDH rungs into bracket 5, *Unlimited* — "no restrictions at all" — and left
   mass land denial forbidden through bracket 4. Under the old ladder 5 was a statement about
   the metagame a deck is built for, so asserting it from a list would have been inventing a
   fact; now it is simply the rung where everything brackets 1–4 forbid is allowed, so a list
-  holding mass land denial or more than six Game Changers *is* bracket 5 on its cards, and the
+  holding mass land denial, more than six Game Changers or more than three fast-mana ones *is*
+  bracket 5 on its cards, and the
   floor says so. Bracket 1 stays out of reach: it shares bracket 2's card restrictions and
-  differs only in intent, which no list shows. **Fast mana is a caveat, not a name list.**
+  differs only in intent, which no list shows. **Fast mana is a transcribed list, on purpose.**
   The new rules cap the *fast-mana* Game Changers (none at bracket 3, three at bracket 4), but
-  Scryfall's `game_changer` is a plain boolean; telling Mana Crypt from Rhystic Study would
-  mean a hard-coded list of names, which reproduces Wizards' curation instead of reading it
-  (the stance in `analysis/signals/bracket.rs`) and goes stale silently on the next list
-  change. Unseen fast mana can only push a deck *up*, so ignoring it keeps the estimate a
-  valid floor, and a caveat at brackets 3 and 4 names what wasn't checked. **Tutor stays a
-  category** even though no bracket limits tutors any more: the "every category always
-  reported" contract (and the panel's fixed four chips, the MCP projection) would change
-  shape for no gain, and a tutor count is still useful context — the description says it
+  Scryfall's `game_changer` is a plain boolean. This began as a caveat, because the rest of
+  `analysis/signals/bracket.rs` reads cards rather than keeping names. That left the estimate a
+  rung low for any deck running a Mana Vault, in the one place the new rules care about most,
+  while the announcement itself settles the question: it publishes a named category, *Permanent
+  Fast Mana*, with its twelve cards. So `PERMANENT_FAST_MANA` copies that category and nothing
+  else — no opinion of ours about what plays as fast mana (Sol Ring is deliberately left out by
+  Wizards; Mana Drain and Jeska's Will are filed under another category). **What a stale list
+  gets wrong is bounded.** A card counts only while the catalog also flags it as a Game Changer,
+  so one Wizards delists stops counting with the daily sync, and one added since is missed,
+  which leaves the estimate low — still a valid floor. The one over-count is a card moved to
+  another category while it stays a Game Changer; it lasts until the list is updated, which the
+  revision checklist in `docs/operations.md` covers, and `rules_as_of` dates the list on every
+  estimate. Rejected: a grammar ("a permanent that makes mana cheaply" would catch Sol Ring and
+  most mana rocks), a synced side-car file (Wizards publishes no machine-readable one), and
+  keeping a "list may be stale" caveat (the date already says it). It is a **category of its
+  own**, not a flag on the Game Changers', because it has its own limit and can be what decides
+  the bracket, and its cards need listing for the number to be checked. **Tutor stays a
+  category** even though no bracket limits tutors any more: dropping it from the "every
+  category always reported" contract (the panel's fixed chips, the MCP projection) would be a
+  change of shape for no gain, and a tutor count is still useful context — the description says it
   decides nothing, and a tutor on the Game Changers list already counts there. Extra turns
   stay guidance for the same reason as before: the rule is *intent* to take more than one,
   so more than one extra-turn card earns a caveat, never a higher number. The definitions'

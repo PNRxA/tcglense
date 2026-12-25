@@ -45,8 +45,8 @@ pub const MAX_LISTED_PRICE_LINES: usize = 50;
 /// The bracket's standing caveat, on every bracket result.
 pub const BRACKET_NOTE: &str = "An estimate and a floor, not a verdict: the lowest bracket \
      (2, 3, 4 or 5) the deck's cards do not rule out. Bracket 1 differs from 2 only in intent, \
-     which a list cannot show, and fast mana, combos and extra-turn plans are not checked; read \
-     `reasons` and `caveats`.";
+     which a list cannot show, and combos and extra-turn plans are not checked; read `reasons` \
+     and `caveats`.";
 
 /// The first `max` of `items`, and whether any were left out.
 pub(super) fn capped<T>(items: Vec<T>, max: usize) -> (Vec<T>, bool) {

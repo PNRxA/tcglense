@@ -5,22 +5,23 @@
 //!
 //! The ladder is a conversation starter: two players compare brackets before a game so
 //! neither is surprised. What makes it mechanisable is that brackets 2–4 are defined by
-//! things a decklist *shows* — how many Game Changers it runs, whether it denies lands —
-//! and bracket 5 is simply "no restrictions", so a list holding something brackets 1–4 all
-//! forbid (any mass land denial, more than six Game Changers) is bracket 5 on its cards
-//! alone. Bracket 1 shares bracket 2's card restrictions and differs only in *intent*, which
-//! no card text settles, so the estimate never returns it. So this module answers the half a
-//! list can answer, and says plainly which half that is.
+//! things a decklist *shows* — how many Game Changers it runs, how many of those are fast
+//! mana, whether it denies lands — and bracket 5 is simply "no restrictions", so a list
+//! holding something brackets 1–4 all forbid (any mass land denial, more than six Game
+//! Changers, more than three of them fast mana) is bracket 5 on its cards alone. Bracket
+//! 1 shares bracket 2's card restrictions and differs only in *intent*, which no card
+//! text settles, so the estimate never returns it. So this module answers the half a list
+//! can answer, and says plainly which half that is.
 //!
 //! **The estimate is a floor.** It reports the lowest bracket the deck's cards don't rule
-//! out; everything it can't see — a two-card combo, an extra-turn plan, which Game Changers
-//! are fast mana, what you built the deck *for* — can only move a deck up. That is the same
-//! stance [`super::rules`] takes on legality (a false "in breach" is worse than a miss).
-//! Fast mana is the one part of the Game Changer rules it can't see: bracket 3 allows no
-//! fast-mana Game Changer and bracket 4 at most three, but the catalog's `game_changer` flag
-//! is a plain boolean, and a hard-coded list of names would reproduce Wizards' curation
-//! rather than read it (the stance in [`super::signals::bracket`]). Unseen fast mana can only
-//! push a deck higher, so a caveat says so and the floor stays honest.
+//! out; everything it can't see — a two-card combo, an extra-turn plan, what you built the
+//! deck *for* — can only move a deck up. That is the same stance [`super::rules`] takes on
+//! legality (a false "in breach" is worse than a miss).
+//!
+//! Which Game Changers are fast mana is the one thing the catalog doesn't carry (its
+//! `game_changer` flag is a plain boolean), so that category is transcribed from the same
+//! announcement and counted only while the flag holds — see
+//! [`super::signals::bracket::is_fast_mana_game_changer`] for what a stale list can get wrong.
 //!
 //! The categories it counts live in [`super::signals::bracket`], one grammar over the card's
 //! own text per category (sharing its clause grammar with the deck-role predicates beside
@@ -35,7 +36,9 @@
 
 use serde::Serialize;
 
-use super::signals::bracket::{is_extra_turn, is_game_changer, is_mass_land_denial, is_tutor};
+use super::signals::bracket::{
+    is_extra_turn, is_fast_mana_game_changer, is_game_changer, is_mass_land_denial, is_tutor,
+};
 use super::{CardFacts, DeckAnalysisInput, NameFold, fold_by_name};
 
 /// The one format the bracket ladder is defined for, as [`super::formats`] keys it.
@@ -47,6 +50,10 @@ const BRACKET_THREE_GAME_CHANGERS: i64 = 3;
 /// Game Changers bracket 4 tolerates (at most three of them fast mana). Seven or more is
 /// bracket 5, which has no limit.
 const BRACKET_FOUR_GAME_CHANGERS: i64 = 6;
+
+/// Fast-mana Game Changers bracket 4 tolerates; bracket 3 tolerates none. Four or more is
+/// bracket 5.
+const BRACKET_FOUR_FAST_MANA: i64 = 3;
 
 /// The date of the Wizards announcement whose bracket definitions this module encodes (the
 /// ladder, the verdict, the categories' descriptions and the caveats). Bumped with
@@ -124,14 +131,17 @@ fn level(bracket: i32) -> (&'static str, &'static str) {
 // ---------- Categories ----------
 
 /// A category of card the bracket estimate reports. The ladder is written in terms of the
-/// first three (Game Changers, mass land denial, extra turns); tutors are reported as
-/// information — no bracket limits them.
+/// first four (Game Changers, the fast-mana ones among them, mass land denial, extra turns);
+/// tutors are reported as information — no bracket limits them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum DeckBracketSignal {
     /// On Wizards' Game Changers list (the catalog's `game_changer` flag).
     GameChanger,
+    /// A Game Changer in Wizards' "Permanent Fast Mana" category — a subset of
+    /// `game_changer`.
+    FastMana,
     /// Destroys, bounces, or locks down everyone's lands.
     MassLandDenial,
     /// Takes (or hands out) an extra turn.
@@ -140,13 +150,19 @@ pub enum DeckBracketSignal {
     Tutor,
 }
 
-/// The order categories are reported in: the two that decide a bracket first, then the two
-/// that only inform it (extra turns are about intent; no bracket limits tutors).
+/// The order categories are reported in: the three that decide a bracket first (fast mana
+/// beside the Game Changers it is a subset of), then the two that only inform it (extra
+/// turns are about intent; no bracket limits tutors).
 const SIGNALS: &[(DeckBracketSignal, &str, &str)] = &[
     (
         DeckBracketSignal::GameChanger,
         "Game Changers",
         "Wizards' list of the cards that most warp a game. Brackets 1 and 2 allow none, bracket 3 up to three (none of them fast mana), bracket 4 up to six (at most three fast mana), and bracket 5 has no limit.",
+    ),
+    (
+        DeckBracketSignal::FastMana,
+        "Fast-mana Game Changers",
+        "The Game Changers that Wizards lists as permanent fast mana. Bracket 3 allows none, bracket 4 up to three, and bracket 5 has no limit. Sol Ring isn't on the list.",
     ),
     (
         DeckBracketSignal::MassLandDenial,
@@ -168,6 +184,7 @@ const SIGNALS: &[(DeckBracketSignal, &str, &str)] = &[
 fn matches_signal(signal: DeckBracketSignal, card: &CardFacts) -> bool {
     match signal {
         DeckBracketSignal::GameChanger => is_game_changer(card),
+        DeckBracketSignal::FastMana => is_fast_mana_game_changer(card),
         DeckBracketSignal::MassLandDenial => is_mass_land_denial(card),
         DeckBracketSignal::ExtraTurn => is_extra_turn(card),
         DeckBracketSignal::Tutor => is_tutor(card),
@@ -276,6 +293,44 @@ fn plural(count: i64, one: &str, many: &str) -> String {
     }
 }
 
+/// The lowest rung each deciding category allows on its own; the estimate is the highest of
+/// them. Bracket 2 is the floor a list can establish (1 is intent).
+struct Rungs {
+    game_changers: i32,
+    fast_mana: i32,
+    land_denial: i32,
+}
+
+impl Rungs {
+    fn new(game_changers: i64, fast_mana: i64, land_denial: i64) -> Self {
+        Self {
+            game_changers: if game_changers > BRACKET_FOUR_GAME_CHANGERS {
+                5
+            } else if game_changers > BRACKET_THREE_GAME_CHANGERS {
+                4
+            } else if game_changers > 0 {
+                3
+            } else {
+                2
+            },
+            // Bracket 3 allows none, so any at all is bracket 4.
+            fast_mana: if fast_mana > BRACKET_FOUR_FAST_MANA {
+                5
+            } else if fast_mana > 0 {
+                4
+            } else {
+                2
+            },
+            // Only bracket 5 allows any.
+            land_denial: if land_denial > 0 { 5 } else { 2 },
+        }
+    }
+
+    fn bracket(&self) -> i32 {
+        self.game_changers.max(self.fast_mana).max(self.land_denial)
+    }
+}
+
 /// Estimate a Commander deck's bracket from its cards.
 fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketEstimate {
     // The deck **proper**: a maybeboard card is under consideration, not played, so it is
@@ -317,32 +372,22 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
             .map_or(0, |category| category.count)
     };
     let game_changers = count_of(DeckBracketSignal::GameChanger);
+    let fast_mana = count_of(DeckBracketSignal::FastMana);
     let land_denial = count_of(DeckBracketSignal::MassLandDenial);
     let extra_turns = count_of(DeckBracketSignal::ExtraTurn);
 
-    // The ladder, read from the bottom: bracket 2 is the floor a list can establish (1 is
-    // intent), 3 tolerates up to three Game Changers, 4 up to six, and 5 — no restrictions —
-    // is the only rung that allows mass land denial.
-    let bracket = if land_denial > 0 || game_changers > BRACKET_FOUR_GAME_CHANGERS {
-        5
-    } else if game_changers > BRACKET_THREE_GAME_CHANGERS {
-        4
-    } else if game_changers > 0 {
-        3
-    } else {
-        2
-    };
+    let rungs = Rungs::new(game_changers, fast_mana, land_denial);
+    let bracket = rungs.bracket();
+    // A category put the estimate where it is when it reaches that rung on its own. Bracket 2
+    // is where a list starts, so nothing decides it.
+    let decides = |rung: i32| bracket > 2 && rung == bracket;
 
     for category in &mut categories {
         category.decisive = match category.signal {
-            DeckBracketSignal::MassLandDenial => land_denial > 0,
-            // Mass land denial alone is bracket 5, so Game Changers only put the estimate
-            // where it is when there is none — or when they'd reach bracket 5 on their own.
-            DeckBracketSignal::GameChanger => {
-                game_changers > 0
-                    && (land_denial == 0 || game_changers > BRACKET_FOUR_GAME_CHANGERS)
-            }
-            _ => false,
+            DeckBracketSignal::GameChanger => decides(rungs.game_changers),
+            DeckBracketSignal::FastMana => decides(rungs.fast_mana),
+            DeckBracketSignal::MassLandDenial => decides(rungs.land_denial),
+            DeckBracketSignal::ExtraTurn | DeckBracketSignal::Tutor => false,
         };
     }
     let named = |signal: DeckBracketSignal| {
@@ -361,36 +406,55 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
             named(DeckBracketSignal::MassLandDenial)
         ));
     }
-    if game_changers > BRACKET_FOUR_GAME_CHANGERS {
-        reasons.push(format!(
-            "{game_changers} Game Changers — {}. Bracket 4 allows at most six.",
-            named(DeckBracketSignal::GameChanger)
-        ));
-    } else if land_denial > 0 && game_changers > 0 {
-        // Context, not a cause: the land denial already put the deck at bracket 5.
-        let own_bracket = if game_changers > BRACKET_THREE_GAME_CHANGERS {
-            4
-        } else {
-            3
+    if decides(rungs.game_changers) {
+        let limit = match rungs.game_changers {
+            5 => "Bracket 4 allows at most six.",
+            4 => "Bracket 3 allows at most three; bracket 4 allows up to six.",
+            _ => "Brackets 1 and 2 allow none; bracket 3 allows up to three.",
         };
         reasons.push(format!(
-            "Also {game_changers} Game {} — {}. On their own they would make this bracket \
-             {own_bracket}.",
+            "{game_changers} Game {} — {}. {limit}",
             plural(game_changers, "Changer", "Changers"),
             named(DeckBracketSignal::GameChanger)
         ));
-    } else if game_changers > BRACKET_THREE_GAME_CHANGERS {
+    }
+    if decides(rungs.fast_mana) {
+        let limit = if rungs.fast_mana == 5 {
+            "Bracket 4 allows at most three."
+        } else {
+            "Bracket 3 allows none; bracket 4 allows up to three."
+        };
         reasons.push(format!(
-            "{game_changers} Game Changers — {}. Bracket 3 allows at most three; bracket 4 \
-             allows up to six.",
-            named(DeckBracketSignal::GameChanger)
+            "{fast_mana} fast-mana Game {} — {}. {limit}",
+            plural(fast_mana, "Changer", "Changers"),
+            named(DeckBracketSignal::FastMana)
         ));
-    } else if game_changers > 0 {
-        reasons.push(format!(
-            "{game_changers} Game {} — {}. Brackets 1 and 2 allow none; bracket 3 allows up to three.",
-            plural(game_changers, "Changer", "Changers"),
-            named(DeckBracketSignal::GameChanger)
-        ));
+    }
+    // Context, not a cause: Game Changers that something else has already outranked.
+    if game_changers > 0 && !decides(rungs.game_changers) {
+        let changers = plural(game_changers, "Changer", "Changers");
+        let names = named(DeckBracketSignal::GameChanger);
+        reasons.push(if decides(rungs.fast_mana) {
+            format!(
+                "{game_changers} Game {changers} in all — {names}. Counted without the \
+                 fast-mana limit, they would make this bracket {}.",
+                rungs.game_changers
+            )
+        } else {
+            // Mention the fast mana only where it, not the total, sets the bracket named.
+            let fast = if rungs.fast_mana <= rungs.game_changers {
+                String::new()
+            } else if game_changers == 1 {
+                ", which is fast mana".to_string()
+            } else {
+                format!(", {fast_mana} of them fast mana")
+            };
+            format!(
+                "Also {game_changers} Game {changers}{fast} — {names}. On their own they would \
+                 make this bracket {}.",
+                rungs.game_changers.max(rungs.fast_mana)
+            )
+        });
     }
     if reasons.is_empty() {
         reasons.push(
@@ -404,7 +468,7 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
     // nothing in the list keeps out of 1 — the rest is intent.
     let exhibition_possible = bracket == 2;
 
-    let caveats = caveats(bracket, game_changers, extra_turns, exhibition_possible);
+    let caveats = caveats(bracket, extra_turns, exhibition_possible);
 
     let (label, description) = level(bracket);
     DeckBracketEstimate {
@@ -433,12 +497,7 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
 /// What the estimate could not see, at the bracket it landed on. Never empty: the floor is
 /// only honest alongside the reasons it might be too low — and at bracket 5, where there is
 /// nothing higher, the one caveat says that instead.
-fn caveats(
-    bracket: i32,
-    game_changers: i64,
-    extra_turns: i64,
-    exhibition_possible: bool,
-) -> Vec<String> {
+fn caveats(bracket: i32, extra_turns: i64, exhibition_possible: bool) -> Vec<String> {
     if bracket >= 5 {
         return vec![
             "Bracket 5 (Unlimited) has no restrictions, so there is nothing above this \
@@ -447,18 +506,6 @@ fn caveats(
         ];
     }
     let mut caveats: Vec<String> = Vec::new();
-    // Fast mana is the part of the Game Changer rules the catalog's boolean can't show.
-    if game_changers > 0 {
-        caveats.push(if bracket <= 3 {
-            "This estimate can't tell which Game Changers are fast mana. Bracket 3 allows none \
-             that are, so a deck running any is at least bracket 4."
-                .to_string()
-        } else {
-            "This estimate can't tell which Game Changers are fast mana. Bracket 4 allows at \
-             most three that are, so a deck running more is bracket 5."
-                .to_string()
-        });
-    }
     if bracket <= 3 {
         caveats.push(
             "Combos aren't counted here — the deck's combos read lists the ones it can \
@@ -537,6 +584,24 @@ mod tests {
             0,
         )
         .game_changer(true)
+    }
+
+    /// A named card on the Game Changers list, for the fast-mana count.
+    fn fast_mana(id: &str, name: &str) -> AnalysisEntry {
+        entry(id, name, MAIN, 1, 0).game_changer(true)
+    }
+
+    /// The first `count` cards of a handful in Wizards' Permanent Fast Mana category.
+    fn fast_mana_cards(count: usize) -> Vec<AnalysisEntry> {
+        ["Ancient Tomb", "Chrome Mox", "Mana Vault", "Mox Opal"]
+            .iter()
+            .take(count)
+            .map(|name| fast_mana(name, name))
+            .collect()
+    }
+
+    fn estimate_of(entries: Vec<AnalysisEntry>) -> DeckBracketEstimate {
+        analyse_bracket(Some("Commander"), &deck(sections(), entries)).unwrap()
     }
 
     #[test]
@@ -646,6 +711,122 @@ mod tests {
         assert!(seven.reasons[0].contains("at most six"));
         assert!(category(&seven, DeckBracketSignal::GameChanger).decisive);
         assert!(!seven.exhibition_possible);
+    }
+
+    /// Bracket 3 allows no fast-mana Game Changer and bracket 4 up to three, so one lifts a
+    /// deck to 4 and a fourth to 5 — with the totals alone still short of either.
+    #[test]
+    fn fast_mana_game_changers_lift_the_estimate_past_their_count() {
+        let one = estimate_of(fast_mana_cards(1));
+        assert_eq!(one.bracket, 4);
+        assert!(category(&one, DeckBracketSignal::FastMana).decisive);
+        assert!(!category(&one, DeckBracketSignal::GameChanger).decisive);
+        assert!(!one.exhibition_possible);
+        assert_eq!(
+            one.reasons,
+            [
+                "1 fast-mana Game Changer — Ancient Tomb. Bracket 3 allows none; bracket 4 allows up to three.",
+                "1 Game Changer in all — Ancient Tomb. Counted without the fast-mana limit, they would make this bracket 3.",
+            ]
+        );
+
+        let three = estimate_of(fast_mana_cards(3));
+        assert_eq!(three.bracket, 4, "bracket 4 allows up to three");
+
+        let four = estimate_of(fast_mana_cards(4));
+        assert_eq!(four.bracket, 5);
+        assert!(category(&four, DeckBracketSignal::FastMana).decisive);
+        assert!(!category(&four, DeckBracketSignal::GameChanger).decisive);
+        assert_eq!(
+            four.reasons,
+            [
+                "4 fast-mana Game Changers — Ancient Tomb, Chrome Mox, Mana Vault and 1 more. Bracket 4 allows at most three.",
+                "4 Game Changers in all — Ancient Tomb, Chrome Mox, Mana Vault and 1 more. Counted without the fast-mana limit, they would make this bracket 4.",
+            ]
+        );
+    }
+
+    /// Fast mana is a subset: it counts as a Game Changer too, and where both limits reach the
+    /// same rung both are decisive.
+    #[test]
+    fn fast_mana_and_the_total_can_both_decide() {
+        let mut entries = fast_mana_cards(1);
+        entries.extend((1..=3).map(game_changer));
+        let estimate = estimate_of(entries);
+        assert_eq!(estimate.bracket, 4);
+        assert_eq!(category(&estimate, DeckBracketSignal::GameChanger).count, 4);
+        assert_eq!(category(&estimate, DeckBracketSignal::FastMana).count, 1);
+        assert!(category(&estimate, DeckBracketSignal::GameChanger).decisive);
+        assert!(category(&estimate, DeckBracketSignal::FastMana).decisive);
+        assert_eq!(estimate.reasons.len(), 2);
+        assert!(estimate.reasons[0].starts_with("4 Game Changers — "));
+        assert!(estimate.reasons[1].starts_with("1 fast-mana Game Changer — "));
+
+        // Seven in all is bracket 5 on the total; one fast-mana card decided nothing.
+        let mut entries = fast_mana_cards(1);
+        entries.extend((1..=6).map(game_changer));
+        let estimate = estimate_of(entries);
+        assert_eq!(estimate.bracket, 5);
+        assert!(!category(&estimate, DeckBracketSignal::FastMana).decisive);
+        assert_eq!(estimate.reasons.len(), 1);
+    }
+
+    /// Only a flagged card on Wizards' list counts: not the name without the flag, not a Game
+    /// Changer of another category, and not a card under consideration.
+    #[test]
+    fn what_is_not_fast_mana_does_not_lift_the_estimate() {
+        let unflagged = estimate_of(vec![entry("mv", "Mana Vault", MAIN, 1, 0)]);
+        assert_eq!(unflagged.bracket, 2);
+
+        let others = estimate_of(vec![
+            fast_mana("md", "Mana Drain"),
+            fast_mana("jw", "Jeska's Will"),
+            entry("sr", "Sol Ring", MAIN, 1, 0).game_changer(false),
+        ]);
+        assert_eq!(others.bracket, 3);
+        assert_eq!(category(&others, DeckBracketSignal::FastMana).count, 0);
+        assert!(!category(&others, DeckBracketSignal::FastMana).decisive);
+
+        let maybe = estimate_of(vec![
+            entry("mv", "Mana Vault", MAYBE, 1, 0).game_changer(true),
+        ]);
+        assert_eq!(maybe.bracket, 2);
+        assert_eq!(category(&maybe, DeckBracketSignal::FastMana).count, 0);
+
+        let reversible = estimate_of(vec![fast_mana("mv", "Mana Vault // Mana Vault")]);
+        assert_eq!(reversible.bracket, 4);
+    }
+
+    /// Beside mass land denial fast mana is context, like the total — unless it reaches
+    /// bracket 5 on its own.
+    #[test]
+    fn fast_mana_beside_land_denial() {
+        let with_denial = |mut entries: Vec<AnalysisEntry>| {
+            entries.push(entry("arm", "Armageddon", MAIN, 1, 0).oracle("Destroy all lands."));
+            estimate_of(entries)
+        };
+
+        let one = with_denial(fast_mana_cards(1));
+        assert_eq!(one.bracket, 5);
+        assert!(!category(&one, DeckBracketSignal::FastMana).decisive);
+        assert_eq!(
+            one.reasons[1],
+            "Also 1 Game Changer, which is fast mana — Ancient Tomb. On their own they would make this bracket 4."
+        );
+
+        let mut entries = fast_mana_cards(1);
+        entries.push(game_changer(1));
+        assert_eq!(
+            with_denial(entries).reasons[1],
+            "Also 2 Game Changers, 1 of them fast mana — Ancient Tomb and Game Changer 1. On their own they would make this bracket 4."
+        );
+
+        let four = with_denial(fast_mana_cards(4));
+        assert!(category(&four, DeckBracketSignal::MassLandDenial).decisive);
+        assert!(category(&four, DeckBracketSignal::FastMana).decisive);
+        assert!(!category(&four, DeckBracketSignal::GameChanger).decisive);
+        assert_eq!(four.reasons.len(), 3);
+        assert!(four.reasons[1].starts_with("4 fast-mana Game Changers"));
     }
 
     /// Only bracket 5 allows mass land denial, so one such card — with no Game Changers at
@@ -849,6 +1030,7 @@ mod tests {
             signals,
             vec![
                 DeckBracketSignal::GameChanger,
+                DeckBracketSignal::FastMana,
                 DeckBracketSignal::MassLandDenial,
                 DeckBracketSignal::ExtraTurn,
                 DeckBracketSignal::Tutor,
@@ -867,7 +1049,6 @@ mod tests {
     /// empty — and which ones apply depends on the rung the estimate landed on.
     #[test]
     fn the_caveats_follow_the_bracket() {
-        let fast_mana = |c: &String| c.contains("fast mana");
         let combos = |c: &String| c.contains("Combos aren't counted");
         let intent = |c: &String| c.contains("also about intent");
         let exhibition = |c: &String| c.contains("rules out bracket 1");
@@ -876,28 +1057,23 @@ mod tests {
             analyse_bracket(Some("Commander"), &deck(sections(), entries)).unwrap()
         };
 
-        // Bracket 2: combos, intent, Exhibition — no Game Changers, so no fast-mana caveat.
+        // Bracket 2: combos, intent, Exhibition.
         let two = at(vec![entry("a", "A", MAIN, 1, 0)]);
         assert_eq!(two.bracket, 2);
-        assert!(!two.caveats.iter().any(fast_mana));
         assert!(two.caveats.iter().any(combos));
         assert!(two.caveats.iter().any(intent));
         assert!(two.caveats.iter().any(exhibition));
 
-        // Bracket 3: fast mana first (bracket 3 allows none), then combos and intent.
+        // Bracket 3: combos and intent.
         let three = at((1..=2).map(game_changer).collect());
         assert_eq!(three.bracket, 3);
-        assert!(fast_mana(&three.caveats[0]));
-        assert!(three.caveats[0].contains("at least bracket 4"));
         assert!(three.caveats.iter().any(combos));
         assert!(three.caveats.iter().any(intent));
         assert!(!three.caveats.iter().any(exhibition));
 
-        // Bracket 4: fast mana (at most three), intent — two-card combos are allowed here.
+        // Bracket 4: intent — two-card combos are allowed here.
         let four = at((1..=5).map(game_changer).collect());
         assert_eq!(four.bracket, 4);
-        assert!(fast_mana(&four.caveats[0]));
-        assert!(four.caveats[0].contains("bracket 5"));
         assert!(!four.caveats.iter().any(combos));
         assert!(four.caveats.iter().any(intent));
         assert!(!four.caveats.iter().any(exhibition));
@@ -915,6 +1091,16 @@ mod tests {
         );
         assert_eq!(five.caveats.len(), 1);
         assert!(five.caveats[0].contains("no restrictions"));
+
+        // Fast mana is counted, so it is no longer something the estimate can't see.
+        let fast = at(vec![fast_mana("mv", "Mana Vault")]);
+        for estimate in [&two, &three, &four, &five, &fast] {
+            assert!(
+                !estimate.caveats.iter().any(|c| c.contains("fast mana")),
+                "{:?}",
+                estimate.caveats
+            );
+        }
 
         // No bracket restricts tutors, so no caveat anywhere mentions them.
         for estimate in [&two, &three, &four, &five] {

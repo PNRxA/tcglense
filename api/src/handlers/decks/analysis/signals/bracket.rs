@@ -1,12 +1,15 @@
-//! The four card categories the bracket estimate reports, read off a card's own catalog row:
-//! the three the ladder is written in terms of (Game Changers, mass land denial, extra
-//! turns) and tutors, reported as information — no bracket limits them.
+//! The five card categories the bracket estimate reports, read off a card's own catalog row:
+//! the four the ladder is written in terms of (Game Changers, the fast-mana ones among them,
+//! mass land denial, extra turns) and tutors, reported as information — no bracket limits
+//! them.
 //!
 //! Like [`super::super::rules`], this is a **grammar over the printed text, not a curated
 //! list of ids** — a card printed after this code was written is classified the day the
-//! catalog ingests it, and a self-host never has to sync a side-car file. The one exception
-//! is the Game Changers list, which *is* curated — by Wizards, and shipped on the card row
-//! as Scryfall's `game_changer` boolean, so it is read rather than reproduced.
+//! catalog ingests it, and a self-host never has to sync a side-car file. The exceptions are
+//! the two lists Wizards curates. The Game Changers list ships on the card row as Scryfall's
+//! `game_changer` boolean, so it is read rather than reproduced. Its "Permanent Fast Mana"
+//! category is published only in the announcement, so [`PERMANENT_FAST_MANA`] transcribes it
+//! — and counts a card only while the catalog still flags it.
 //!
 //! The stance is the bracket module's: **a false positive is worse than a miss.** A category
 //! here can push a deck's estimate up a bracket, so every predicate below is written to
@@ -19,7 +22,7 @@
 //! same oracle text for the same reason, and "does this clause say X" must mean one thing.
 
 use super::super::CardFacts;
-use super::super::rules::has_word;
+use super::super::rules::{answers_to, has_word};
 use super::{
     MASS_VERBS, addresses_everyone, denies_the_table, is_self_scoped, mass_quantified_land,
     names_a_land, names_lands, search_descriptor, sentences,
@@ -106,6 +109,44 @@ pub(crate) fn is_tutor(card: &CardFacts) -> bool {
 /// data" is not "this is a Game Changer".
 pub(crate) fn is_game_changer(card: &CardFacts) -> bool {
     card.game_changer.unwrap_or(false)
+}
+
+/// The **Permanent Fast Mana** category of Wizards' Game Changers list, lowercased: the cards
+/// bracket 3 forbids and bracket 4 allows three of. Transcribed whole from the announcement in
+/// [`BRACKET_RULES_SOURCE`](super::super::bracket::BRACKET_RULES_SOURCE) and dated by the
+/// `BRACKET_RULES_AS_OF` beside it; re-checked on every revision (`docs/operations.md`
+/// § Updating the Commander bracket rules).
+///
+/// It is Wizards' list, **never extended by our own judgment** of what plays as fast mana:
+/// Sol Ring is deliberately not a Game Changer, Mana Crypt is banned, and Mana Drain and
+/// Jeska's Will are Game Changers filed under another category.
+const PERMANENT_FAST_MANA: &[&str] = &[
+    "ancient tomb",
+    "chrome mox",
+    "gaea's cradle",
+    "gemstone caverns",
+    "grim monolith",
+    "lion's eye diamond",
+    "mana vault",
+    "mishra's workshop",
+    "mox amber",
+    "mox diamond",
+    "mox opal",
+    "serra's sanctum",
+];
+
+/// Whether the card is a Game Changer in Wizards' Permanent Fast Mana category.
+///
+/// Both halves are required. The catalog's flag refreshes with the daily card sync, so a card
+/// Wizards takes off the Game Changers list stops counting here without a release. A card
+/// *added* to the category is missed until [`PERMANENT_FAST_MANA`] is updated, which leaves
+/// the estimate too low — still a valid floor. The one way to count too much is a card moved
+/// to another category while it stays a Game Changer: it counts until the list is updated.
+pub(crate) fn is_fast_mana_game_changer(card: &CardFacts) -> bool {
+    is_game_changer(card)
+        && PERMANENT_FAST_MANA
+            .iter()
+            .any(|name| answers_to(card, name))
 }
 
 #[cfg(test)]
@@ -319,5 +360,62 @@ mod tests {
             &card("n", "Llanowar Elves").game_changer(false)
         ));
         assert!(!is_game_changer(&card("u", "Unknown")));
+    }
+
+    // ---------- Fast mana ----------
+
+    /// Wizards' Permanent Fast Mana category as of `BRACKET_RULES_AS_OF`, spelled as printed.
+    /// Pinned whole: this list changes only when Wizards' does.
+    #[test]
+    fn fast_mana_is_exactly_the_published_category() {
+        let published = [
+            "Ancient Tomb",
+            "Chrome Mox",
+            "Gaea's Cradle",
+            "Gemstone Caverns",
+            "Grim Monolith",
+            "Lion's Eye Diamond",
+            "Mana Vault",
+            "Mishra's Workshop",
+            "Mox Amber",
+            "Mox Diamond",
+            "Mox Opal",
+            "Serra's Sanctum",
+        ];
+        assert_eq!(PERMANENT_FAST_MANA.len(), published.len());
+        for name in published {
+            assert!(
+                is_fast_mana_game_changer(&card("f", name).game_changer(true)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_mana_needs_the_flag_and_the_name() {
+        // Off the Game Changers list (or no data): the name alone counts for nothing.
+        assert!(!is_fast_mana_game_changer(
+            &card("a", "Mana Vault").game_changer(false)
+        ));
+        assert!(!is_fast_mana_game_changer(&card("b", "Mana Vault")));
+        // Game Changers in other categories, and Sol Ring whatever its flag says.
+        for name in ["Rhystic Study", "Mana Drain", "Jeska's Will", "Sol Ring"] {
+            assert!(
+                !is_fast_mana_game_changer(&card("c", name).game_changer(true)),
+                "{name}"
+            );
+        }
+        // A whole name, never a part of one.
+        assert!(!is_fast_mana_game_changer(
+            &card("d", "Mana Vaults").game_changer(true)
+        ));
+    }
+
+    /// A reversible printing's name is `X // X`; it is still that card.
+    #[test]
+    fn a_reversible_printing_is_still_fast_mana() {
+        assert!(is_fast_mana_game_changer(
+            &card("r", "Mana Vault // Mana Vault").game_changer(true)
+        ));
     }
 }
