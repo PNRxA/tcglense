@@ -93,7 +93,11 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
   function setShowAllSets(on: boolean) {
     const next = { ...route.query }
     if (on) next.sets = 'all'
-    else delete next.sets
+    else {
+      delete next.sets
+      // A sealed-only holder's default side flips back to sealed here: stay on the cards.
+      if (!showSealed.value && !hasStats.value && hasProductStats.value) next.holdings = 'cards'
+    }
     router.replace({ query: next })
   }
 
@@ -227,7 +231,6 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
     showAllSets,
     setShowAllSets,
     catalogSets,
-    sourceSets,
     filter,
     trimmedFilter,
     filtering,

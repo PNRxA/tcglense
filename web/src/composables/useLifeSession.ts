@@ -24,6 +24,7 @@ import { useLifeTaps } from '@/composables/useLifeTaps'
 import { useLifeDevicesEnabled } from '@/composables/usePublicConfig'
 import { liveRefreshInterval } from '@/lib/lifeLiveRefresh'
 import { useWakeLock } from '@/composables/useWakeLock'
+import { useAuthStore } from '@/stores/auth'
 
 /** A screen that gets laid on the table: a phone or tablet by its size, or by touch being its
  * main input (a large tablet in landscape is as wide as a laptop). */
@@ -97,6 +98,18 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
   const seats = computed<LifeSeat[]>(() => session.value?.players ?? [])
   const events = computed<LifeEvent[]>(() => detail.value?.events ?? [])
   const isActive = computed(() => session.value?.status === 'active')
+
+  const auth = useAuthStore()
+  /** Nobody is signed in, so the page is the sign-in prompt whatever the cache still holds. */
+  const signedOut = computed(() => auth.sessionResolved && !auth.isAuthenticated)
+  /**
+   * There is no game to show: it never loaded, or it has since been deleted elsewhere (404). Any
+   * other failed background read keeps the running game on the table — the copy we hold is still
+   * the game being played.
+   */
+  const unavailable = computed(
+    () => query.isError.value && (!session.value || query.error.value?.status === 404),
+  )
 
   // The counter state, exactly as the server folded it — indexed for lookup, never re-derived.
   const counterRows = computed<LifeCounter[]>(() => detail.value?.counters ?? [])
@@ -287,7 +300,9 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
     },
     { immediate: true },
   )
-  useFullViewport(focused)
+  // Only while the mat is what's on screen: the sign-in prompt and the error page are ordinary
+  // pages, and need the site's navigation.
+  useFullViewport(computed(() => focused.value && !signedOut.value && !unavailable.value))
 
   /** Elapsed play time, ticking while the game is live so the toolbar can show it. */
   const now = ref(Date.now())
@@ -318,6 +333,8 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
     seats,
     events,
     isActive,
+    signedOut,
+    unavailable,
     layout,
     lines,
     seatViews,

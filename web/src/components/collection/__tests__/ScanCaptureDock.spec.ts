@@ -36,6 +36,11 @@ describe('ScanCaptureDock', () => {
     expect(wrapper.emitted('stop')).toHaveLength(1)
   })
 
+  it("starts beside the sidebar's icon rail rather than over it", () => {
+    const dock = mountDock().get('[data-testid="scan-capture-dock"]')
+    expect(dock.classes()).toEqual(expect.arrayContaining(['fixed', 'md:left-16', 'lg:static']))
+  })
+
   it('keeps keyboard focus when capture becomes temporarily unavailable', async () => {
     const wrapper = mount(ScanCaptureDock, {
       attachTo: document.body,

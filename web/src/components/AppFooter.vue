@@ -176,6 +176,16 @@ const warm = (to: string) => prefetchRouteChunks(router, to)
                 </RouterLink>
               </li>
               <li>
+                <a
+                  href="https://github.com/PNRxA/tcglense-cli"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-muted-foreground hover:text-foreground text-sm transition-colors"
+                >
+                  Command-line app
+                </a>
+              </li>
+              <li>
                 <RouterLink
                   to="/terms"
                   class="text-muted-foreground hover:text-foreground text-sm transition-colors"

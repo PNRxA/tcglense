@@ -3,7 +3,13 @@ import { defineComponent, h, ref, type Ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useHoldingsLanding, type HoldingLandingSurface } from '@/composables/useHoldingsLanding'
-import type { CollectionSet, CollectionSummary, ProductHoldingSummary } from '@/lib/api'
+import type {
+  CollectionSet,
+  CollectionSummary,
+  CollectionValueChange,
+  MoverWindow,
+  ProductHoldingSummary,
+} from '@/lib/api'
 import { makeCardSet } from '@/test/fixtures'
 import HoldingsLanding from '../HoldingsLanding.vue'
 
@@ -55,6 +61,7 @@ async function render(
   path = '/collection/mtg',
   surface: Partial<HoldingLandingSurface> = {},
   withChart = false,
+  change: { changeWindow?: MoverWindow; valueChange?: CollectionValueChange } = {},
 ) {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -84,6 +91,7 @@ async function render(
           HoldingsLanding,
           {
             landing,
+            ...change,
             chartOpen: open.value,
             'onUpdate:chartOpen': (value: boolean) => (open.value = value),
           },
@@ -179,6 +187,45 @@ describe('HoldingsLanding', () => {
     await flushPromises()
     expect(router.currentRoute.value.query.holdings).toBe('cards')
     expect(wrapper.text()).toContain('No sets with collected cards yet.')
+  })
+
+  it('leaves an unknown sealed summary to the sealed list, never calling it empty', async () => {
+    state.products = undefined
+    for (const failed of [false, true]) {
+      state.failed = failed
+      const { wrapper } = await render('/collection/mtg?holdings=sealed')
+      expect(wrapper.find('[data-testid="sealed-sets"]').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('No sealed products')
+    }
+  })
+
+  it('stays on the cards when a sealed-only holder leaves All sets', async () => {
+    state.summary = NO_CARDS as CollectionSummary
+    state.sets = []
+    const { wrapper, router } = await render('/collection/mtg?sets=all')
+    await button(wrapper, 'Collected')!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ holdings: 'cards' })
+    expect(wrapper.text()).toContain('No sets with collected cards yet.')
+  })
+
+  it('counts the listed sets at every width', async () => {
+    const { wrapper } = await render()
+    await wrapper.get('[aria-label="Filter sets by name or code"]').setValue('alp')
+    const count = wrapper.findAll('p').find((p) => p.text().includes('matching “alp”'))!
+    expect(count.text()).toContain('1 set')
+    expect(count.classes()).not.toContain('max-sm:hidden')
+  })
+
+  it('keeps the window picker when the chosen window has no change, only where one is read', async () => {
+    const none = { change_usd: null, change_pct: null, as_of: null }
+    const valueChange = { total: none, cards: none, sealed: none } as CollectionValueChange
+    const own = await render(undefined, {}, false, { changeWindow: 'three_year', valueChange })
+    expect(own.wrapper.text()).toContain('No change data')
+    expect(own.wrapper.find('[aria-label="Change window: 3Y"]').exists()).toBe(true)
+    const { wrapper } = await render()
+    expect(wrapper.text()).not.toContain('No change data')
+    expect(wrapper.find('[aria-label^="Change window"]').exists()).toBe(false)
   })
 
   it('words the wish list as wants, with no bulk slice', async () => {

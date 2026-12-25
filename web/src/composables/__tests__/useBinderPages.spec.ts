@@ -10,13 +10,13 @@ import { COVER_PAGE } from '@/lib/binderPages'
 // first spread returns to it, and the link says `?page=cover` / an explicit `?page=1`. A
 // coverless binder's URLs are unchanged, and `?page=cover` there falls back to page 1.
 
-function stubWide(wide: boolean) {
+function stubWidth(width: number) {
   vi.stubGlobal(
     'matchMedia',
     vi.fn<(q: string) => MediaQueryList>(
-      () =>
+      (query) =>
         ({
-          matches: wide,
+          matches: width >= Number(/min-width: (\d+)px/.exec(query)?.[1]),
           addEventListener: () => {},
           removeEventListener: () => {},
         }) as unknown as MediaQueryList,
@@ -36,9 +36,10 @@ async function setup(opts: {
   coverSlots?: number
   positions?: number[]
   wide?: boolean
+  width?: number
   reach?: number | null
 }) {
-  stubWide(opts.wide ?? false)
+  stubWidth(opts.width ?? (opts.wide ? 1920 : 390))
   const router: Router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],
@@ -183,5 +184,17 @@ describe('useBinderPages reach (a landing spot being picked)', () => {
     // A reach inside the usual pages changes nothing.
     reach.value = 3
     expect(pages.count.value).toBe(4)
+  })
+})
+
+describe('useBinderPages two-page threshold', () => {
+  // The labelled sidebar takes 232px from 1024px up, so two pages wait for a wider window.
+  it.each([
+    [1024, 1],
+    [1279, 1],
+    [1280, 2],
+  ])('at %ipx shows %i page(s)', async (width, pages) => {
+    const engine = await setup({ width })
+    expect(engine.pages.visible.value).toHaveLength(pages)
   })
 })

@@ -67,7 +67,7 @@ const viewAll = computed(() =>
       />
       <p
         v-if="!sealed && !activePending"
-        class="text-muted-foreground text-sm max-sm:order-last max-sm:hidden"
+        class="text-muted-foreground text-sm max-sm:order-last max-sm:basis-full"
       >
         {{ groups.length }} {{ groups.length === 1 ? 'set' : 'sets' }}
         <template v-if="relatedCount > 0"> · {{ relatedCount }} related</template>
@@ -93,31 +93,28 @@ const viewAll = computed(() =>
       </div>
     </div>
 
-    <template v-if="sealed">
-      <ProductHoldingSection
-        v-if="hasProductStats"
-        :key="handle"
-        :game="game"
-        :list="list"
-        :handle="handle"
-      />
-      <div v-else class="py-12 text-center">
-        <p class="text-muted-foreground">
-          {{
-            wishlist
-              ? 'No sealed products on your wish list yet.'
-              : 'No sealed products in your collection yet.'
-          }}
-        </p>
-        <RouterLink
-          :to="`/sealed/${game}`"
-          :class="buttonVariants({ variant: 'outline' })"
-          class="mt-4"
-        >
-          Browse sealed products
-        </RouterLink>
-      </div>
-    </template>
+    <!-- Its own query says whether there is anything to list: the summary may still be loading, or
+         have failed, and neither means "none yet". -->
+    <ProductHoldingSection v-if="sealed" :key="handle" :game="game" :list="list" :handle="handle">
+      <template #empty>
+        <div class="py-12 text-center">
+          <p class="text-muted-foreground">
+            {{
+              wishlist
+                ? 'No sealed products on your wish list yet.'
+                : 'No sealed products in your collection yet.'
+            }}
+          </p>
+          <RouterLink
+            :to="`/sealed/${game}`"
+            :class="buttonVariants({ variant: 'outline' })"
+            class="mt-4"
+          >
+            Browse sealed products
+          </RouterLink>
+        </div>
+      </template>
+    </ProductHoldingSection>
 
     <template v-else>
       <!-- One row at every width, so its height is known: the all-sets headings below stick right

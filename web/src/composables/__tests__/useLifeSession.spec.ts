@@ -56,7 +56,7 @@ vi.mock('@/composables/useLifeCounter', async () => {
         counters: [],
       })
       stubs.data = data
-      return { data }
+      return { data, isError: ref(false), error: ref(null) }
     },
     useAdjustLifeMutation: mutation((vars) => stubs.adjust(vars)),
     useUndoLifeEventMutation: mutation((vars) => stubs.undo(vars)),

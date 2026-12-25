@@ -73,8 +73,10 @@ const stats = computed(() =>
           </p>
           <p v-else class="text-muted-foreground py-1 text-lg">No prices yet</p>
           <StatChangeLine
-            v-if="totalChange"
+            v-if="totalChange || (total && changeWindow !== undefined)"
             :change="totalChange"
+            :window="changeWindow"
+            :pending="valueChangePending"
             :pickable="changeWindow !== undefined"
             @pick="changeWindow = $event"
           />

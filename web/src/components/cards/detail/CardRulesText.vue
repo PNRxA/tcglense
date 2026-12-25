@@ -41,39 +41,42 @@ const flavorParts = computed(() =>
       </p>
     </div>
 
-    <!-- Per-face text breakdown for any multi-faced card (incl. split/flip). -->
-    <div v-if="isMultiFace" class="grid gap-3 sm:grid-cols-2">
-      <div
-        v-for="(face, index) in card.faces"
-        :key="index"
-        class="bg-card rounded-xl border p-4 shadow-sm"
-      >
-        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <p class="font-medium">{{ face.name }}</p>
-          <p v-if="face.mana_cost" class="text-muted-foreground text-sm">
-            <ManaSymbols :text="face.mana_cost" />
+    <!-- Per-face text breakdown for any multi-faced card (incl. split/flip), side by side
+      where the zone (a third of the page on a desktop) has room for two readable columns. -->
+    <div v-if="isMultiFace" class="@container">
+      <div class="grid grid-cols-1 gap-3 @lg:grid-cols-2">
+        <div
+          v-for="(face, index) in card.faces"
+          :key="index"
+          class="bg-card rounded-xl border p-4 shadow-sm"
+        >
+          <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <p class="font-medium">{{ face.name }}</p>
+            <p v-if="face.mana_cost" class="text-muted-foreground text-sm">
+              <ManaSymbols :text="face.mana_cost" />
+            </p>
+          </div>
+          <p v-if="face.type_line" class="text-muted-foreground text-sm">
+            {{ face.type_line }}
+          </p>
+          <p v-if="face.oracle_text" class="mt-2 text-sm leading-relaxed whitespace-pre-line">
+            <ManaSymbols
+              :text="face.oracle_text"
+              keywords
+              :game="game"
+              :card-name="face.name ?? card.name"
+            />
+          </p>
+          <p
+            v-if="face.power && face.toughness"
+            class="text-muted-foreground mt-2 text-sm tabular-nums"
+          >
+            {{ face.power }} / {{ face.toughness }}
+          </p>
+          <p v-if="face.loyalty" class="text-muted-foreground mt-2 text-sm tabular-nums">
+            Loyalty {{ face.loyalty }}
           </p>
         </div>
-        <p v-if="face.type_line" class="text-muted-foreground text-sm">
-          {{ face.type_line }}
-        </p>
-        <p v-if="face.oracle_text" class="mt-2 text-sm leading-relaxed whitespace-pre-line">
-          <ManaSymbols
-            :text="face.oracle_text"
-            keywords
-            :game="game"
-            :card-name="face.name ?? card.name"
-          />
-        </p>
-        <p
-          v-if="face.power && face.toughness"
-          class="text-muted-foreground mt-2 text-sm tabular-nums"
-        >
-          {{ face.power }} / {{ face.toughness }}
-        </p>
-        <p v-if="face.loyalty" class="text-muted-foreground mt-2 text-sm tabular-nums">
-          Loyalty {{ face.loyalty }}
-        </p>
       </div>
     </div>
 

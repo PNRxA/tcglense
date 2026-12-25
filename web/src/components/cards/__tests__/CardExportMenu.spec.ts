@@ -163,13 +163,42 @@ describe('CardExportMenu', () => {
     expect(exportCards).toHaveBeenCalledWith('mtg', expect.objectContaining({ q: undefined }))
   })
 
-  it('surfaces a failed export inline and never triggers a download', async () => {
+  /** The message on screen — in the page, wherever the menu itself sits. */
+  const alertText = () => document.body.querySelector('[role="alert"]')?.textContent
+
+  it('surfaces a failed export and never triggers a download', async () => {
     exportCards.mockRejectedValue(new ApiError('unknown filter', 422))
     const wrapper = mountMenu({ query: 'bogus:1' })
     await pick(wrapper, 'Card list')
 
     expect(downloadBlob).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('unknown filter')
+    expect(alertText()).toContain('unknown filter')
+  })
+
+  // The browse toolbar's phone strip scrolls sideways, so it clips whatever is drawn inside it.
+  it('shows the message outside the toolbar, and lets it be dismissed', async () => {
+    exportCards.mockRejectedValue(new ApiError('slow down', 429))
+    const wrapper = mountMenu()
+    await pick(wrapper, 'Card list')
+
+    expect(alertText()).toContain('slow down')
+    expect(wrapper.element.contains(document.body.querySelector('[role="alert"]'))).toBe(false)
+
+    document.body.querySelector<HTMLElement>('[aria-label="Dismiss"]')!.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(alertText()).toBeUndefined()
+    expect(document.activeElement).toBe(wrapper.get('button').element)
+  })
+
+  it('drops the message once the search it was about changes', async () => {
+    exportCards.mockRejectedValue(new ApiError('slow down', 429))
+    const wrapper = mountMenu({ query: 'c:r' })
+    await pick(wrapper, 'Card list')
+    expect(alertText()).toContain('slow down')
+
+    await wrapper.setProps({ query: 'c:u' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(alertText()).toBeUndefined()
   })
 
   it('falls back to generic copy for a non-API failure', async () => {
@@ -177,7 +206,7 @@ describe('CardExportMenu', () => {
     const wrapper = mountMenu()
     await pick(wrapper, 'Card list')
 
-    expect(wrapper.text()).toContain('Export failed. Please try again.')
+    expect(alertText()).toContain('Export failed. Please try again.')
   })
 
   it('stays quiet about size for an ordinary search', async () => {

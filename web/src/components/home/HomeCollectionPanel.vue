@@ -16,8 +16,18 @@ import { useAuthStore } from '@/stores/auth'
 // with nothing in it yet gets the three ways to start one instead.
 const props = defineProps<{ game: string; collection: ReturnType<typeof useHomeCollection> }>()
 const game = toRef(props, 'game')
-const { pending, failed, isEmpty, totalValue, change, changeWindow, stats, showChart, retry } =
-  props.collection
+const {
+  pending,
+  failed,
+  isEmpty,
+  totalValue,
+  change,
+  changePending,
+  changeWindow,
+  stats,
+  showChart,
+  retry,
+} = props.collection
 const landing = computed(() => `/collection/${game.value}`)
 const waysToStart = computed(() => [
   {
@@ -95,7 +105,14 @@ function fetchValueHistory(range: PriceRange) {
           <span class="sr-only">Total value: </span>{{ totalValue }}
         </p>
         <p v-else class="text-muted-foreground">Nothing you own has a price yet.</p>
-        <StatChangeLine v-if="change" :change="change" pickable @pick="changeWindow = $event" />
+        <StatChangeLine
+          v-if="totalValue"
+          :change="change"
+          :window="changeWindow"
+          :pending="changePending"
+          pickable
+          @pick="changeWindow = $event"
+        />
       </div>
       <PriceChart
         v-if="showChart"

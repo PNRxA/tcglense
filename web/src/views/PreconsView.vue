@@ -14,6 +14,7 @@ import { usePreconFacetsQuery } from '@/composables/usePrecons'
 import { useSetTileSections } from '@/composables/useSetTileSections'
 import { groupPreconSets, preconGroupMatchesRelated } from '@/lib/preconSetGroups'
 import { preconStatsPath } from '@/lib/precons'
+import { SET_TILE_GRID_CLASS } from '@/lib/setTileGrid'
 import { usePageMeta } from '@/lib/seo'
 
 // The preconstructed-deck landing: the sets that published precons, as set tiles that click
@@ -160,7 +161,7 @@ const sectionHasGroup = (section: { sets: { children: unknown[] }[] }) =>
         </div>
         <!-- items-start so a group that expands its sub-sets grows downwards instead of
              stretching every tile in its row (the card landing's grid does the same). -->
-        <div class="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+        <div :class="SET_TILE_GRID_CLASS">
           <template v-for="entry in section.sets" :key="entry.code">
             <SetCountTile
               v-if="!entry.children.length"

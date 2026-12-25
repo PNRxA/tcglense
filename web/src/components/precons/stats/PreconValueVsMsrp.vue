@@ -68,7 +68,7 @@ const count = (n: number) => n.toLocaleString()
           </dd>
         </div>
       </dl>
-      <div class="mt-4 grid gap-x-8 gap-y-4 md:grid-cols-2">
+      <div class="mt-4 grid grid-cols-1 gap-x-8 gap-y-4 md:grid-cols-2">
         <section aria-labelledby="precon-value-above">
           <h3 id="precon-value-above" class="text-sm font-semibold">Most above MSRP</h3>
           <ol v-if="value.top_above.length" class="divide-y">

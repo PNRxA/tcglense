@@ -43,7 +43,7 @@ const excluded = computed(() => {
 
 <template>
   <div class="space-y-3">
-    <dl class="grid gap-3 sm:grid-cols-3">
+    <dl class="grid grid-cols-1 gap-3 sm:grid-cols-3">
       <div class="bg-card rounded-xl border p-4 shadow-sm">
         <dt class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
           Commanders

@@ -46,7 +46,7 @@ const maxBracket = computed(() => Math.max(0, ...props.combos.by_bracket.map((r)
         {{ plural(combos.total, 'combo') }} ·
         {{ combos.commander_legal.toLocaleString('en-US') }} with every piece legal in Commander
       </p>
-      <div class="mt-4 grid gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div class="mt-4 grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div>
           <h3 class="text-sm font-medium">By colour identity</h3>
           <div class="mt-2 space-y-3">

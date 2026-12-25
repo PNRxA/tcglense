@@ -56,7 +56,7 @@ const siblings = computed(() => {
     <p v-else-if="isError" class="text-destructive py-12">Couldn't load games. Please retry.</p>
 
     <template v-else>
-      <div class="grid gap-4" :class="onlyGame ? '' : 'sm:grid-cols-2 xl:grid-cols-3'">
+      <div class="grid grid-cols-1 gap-4" :class="onlyGame ? '' : 'sm:grid-cols-2 xl:grid-cols-3'">
         <RouterLink
           v-for="game in games"
           :key="game.id"

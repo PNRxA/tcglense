@@ -13,19 +13,22 @@ import ProductHoldingSection from '@/components/products/ProductHoldingSection.v
 const state = vi.hoisted(() => ({
   sets: undefined as { data: ProductHoldingSet[] } | undefined,
   catalog: { data: [] as CardSet[] },
+  failed: false,
 }))
 
 vi.mock('@/composables/useCollection', () => ({
   useCollectionProductSetsQuery: () => ({
     data: ref(state.sets),
-    isPending: ref(!state.sets),
+    isPending: ref(!state.sets && !state.failed),
+    isError: ref(state.failed),
   }),
 }))
 
 vi.mock('@/composables/useWishlist', () => ({
   useWishlistProductSetsQuery: () => ({
     data: ref(state.sets),
-    isPending: ref(!state.sets),
+    isPending: ref(!state.sets && !state.failed),
+    isError: ref(state.failed),
   }),
 }))
 
@@ -33,7 +36,8 @@ vi.mock('@/composables/useWishlist', () => ({
 vi.mock('@/composables/usePublicCollection', () => ({
   usePublicCollectionProductSetsQuery: () => ({
     data: ref(state.sets),
-    isPending: ref(!state.sets),
+    isPending: ref(!state.sets && !state.failed),
+    isError: ref(state.failed),
   }),
 }))
 
@@ -67,6 +71,7 @@ function mountSection(list: 'collection' | 'wishlist' = 'wishlist', handle?: str
     : { game: 'mtg', list }
   return mount(ProductHoldingSection, {
     props,
+    slots: { empty: '<p>None held</p>' },
     global: { plugins: [router], stubs: { RouterLink: RouterLinkStub } },
   })
 }
@@ -82,6 +87,7 @@ function tileLinks(wrapper: Wrapper) {
 
 beforeEach(() => {
   state.sets = undefined
+  state.failed = false
   state.catalog = { data: [] }
 })
 
@@ -91,10 +97,30 @@ describe('ProductHoldingSection', () => {
     expect(mountSection().find('section').exists()).toBe(false)
   })
 
-  it('renders nothing when the surface holds no sealed products', () => {
-    // Zero sets ⇒ the section is hidden entirely.
+  it('hands over to the empty slot when the surface holds no sealed products', () => {
     state.sets = { data: [] }
-    expect(mountSection().find('section').exists()).toBe(false)
+    const wrapper = mountSection()
+    expect(wrapper.find('section').exists()).toBe(false)
+    expect(wrapper.text()).toBe('None held')
+  })
+
+  it('says nothing about being empty while loading', () => {
+    expect(mountSection().text()).not.toContain('None held')
+  })
+
+  it('reports a failed read, on every surface', () => {
+    state.failed = true
+    for (const wrapper of [mountSection('collection'), mountSection('collection', 'alice-0001')]) {
+      expect(wrapper.text()).toBe("Couldn't load sealed products. Please retry.")
+    }
+  })
+
+  it('keeps its tiles when a background refetch fails', () => {
+    state.sets = { data: [makeProductSet('aaa', 'Alpha')] }
+    state.failed = true
+    const wrapper = mountSection()
+    expect(tileLinks(wrapper)).toHaveLength(1)
+    expect(wrapper.text()).not.toContain("Couldn't load")
   })
 
   it('renders one tile per set in server order, linking each to the set-scoped list', () => {

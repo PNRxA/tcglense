@@ -24,6 +24,7 @@ const props = defineProps<{
   list?: CardListTarget
   handle?: string
 }>()
+defineSlots<{ empty?: () => unknown }>()
 const game = toRef(props, 'game')
 const money = useCurrency()
 
@@ -40,8 +41,8 @@ const basePath = computed(() =>
       : '/collection',
 )
 
-// Every held-product set (unpaginated, newest set first) — the tiles. The section renders only
-// once this has at least one set, so an empty holding shows nothing.
+// Every held-product set (unpaginated, newest set first) — the tiles. Known to be
+// empty, the caller's `empty` slot shows instead.
 const setsQuery = props.handle
   ? isWishlist
     ? usePublicWishlistProductSetsQuery(handle, game)
@@ -82,4 +83,9 @@ const catalogSetByCode = computed(() => {
       />
     </div>
   </section>
+  <!-- After the tiles, so a failed background refetch keeps showing the ones it has. -->
+  <p v-else-if="setsQuery.isError.value" class="text-destructive py-12">
+    Couldn't load sealed products. Please retry.
+  </p>
+  <slot v-else name="empty" />
 </template>

@@ -57,4 +57,10 @@ describe('AppFooter', () => {
     expect(column(wrapper, 'Project').find('a[href="/docs"]').exists()).toBe(true)
     expect(column(wrapper, 'Product').find('a[href="/docs"]').exists()).toBe(false)
   })
+
+  it('links the CLI, which the signed-in home page does not', async () => {
+    const wrapper = await mountFooter()
+    const cli = column(wrapper, 'Project').get('a[href="https://github.com/PNRxA/tcglense-cli"]')
+    expect(cli.text()).toBe('Command-line app')
+  })
 })

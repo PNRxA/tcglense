@@ -54,7 +54,7 @@ const usernameDialogOpen = ref(false)
           </div>
         </div>
       </CardHeader>
-      <CardContent class="grid gap-4 sm:grid-cols-3">
+      <CardContent class="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div class="flex flex-col items-start gap-1">
           <span class="text-muted-foreground text-xs">Username</span>
           <p v-if="username" class="text-sm">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef, watch } from 'vue'
+import { computed, ref, toRef, useTemplateRef, watch } from 'vue'
 import { CalendarClock, ChartColumn } from '@lucide/vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import { Button } from '@/components/ui/button'
@@ -221,6 +221,14 @@ const searchError = computed(() => searchErrorMessage(listError.value))
 // set starts closed again.
 const statsOpen = ref(false)
 watch(code, () => (statsOpen.value = false))
+
+// Closing the panel from its own header unmounts the button that was pressed, so focus goes back
+// to the one that opened it rather than being dropped at the top of the page.
+const statsButton = useTemplateRef('statsButton')
+function onStatsExpanded(open: boolean) {
+  statsOpen.value = open
+  if (!open) (statsButton.value?.$el as HTMLElement | undefined)?.focus()
+}
 </script>
 
 <template>
@@ -247,6 +255,7 @@ watch(code, () => (statsOpen.value = false))
                together. -->
           <Button
             v-if="!includeRelated"
+            ref="statsButton"
             variant="outline"
             size="sm"
             class="max-md:h-11"
@@ -271,10 +280,11 @@ watch(code, () => (statsOpen.value = false))
 
       <SetStatsPanel
         v-if="statsOpen && !includeRelated"
-        v-model:expanded="statsOpen"
+        :expanded="statsOpen"
         :game="game"
         :code="code"
         class="mb-4"
+        @update:expanded="onStatsExpanded"
       />
 
       <!-- Paged by printing (flat) or by group (grouped). -->

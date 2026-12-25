@@ -82,7 +82,7 @@ usePageMeta(
     <div v-else class="space-y-6">
       <CommanderStatsSummary :commanders="commanders" />
 
-      <div class="grid gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div class="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <section class="bg-card rounded-xl border p-4 shadow-sm">
           <h2 class="text-base font-semibold">Commanders by colour identity</h2>
           <p class="text-muted-foreground mt-0.5 mb-4 text-xs">
@@ -95,7 +95,7 @@ usePageMeta(
           />
         </section>
 
-        <div class="grid content-start items-start gap-6 md:grid-cols-2 xl:grid-cols-1">
+        <div class="grid grid-cols-1 content-start items-start gap-6 md:grid-cols-2 xl:grid-cols-1">
           <section
             ref="growthCard"
             data-testid="growth-card"

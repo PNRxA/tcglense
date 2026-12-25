@@ -253,7 +253,7 @@ usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, u
                   v-for="group in month.groups"
                   :key="group.kind"
                   :data-group="group.kind"
-                  class="grid items-start gap-3 2xl:grid-cols-2"
+                  class="grid grid-cols-1 items-start gap-3 2xl:grid-cols-2"
                 >
                   <h3
                     class="2xl:col-span-2 text-muted-foreground text-xs font-medium tracking-wide uppercase"

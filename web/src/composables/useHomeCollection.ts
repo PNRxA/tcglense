@@ -52,6 +52,7 @@ export function useHomeCollection(game: Ref<string>) {
       ? describeValueChange(changeQuery.data.value?.total, money.formatUsd, changeWindow.value)
       : null,
   )
+  const changePending = computed(() => changeQuery.isPending.value)
 
   const totalValue = computed(() =>
     money.formatUsd(sumUsd(cards.value?.total_value_usd, products.value?.total_value_usd)),
@@ -80,6 +81,7 @@ export function useHomeCollection(game: Ref<string>) {
     isEmpty,
     totalValue,
     change,
+    changePending,
     changeWindow,
     stats,
     showChart,

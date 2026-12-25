@@ -1,4 +1,4 @@
-import { watch } from 'vue'
+import { readonly, ref, watch } from 'vue'
 import { useQueryClient, type QueryClient } from '@tanstack/vue-query'
 import { forgetAllSeatTokens } from '@/lib/playSeat'
 import { useAuthStore } from '@/stores/auth'
@@ -66,13 +66,19 @@ export function clearAuthedQueries(qc: QueryClient) {
  * The play table's seat tokens go with it: they live in `localStorage`, not in the query
  * cache, but they are the same kind of datum — per-identity proof that outlives a logout
  * unless something drops it (`lib/playSeat.ts`).
+ *
+ * `accountKey` is for keying what is mounted: `removeQueries` does not notify observers, so on
+ * an in-place switch (another tab signed in as someone else, and this tab's refresh adopted the
+ * shared cookie) a mounted page would go on showing the previous account's data. The key changes
+ * only then — never on the boot restore, a token refresh or a logout, which must not remount.
  */
 export function useAuthCacheReset() {
   const qc = useQueryClient()
   const auth = useAuthStore()
+  const accountKey = ref(0)
   watch(
     () => auth.user?.id ?? null,
-    (_id, prevId) => {
+    (id, prevId) => {
       // Only clear when the PREVIOUS id was a real identity (idA→idB switch, or id→null
       // logout). Skip the boot transition (null→id): under the non-blocking router guard
       // authed queries begin the moment refresh sets the token — BEFORE fetchMe resolves
@@ -85,6 +91,8 @@ export function useAuthCacheReset() {
       // Seats are held by token, not by session, so a token left behind would seat the next
       // identity in the previous one's chair the moment they open that room's link.
       forgetAllSeatTokens()
+      if (id !== null) accountKey.value++
     },
   )
+  return { accountKey: readonly(accountKey) }
 }

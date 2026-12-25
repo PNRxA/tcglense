@@ -149,6 +149,16 @@ describe('HomeOverview', () => {
     ])
   })
 
+  it('keeps the stored window changeable when it has no captures to compare', async () => {
+    localStorage.setItem('tcglense_collection_change_window', 'three_year')
+    api.getCollectionValueChange.mockResolvedValue({
+      total: { change_usd: null, change_pct: null, as_of: null },
+    })
+    const block = panel(await mountOverview(), 'Your collection')
+    expect(block.text()).toContain('No change data')
+    expect(block.find('[aria-label="Change window: 3Y"]').exists()).toBe(true)
+  })
+
   it('ranks movers by the size of the move, up or down', async () => {
     const wrapper = await mountOverview()
     const rows = panel(wrapper, 'Movers in your collection').findAll('li')

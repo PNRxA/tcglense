@@ -3,9 +3,9 @@ import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
-import { nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import type { PublicConfig } from '@/lib/api'
+import type { PublicConfig, User } from '@/lib/api'
 
 const apiMocks = vi.hoisted(() => ({
   getConfig: vi.fn<() => Promise<PublicConfig>>(),
@@ -18,6 +18,7 @@ vi.mock('@/lib/api', async (importOriginal) => ({
 
 import App from '../App.vue'
 import { announceMaintenance } from '@/lib/maintenance'
+import { useAuthedQuery } from '@/lib/queries'
 import { useAuthStore } from '@/stores/auth'
 import { usePlayRoomStore } from '@/stores/playRoom'
 import { useShellStore } from '@/stores/shell'
@@ -131,6 +132,83 @@ describe('App', () => {
     useShellStore().release()
     await nextTick()
     for (const part of chrome) expect(wrapper.find(part).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('offers a skip link to the page first in the tab order, and none without chrome', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = makeRouter()
+    await router.push('/')
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient: new QueryClient() }]] },
+    })
+    const skip = wrapper.get('a, button, input')
+    expect(skip.text()).toBe('Skip to content')
+    expect(skip.attributes('href')).toBe(`#${wrapper.get('main').attributes('id')}`)
+
+    await skip.trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('main').element)
+    expect(router.currentRoute.value.hash).toBe('')
+
+    useShellStore().claim()
+    await nextTick()
+    expect(wrapper.text()).not.toContain('Skip to content')
+    wrapper.unmount()
+  })
+
+  it('remounts the page when another account replaces this one, and only then', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore()
+    const user = (id: number): User => ({
+      id,
+      email: `${id}@example.com`,
+      created_at: '2026-07-15T00:00:00Z',
+      username: null,
+      discriminator: null,
+      handle: null,
+      currency: 'USD',
+      accent: 'pink',
+    })
+    // What one account's page reads: the answer names whoever is signed in when it is fetched.
+    const mounted = vi.fn<() => void>()
+    const Library = defineComponent({
+      setup() {
+        mounted()
+        const options = {
+          queryKey: ['collection', 'mtg'],
+          queryFn: (token: string) => Promise.resolve(`cards of ${token}`),
+        }
+        const query = useAuthedQuery<string>(options)
+        return () => h('p', { id: 'library' }, query.data.value)
+      },
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: Library }],
+    })
+    await router.push('/')
+    auth.accessToken = 'A'
+    const wrapper = mount(App, {
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient: new QueryClient() }]] },
+    })
+    await flushPromises()
+
+    auth.user = user(1) // the boot restore lands
+    await flushPromises()
+    auth.accessToken = 'A2' // a token refresh of the same account
+    auth.user = user(1)
+    await flushPromises()
+    expect(mounted).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('#library').text()).toBe('cards of A')
+
+    auth.accessToken = 'B'
+    auth.user = user(2)
+    await flushPromises()
+    expect(mounted).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('#library').text()).toBe('cards of B')
     wrapper.unmount()
   })
 

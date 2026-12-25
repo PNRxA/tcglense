@@ -34,8 +34,9 @@ export interface BinderPagesInput {
   reach?: Ref<number | null>
 }
 
-/** Wide enough for two pages of cards side by side. */
-export const SPREAD_MEDIA = '(min-width: 1024px)'
+/** Wide enough for two pages of cards side by side. The labelled sidebar takes 232px of it, so
+ * at the sidebar's own 1024px the pockets would be too small to use. */
+export const SPREAD_MEDIA = '(min-width: 1280px)'
 
 export interface BinderLeaf {
   page: number

@@ -45,7 +45,6 @@ import { countersFor, type LifeCounterKind } from '@/lib/lifeCounters'
 import { durationLabel } from '@/lib/lifeSeries'
 import { lifePath, lifeSessionPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
-import { useAuthStore } from '@/stores/auth'
 import type { LifeRotation } from '@/lib/api/life'
 
 // The live counter: the table between the players.
@@ -59,7 +58,6 @@ const props = defineProps<{ game: string; sessionId: string }>()
 const game = toRef(props, 'game')
 const sessionId = computed(() => Number(props.sessionId))
 
-const auth = useAuthStore()
 const router = useRouter()
 const gameName = useGameName(game)
 
@@ -70,6 +68,8 @@ const {
   seats,
   events,
   isActive,
+  signedOut,
+  unavailable,
   lines,
   seatViews,
   grid,
@@ -216,13 +216,13 @@ const finishedDuration = computed(() =>
 </script>
 
 <template>
-  <LifeSignInPrompt v-if="auth.sessionResolved && !auth.isAuthenticated" :game-name="gameName" />
+  <LifeSignInPrompt v-if="signedOut" :game-name="gameName" />
 
   <div v-else-if="query.isPending.value" class="mx-auto max-w-page px-4 pt-6 pb-10">
     <LoadingRow label="Loading game…" />
   </div>
 
-  <div v-else-if="query.isError.value" class="mx-auto max-w-page px-4 pt-6 pb-10">
+  <div v-else-if="unavailable" class="mx-auto max-w-page px-4 pt-6 pb-10">
     <p class="text-destructive">
       {{
         query.error.value?.status === 404 ? "That game doesn't exist." : "Couldn't load the game."

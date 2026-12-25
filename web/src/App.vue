@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, onMounted, ref, watch } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  defineComponent,
+  h,
+  onMounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import AppFooter from '@/components/AppFooter.vue'
 import AppHeader from '@/components/AppHeader.vue'
@@ -21,8 +30,9 @@ import { useShellStore } from '@/stores/shell'
 // Session restore happens once in the router guard (see router/index.ts).
 
 // Wipe the per-user query cache whenever the signed-in identity changes, so one
-// account never sees another's cached collection/wish list (issue #177).
-useAuthCacheReset()
+// account never sees another's cached collection/wish list (issue #177). The key remounts the
+// page and the detail modals when the account changes under them.
+const { accountKey } = useAuthCacheReset()
 const maintenanceMode = useMaintenanceMode()
 // Instantiate the accent store at the shell so its watch keeps <html>'s data-accent
 // (the design system's brand hue) in step with the account/local preference from the
@@ -40,6 +50,13 @@ const shell = useShellStore()
 const chromeHidden = computed(
   () => (route.name === 'play-room' && playRoom.hasTable) || shell.fullViewport,
 )
+
+// Focus is moved by hand rather than by following the hash, which would push a history entry and
+// go through the router's scroll handling.
+const main = useTemplateRef<HTMLElement>('main')
+function skipToContent() {
+  main.value?.focus()
+}
 
 // Instant feedback for a click that races a chunk warm: a bare fixed backdrop with a
 // card- or product-shaped skeleton. Self-contained (no reka) so it needs nothing from the
@@ -133,6 +150,15 @@ onMounted(() => {
   >
     <MaintenanceMode v-if="maintenanceMode" />
     <template v-else>
+      <!-- First in the tab order: from md the sidebar puts every destination ahead of the page. -->
+      <a
+        v-if="!chromeHidden"
+        href="#main-content"
+        class="bg-background text-foreground focus-visible:ring-ring fixed top-2 left-2 z-50 rounded-md border px-4 py-2 text-sm font-medium shadow-md outline-none not-focus:sr-only focus-visible:ring-2"
+        @click.prevent="skipToContent"
+      >
+        Skip to content
+      </a>
       <!-- Top-of-page navigation progress bar, shown only when a route change runs long. -->
       <NavigationProgressBar />
       <AppHeader v-if="!chromeHidden" />
@@ -143,8 +169,8 @@ onMounted(() => {
              the column wider than the space beside the sidebar. -->
         <div class="flex min-w-0 flex-1 flex-col">
           <LibraryTabs v-if="!chromeHidden" />
-          <main class="flex-1">
-            <RouterView />
+          <main id="main-content" ref="main" tabindex="-1" class="flex-1 outline-none">
+            <RouterView :key="accountKey" />
           </main>
           <!-- Site-wide footer (data-source credits, GitHub, Terms/Privacy, WotC disclaimer).
                The flex-1 main above pins it to the viewport bottom on short pages. -->
@@ -155,8 +181,11 @@ onMounted(() => {
       <!-- URL-driven detail modals for card and sealed-product browse grids. Each remains
          mounted after its first load so reopening is instant; ProductTile/CardTile remove
          the opposite key when transitioning between the two surfaces. -->
-      <CardDetailDialog v-if="route.query.card || cardDialogLoaded" />
-      <ProductDetailDialog v-if="route.query.product || productDialogLoaded" />
+      <CardDetailDialog v-if="route.query.card || cardDialogLoaded" :key="`card-${accountKey}`" />
+      <ProductDetailDialog
+        v-if="route.query.product || productDialogLoaded"
+        :key="`product-${accountKey}`"
+      />
     </template>
   </div>
 </template>
