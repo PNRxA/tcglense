@@ -22,6 +22,8 @@ const props = defineProps<{
   game: string
   entry: DeckCardEntry
   legalityStatus?: DeckIssueStatus | null
+  /** The card is about to leave Standard. A breach says more, so it wins the column. */
+  leavingStandard?: boolean
 }>()
 
 const money = useCurrency()
@@ -89,6 +91,10 @@ const manaCost = computed(() => displayManaCost(card.value))
       class="shrink-0 text-xs font-medium"
       :class="DECK_ISSUE_TEXT_CLASS[legalityStatus]"
       >{{ deckIssueLabel(legalityStatus) }}</span
+    >
+    <!-- One word on a phone, where the name needs the width; the whole phrase to a reader. -->
+    <span v-else-if="leavingStandard" class="text-warning shrink-0 text-xs font-medium"
+      >Leaving<span class="sr-only sm:not-sr-only"> Standard</span></span
     >
 
     <slot name="badges" />

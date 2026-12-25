@@ -137,6 +137,16 @@ describe('DeckCardRow', () => {
     expect(wrapper.findAll('i.ms')).toHaveLength(0)
   })
 
+  it('says a card is leaving Standard, unless a breach has more to say', async () => {
+    const wrapper = mountRow()
+    expect(wrapper.text()).not.toContain('Leaving')
+    await wrapper.setProps({ leavingStandard: true })
+    expect(wrapper.text()).toContain('Leaving Standard')
+    await wrapper.setProps({ legalityStatus: 'banned' })
+    expect(wrapper.text()).toContain('Banned')
+    expect(wrapper.text()).not.toContain('Leaving')
+  })
+
   it('keeps the card name in its own column, linking to the card page', () => {
     const link = mountRow().find('a')
     expect(link.attributes('href')).toBe('/cards/mtg/cards/zada')

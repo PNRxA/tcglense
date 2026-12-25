@@ -286,6 +286,8 @@ fn dummy_legalities(rarity: &str, type_line: Option<&str>, seed: usize) -> serde
         return serde_json::Value::Object(all);
     }
     let standard = if seed % 3 == 0 { "legal" } else { "not_legal" };
+    // Half the Standard cards leave at the next rotation (`catalog::rotation`).
+    let future = if seed % 6 == 0 { "legal" } else { "not_legal" };
     let modern = if seed % 7 == 0 { "banned" } else { "legal" };
     let vintage = if seed % 9 == 0 { "restricted" } else { "legal" };
     let legacy = if seed % 13 == 0 { "banned" } else { "legal" };
@@ -297,7 +299,7 @@ fn dummy_legalities(rarity: &str, type_line: Option<&str>, seed: usize) -> serde
     };
     serde_json::json!({
         "standard": standard,
-        "future": standard,
+        "future": future,
         "alchemy": standard,
         "standardbrawl": standard,
         "pioneer": if seed % 5 == 0 { "not_legal" } else { "legal" },

@@ -72,12 +72,12 @@ use crate::{
         collection::{
             MAX_CSV_UPLOAD_BYTES, adjust_collection_entry, buildable_precon,
             buildable_precon_buy_list, buildable_precons, collection_breakdown, collection_movers,
-            collection_product_counts, collection_product_summary, collection_set_drops,
-            collection_set_subtypes, collection_sets, collection_summary, collection_value_change,
-            collection_value_history, export_collection, export_collection_cards,
-            get_collection_entry, get_collection_product_entry, get_import_job, import_collection,
-            import_collection_csv, import_collection_text, list_collection,
-            list_collection_product_sets, list_collection_products, owned_counts,
+            collection_product_counts, collection_product_summary, collection_rotation,
+            collection_set_drops, collection_set_subtypes, collection_sets, collection_summary,
+            collection_value_change, collection_value_history, export_collection,
+            export_collection_cards, get_collection_entry, get_collection_product_entry,
+            get_import_job, import_collection, import_collection_csv, import_collection_text,
+            list_collection, list_collection_product_sets, list_collection_products, owned_counts,
             set_collection_entry, set_collection_product_entry,
         },
         config::public_config,
@@ -326,6 +326,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/collection/{game}/breakdown",
             get(collection_breakdown),
         )
+        // The held cards that leave Standard at the next rotation, counted and valued.
+        .route("/api/collection/{game}/rotation", get(collection_rotation))
         // "What can I build" (issue #762): the game's precons ranked by how much of each the
         // collection holds, and one precon's missing cards (+ as a buy list). Separate authed
         // reads — the public precon payload never carries a per-user field. Analytics class.

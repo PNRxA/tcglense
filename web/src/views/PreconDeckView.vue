@@ -16,6 +16,7 @@ import DeckCardRow from '@/components/decks/DeckCardRow.vue'
 import DeckColorFilter from '@/components/decks/DeckColorFilter.vue'
 import DeckGoldfish from '@/components/decks/DeckGoldfish.vue'
 import DeckLegalityBanner from '@/components/decks/DeckLegalityBanner.vue'
+import DeckRotationNotice from '@/components/decks/DeckRotationNotice.vue'
 import DeckOwnershipBadges from '@/components/decks/DeckOwnershipBadges.vue'
 import DeckRoles from '@/components/decks/DeckRoles.vue'
 import DeckMana from '@/components/decks/DeckMana.vue'
@@ -32,6 +33,7 @@ import { useCurrency } from '@/composables/useCurrency'
 import { useDeckCardDisplay } from '@/composables/useDeckCardDisplay'
 import { useDeckOwnership } from '@/composables/useDeckOwnership'
 import { usePreconLegalityQuery, usePreconRolesQuery } from '@/composables/useDeckAnalysis'
+import { useLeavingCards } from '@/composables/useLeavingCards'
 import { useGameName } from '@/composables/useCatalog'
 import {
   useAddPreconToCollectionMutation,
@@ -76,6 +78,7 @@ const precon = computed(() => preconQuery.data.value)
 // (Commander, Brawl) is judged at all.
 const legalityQuery = usePreconLegalityQuery(game, slug)
 const legality = computed(() => legalityQuery.data.value?.data ?? null)
+const { leavesStandard } = useLeavingCards(legality)
 const cardLegalityStatus = (cardId: string) => legality.value?.card_statuses?.[cardId] ?? null
 
 const { sections, entries } = (() => {
@@ -341,6 +344,11 @@ usePageMeta(pageMetaOptions(() => meta.value))
           <UpdatingCue label="Checking format legality…" />
         </p>
         <DeckLegalityBanner v-else-if="legality" :legality="legality" class="col-span-full mb-4" />
+        <DeckRotationNotice
+          v-if="legality?.rotation"
+          :rotation="legality.rotation"
+          class="col-span-full mb-4"
+        />
         <div>
           <DeckBracket :game="game" :precon-slug="slug" :format="precon.format" class="mb-4" />
           <DeckStats :game="game" :precon-slug="slug" :sections="sections" class="mb-4" />
@@ -417,6 +425,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
                 :game="game"
                 :entry="entry"
                 :legality-status="cardLegalityStatus(entry.card.id)"
+                :leaving-standard="leavesStandard(entry.card.id)"
               >
                 <template #control>
                   <span class="text-sm font-medium tabular-nums"
@@ -440,7 +449,11 @@ usePageMeta(pageMetaOptions(() => meta.value))
                 :card="entry.card"
               >
                 <template #badge>
-                  <DeckTileBadges>
+                  <DeckTileBadges
+                    :leaving-standard="
+                      leavesStandard(entry.card.id) && !cardLegalityStatus(entry.card.id)
+                    "
+                  >
                     <!-- What the reader already holds, stacked above the count the deck
                       ships — the owner's deck page puts them in the same column, so the two
                       "how many?" answers read together (issue #707). -->

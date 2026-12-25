@@ -49,6 +49,7 @@ use super::find_row;
         ("min_copies" = Option<i32>, Query, description = "Keep only cards wanted in at least this many copies (of the `finish` counter)"),
         ("max_copies" = Option<i32>, Query, description = "Keep only cards wanted in at most this many copies (of the `finish` counter)"),
         ("finish" = Option<String>, Query, description = "Which counter the copy bounds read: `any` (regular + foil, default), `regular`, or `foil` — the latter two also require at least one wanted copy of that finish"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the signed-in user's wanted cards.", body = Page<CollectionEntry>),

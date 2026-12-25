@@ -193,6 +193,11 @@ pub(crate) use analysis::rules::{DeckZone, deck_zone, is_companion_section_name}
 // The legality verdict's parts, named by the MCP `get_deck` tool, which folds the
 // `/legality` read into its answer (compactly: no per-printing `card_statuses`).
 pub(crate) use analysis::legality::DeckIssueStatus;
+#[cfg(test)]
+pub(crate) use analysis::test_fixtures;
+// What a Standard deck loses at the next rotation: the counts ride every deck header (and the
+// MCP verdict), the fold is the legality read's.
+pub(crate) use analysis::rotation::{DeckRotationSummary, deck_rotations_by_deck};
 pub(crate) use analysis::rules::DeckRuleViolation;
 
 // The `deck_id`-parameterised detail core, reused by the public sharing handler
@@ -346,6 +351,9 @@ pub struct DeckResponse {
     /// list and the page it opens agree. **`null` means nothing in the deck is priced** —
     /// never `"0.00"`, which would claim the cards are worthless rather than unpriced.
     pub value_usd: Option<String>,
+    /// How much of a **Standard** deck leaves at the next announced rotation — the counts of
+    /// the legality read's `rotation`; `null` exactly when that is.
+    pub rotation: Option<DeckRotationSummary>,
     #[schema(value_type = String, format = DateTime)]
     pub created_at: DateTimeUtc,
     #[schema(value_type = String, format = DateTime)]
@@ -358,6 +366,7 @@ impl DeckResponse {
         card_count: i64,
         facets: DeckFacets,
         value_usd: Option<String>,
+        rotation: Option<DeckRotationSummary>,
     ) -> Self {
         Self {
             id: d.id,
@@ -371,6 +380,7 @@ impl DeckResponse {
             color_identity: facets.color_identity,
             commanders: facets.commanders,
             value_usd,
+            rotation,
             created_at: d.created_at,
             updated_at: d.updated_at,
         }
@@ -393,6 +403,7 @@ pub(crate) async fn deck_headers(
     let counts = card_counts_by_deck(db, &ids).await?;
     let mut facets = deck_facets_by_deck(db, decks).await?;
     let mut values = deck_values_by_deck(db, &ids).await?;
+    let mut rotations = deck_rotations_by_deck(db, decks).await?;
     Ok(decks
         .iter()
         .map(|d| {
@@ -401,6 +412,7 @@ pub(crate) async fn deck_headers(
                 counts.get(&d.id).copied().unwrap_or(0),
                 facets.remove(&d.id).unwrap_or_default(),
                 values.remove(&d.id),
+                rotations.remove(&d.id),
             )
         })
         .collect())
@@ -423,7 +435,12 @@ pub(crate) async fn deck_header<C: sea_orm::ConnectionTrait>(
         .remove(&deck.id)
         .unwrap_or_default();
     let value = deck_values_by_deck(db, &[deck.id]).await?.remove(&deck.id);
-    Ok(DeckResponse::from_model(deck, count, facets, value))
+    let rotation = deck_rotations_by_deck(db, std::slice::from_ref(deck))
+        .await?
+        .remove(&deck.id);
+    Ok(DeckResponse::from_model(
+        deck, count, facets, value, rotation,
+    ))
 }
 
 /// A deck folder (organises decks), with how many decks are filed under it.

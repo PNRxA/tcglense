@@ -33,6 +33,7 @@ const browse = useHoldingsBrowse(props, {
   useSummaryQuery: useCollectionSummaryQuery,
   useCounts: useOwnedCounts,
   enableWishlistHearts: true,
+  enableLeavingFilter: true,
   copy: {
     title: ({ scoped, setName, gameName }) =>
       scoped ? `${setName} — your ${gameName} collection` : `All your ${gameName} cards`,
@@ -42,7 +43,7 @@ const browse = useHoldingsBrowse(props, {
   },
 })
 const { setCode, scoped, gameName, showGhosts, includeRelated, grouped, heading } = browse
-const { query, sort, defaultSort, copiesFilter, total, hasCards } = browse
+const { query, sort, defaultSort, copiesFilter, leavingActive, total, hasCards } = browse
 </script>
 
 <template>
@@ -87,6 +88,7 @@ const { query, sort, defaultSort, copiesFilter, total, hasCards } = browse
           :default-sort="defaultSort"
           :include-related="includeRelated"
           :copies="copiesFilter"
+          :leaving-standard="leavingActive"
           :total="total"
           :disabled="!hasCards"
         />

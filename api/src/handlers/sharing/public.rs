@@ -123,6 +123,7 @@ pub(crate) async fn public_profile_for(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the authed list"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the authed list"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the authed list"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the owner's owned cards.", body = Page<CollectionEntry>),
@@ -343,6 +344,7 @@ pub async fn public_product_sets(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the authed view"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the authed view"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the authed view"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the owner's owned cards in the set, grouped by drop.", body = Page<CollectionDropGroup>),
@@ -379,6 +381,7 @@ pub async fn public_set_drops(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the authed view"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the authed view"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the authed view"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the owner's owned cards in the set, grouped by sub-type.", body = Page<CollectionSubtypeGroup>),
@@ -473,6 +476,7 @@ pub async fn public_owned_counts(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the authed list"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the authed list"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the authed list"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the owner's wanted cards.", body = Page<CollectionEntry>),
@@ -584,6 +588,7 @@ pub async fn public_wishlist_sets(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the authed view"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the authed view"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the authed view"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the owner's wanted cards in the set, grouped by drop.", body = Page<CollectionDropGroup>),
@@ -620,6 +625,7 @@ pub async fn public_wishlist_set_drops(
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the authed view"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the authed view"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the authed view"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
     ),
     responses(
         (status = 200, description = "A page of the owner's wanted cards in the set, grouped by sub-type.", body = Page<CollectionSubtypeGroup>),

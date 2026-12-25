@@ -279,7 +279,8 @@ pub fn tool() -> Tool {
              out cards it is unsure of, so the true odds can only be higher (`is_floor`); the \
              command zone is not in the library unless `sections` names it. \"legality\": the \
              verdict against the deck's format, the same shape get_deck embeds \
-             (`unknown_count` = cards with no legality data, not issues); null when the format \
+             (`unknown_count` = cards with no legality data, not issues; `rotation` = what a \
+             Standard deck loses on `rotates_on`, still legal until then); null when the format \
              is not one legality is tracked for, never \"illegal\". \"mana\": coloured pips \
              against sources per colour, judged by Frank Karsten's tables — read its caveats. \
              \"roles\": per-role counts (ramp, draw, removal, …) read off rules text (a card \

@@ -12,6 +12,7 @@ import AddToCollectionButton from '@/components/decks/AddToCollectionButton.vue'
 import DeckBracket from '@/components/decks/DeckBracket.vue'
 import DeckColorFilter from '@/components/decks/DeckColorFilter.vue'
 import DeckLegalityBanner from '@/components/decks/DeckLegalityBanner.vue'
+import DeckRotationNotice from '@/components/decks/DeckRotationNotice.vue'
 import DeckMana from '@/components/decks/DeckMana.vue'
 import DeckOverview from '@/components/decks/DeckOverview.vue'
 import DeckPricing from '@/components/decks/DeckPricing.vue'
@@ -31,6 +32,7 @@ import {
   usePublicDeckQuery,
 } from '@/composables/useDecks'
 import { usePublicDeckLegalityQuery, usePublicDeckRolesQuery } from '@/composables/useDeckAnalysis'
+import { useLeavingCards } from '@/composables/useLeavingCards'
 import { useCurrency } from '@/composables/useCurrency'
 import { useDeckCardDisplay } from '@/composables/useDeckCardDisplay'
 import { useAuthStore } from '@/stores/auth'
@@ -142,6 +144,7 @@ function copyDeckList() {
 // verdict. Null when the format isn't a legality-tracked one.
 const legalityQuery = usePublicDeckLegalityQuery(handle, deckId)
 const legality = computed(() => legalityQuery.data.value?.data ?? null)
+const { leavesStandard } = useLeavingCards(legality)
 </script>
 
 <template>
@@ -225,6 +228,11 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
           <UpdatingCue label="Checking format legality…" />
         </p>
         <DeckLegalityBanner v-else-if="legality" :legality="legality" class="col-span-full mb-4" />
+        <DeckRotationNotice
+          v-if="legality?.rotation"
+          :rotation="legality.rotation"
+          class="col-span-full mb-4"
+        />
 
         <div>
           <!-- Estimated Commander bracket, mirroring the owner view: the same server read, so a
@@ -344,6 +352,7 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
                 :game="deck.game"
                 :entry="entry"
                 :legality-status="legality?.card_statuses[entry.card.id] ?? null"
+                :leaving-standard="leavesStandard(entry.card.id)"
               >
                 <template #control>
                   <span class="text-sm font-medium tabular-nums">×{{ copies(entry) }}</span>
@@ -361,7 +370,10 @@ const legality = computed(() => legalityQuery.data.value?.data ?? null)
                 <template #badge>
                   <!-- The copy count and the format-legality breach chip (issue #557)
                     share the tile's bottom strip, as they do on the owner view. -->
-                  <DeckTileBadges :legality-status="legality?.card_statuses[entry.card.id] ?? null">
+                  <DeckTileBadges
+                    :legality-status="legality?.card_statuses[entry.card.id] ?? null"
+                    :leaving-standard="leavesStandard(entry.card.id)"
+                  >
                     <template #control>
                       <span
                         class="bg-background/90 text-foreground cursor-default rounded-md border px-1.5 py-0.5 text-xs font-medium shadow select-none tabular-nums"

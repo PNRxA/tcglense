@@ -43,6 +43,7 @@ use super::read::wishlist_query;
         ("min_copies" = Option<i32>, Query, description = "Copy-count floor, as on the wish-list list"),
         ("max_copies" = Option<i32>, Query, description = "Copy-count ceiling, as on the wish-list list"),
         ("finish" = Option<String>, Query, description = "`any`/`regular`/`foil` — the counter the copy bounds read, as on the wish-list list"),
+        ("leaving_standard" = Option<bool>, Query, description = "When `true`, only cards that leave Standard at the next announced rotation (none when no rotation is upcoming)"),
         ("format" = Option<String>, Query, description = "`text` (default, `N Name (SET) 123` per wanted finish, foil tagged ` *F*`) or `names` (de-duplicated card names)"),
     ),
     responses(

@@ -52,6 +52,7 @@ import DeckColorFilter from '@/components/decks/DeckColorFilter.vue'
 import DeckCompare from '@/components/decks/DeckCompare.vue'
 import DeckFormatField from '@/components/decks/DeckFormatField.vue'
 import DeckLegalityBanner from '@/components/decks/DeckLegalityBanner.vue'
+import DeckRotationNotice from '@/components/decks/DeckRotationNotice.vue'
 import DeckMana from '@/components/decks/DeckMana.vue'
 import DeckMatchRecord from '@/components/life/DeckMatchRecord.vue'
 import DeckOverview from '@/components/decks/DeckOverview.vue'
@@ -74,6 +75,7 @@ import SetUsernameDialog from '@/components/collection/SetUsernameDialog.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import { useDeckEditor } from '@/composables/useDeckEditor'
 import { useDeckLegalityQuery } from '@/composables/useDeckAnalysis'
+import { useLeavingCards } from '@/composables/useLeavingCards'
 import { useDeckContention } from '@/composables/useSharedCards'
 import { DECK_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
 import { deckListText } from '@/lib/deckText'
@@ -168,6 +170,7 @@ usePageMeta({ title: computed(() => deck.value?.name ?? 'Deck'), noindex: true }
 // invalidate it (see `invalidateDeckAnalysis`), so the banner tracks edits.
 const legalityQuery = useDeckLegalityQuery(game, deckId)
 const legality = computed(() => legalityQuery.data.value?.data ?? null)
+const { leavesStandard } = useLeavingCards(legality)
 
 // Copies another deck wants too (issue #762): the all-decks shared-cards read, fetched once
 // and shared across deck pages, marks each contended row "Shared".
@@ -402,6 +405,11 @@ function copyDeckList() {
           <UpdatingCue label="Checking format legality…" />
         </p>
         <DeckLegalityBanner v-else-if="legality" :legality="legality" class="col-span-full mb-4" />
+        <DeckRotationNotice
+          v-if="legality?.rotation"
+          :rotation="legality.rotation"
+          class="col-span-full mb-4"
+        />
 
         <div>
           <!-- Estimated Commander bracket — renders nothing for a deck in any other format,
@@ -643,6 +651,7 @@ function copyDeckList() {
                 :game="game"
                 :entry="entry"
                 :legality-status="legality?.card_statuses[entry.card.id] ?? null"
+                :leaving-standard="leavesStandard(entry.card.id)"
               >
                 <template #control>
                   <DeckCardControl
@@ -681,7 +690,10 @@ function copyDeckList() {
                     chip (issue #557) all share the tile's bottom strip, which keeps them
                     apart at any tile size; the banner above carries the full explanation of
                     a breach. -->
-                  <DeckTileBadges :legality-status="legality?.card_statuses[entry.card.id] ?? null">
+                  <DeckTileBadges
+                    :legality-status="legality?.card_statuses[entry.card.id] ?? null"
+                    :leaving-standard="leavesStandard(entry.card.id)"
+                  >
                     <!-- Ownership indicators, stacked directly above the deck count they
                       qualify: how many of this card you own (collection) and want (wish
                       list), each shown only when non-zero. -->

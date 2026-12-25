@@ -102,6 +102,30 @@ describe('DeckTileBadges', () => {
     expect(wrapper.findComponent(DeckOwnershipBadges).exists()).toBe(true)
   })
 
+  it('chips a card leaving Standard, unless a breach has more to say', () => {
+    const leaving = mount(DeckTileBadges, {
+      props: { leavingStandard: true },
+      slots: { control: CONTROL },
+    })
+    expect(leaving.get('span:not(.control)').text()).toBe('Leaving Standard')
+    expect(leaving.get('span:not(.control)').classes()).toContain('text-warning')
+
+    const banned = mount(DeckTileBadges, {
+      props: { leavingStandard: true, legalityStatus: 'banned' },
+      slots: { control: CONTROL },
+    })
+    expect(banned.text()).toContain('Banned')
+    expect(banned.text()).not.toContain('Leaving Standard')
+
+    // A precon's own trailing chip keeps its place beside it.
+    const precon = mount(DeckTileBadges, {
+      props: { leavingStandard: true },
+      slots: { control: CONTROL, trailing: '<span class="foil">2 foil</span>' },
+    })
+    expect(precon.text()).toContain('2 foil')
+    expect(precon.text()).toContain('Leaving Standard')
+  })
+
   it('renders no trailing chip for a legal card, and a caller-supplied one when given', () => {
     const legal = mount(DeckTileBadges, { slots: { control: CONTROL } })
     expect(legal.findAll('span')).toHaveLength(1)

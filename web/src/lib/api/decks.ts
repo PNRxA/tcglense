@@ -59,6 +59,7 @@ export type {
   DeckImportRequest,
   DeckImportResponse,
   DeckOpeningSummary,
+  DeckRotationSummary,
   DeckSection,
   DeckSnapshotDiff,
   DeckSnapshotMissingCard,

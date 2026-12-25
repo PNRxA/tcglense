@@ -15,6 +15,7 @@ import {
   collectionImportJobPath,
   collectionImportPath,
   collectionPath,
+  collectionRotationPath,
   collectionProductCountsPath,
   collectionProductEntryPath,
   collectionProductsPath,
@@ -94,6 +95,20 @@ describe('collectionPath', () => {
     expect(collectionPath('mtg', { q: 't:goblin', maxCopies: 3, finish: 'regular' })).toBe(
       '/api/collection/mtg?q=t%3Agoblin&max_copies=3&finish=regular',
     )
+  })
+
+  it('carries the leaving-Standard filter as its own param, only when it is on', () => {
+    expect(collectionPath('mtg', { q: 't:elf', minCopies: 2, leavingStandard: true })).toBe(
+      '/api/collection/mtg?q=t%3Aelf&min_copies=2&leaving_standard=true',
+    )
+    expect(collectionPath('mtg', { leavingStandard: false })).toBe('/api/collection/mtg')
+    expect(collectionSetDropsPath('mtg', 'sld', { leavingStandard: true })).toBe(
+      '/api/collection/mtg/sets/sld/drops?leaving_standard=true',
+    )
+    expect(collectionCardExportPath('mtg', { leavingStandard: true, format: 'names' })).toBe(
+      '/api/collection/mtg/cards/export?leaving_standard=true&format=names',
+    )
+    expect(collectionRotationPath('a/b')).toBe('/api/collection/a%2Fb/rotation')
   })
 
   it('keeps a zero copy bound (0 is meaningful, unlike the falsy-skipped params)', () => {

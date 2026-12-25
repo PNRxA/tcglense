@@ -80,6 +80,7 @@ const legal: DeckLegality = {
   card_statuses: {},
   unknown_count: 0,
   legal: true,
+  rotation: null,
 }
 
 function analytics(): DeckAnalytics {
@@ -149,6 +150,27 @@ describe('DeckOverview', () => {
       'Save $10.00 at cheapest printings',
     ])
     expect(wrapper.text()).toContain('Everything else.')
+    wrapper.unmount()
+  })
+
+  it('says while collapsed that cards are leaving Standard, beside the legal verdict', () => {
+    const wrapper = mountOverview({
+      legality: {
+        ...legal,
+        rotation: {
+          rotates_on: '2030-02-03',
+          sets: [{ code: 'aaa', name: 'Alpha Set' }],
+          cards: [{ card_id: 'a', name: 'Ajani', quantity: 4 }],
+          copies: 4,
+          card_ids: ['a'],
+        },
+      },
+    })
+    const chips = wrapper.findAll('ul li').map((li) => li.text())
+    expect(chips.slice(0, 2)).toEqual([
+      'Legal in Commander',
+      '1 card leaves Standard on Feb 3, 2030',
+    ])
     wrapper.unmount()
   })
 

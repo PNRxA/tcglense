@@ -10,6 +10,7 @@ import {
   getCollectionProducts,
   getCollectionProductSets,
   getCollectionProductSummary,
+  getCollectionRotation,
   getCollectionSetDrops,
   getCollectionSets,
   getCollectionSetSubtypes,
@@ -18,7 +19,13 @@ import {
   setCollectionEntry,
   setCollectionProductEntry,
 } from '@/lib/api'
-import type { CollectionMovers, CollectionValueChange, MoverMinPrice, MoverWindow } from '@/lib/api'
+import type {
+  CollectionMovers,
+  CollectionRotation,
+  CollectionValueChange,
+  MoverMinPrice,
+  MoverWindow,
+} from '@/lib/api'
 import { makeHoldingQueries, type SetHoldingVars } from '@/composables/holdingQueries'
 import {
   makeProductHoldingQueries,
@@ -157,4 +164,15 @@ export function useCollectionValueChangeQuery(
     enabled: opts.enabled,
   }
   return useAuthedQuery<CollectionValueChange>(options)
+}
+
+/** What the user owns that is about to leave Standard: the landing's rotation banner. `null`
+ * when the server has nothing to warn about. Invalidated with the other collection analytics
+ * after any holdings write. */
+export function useCollectionRotationQuery(game: Ref<string>) {
+  const options = {
+    queryKey: ['collection-rotation', game],
+    queryFn: (token: string) => getCollectionRotation(token, game.value),
+  }
+  return useAuthedQuery<{ data: CollectionRotation | null }>(options)
 }

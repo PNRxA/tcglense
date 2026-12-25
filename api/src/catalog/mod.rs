@@ -15,6 +15,7 @@ pub mod ingest_state;
 pub mod keywords;
 pub mod precon_values;
 pub mod releases;
+pub(crate) mod rotation;
 pub mod rules;
 pub mod sealed_exclusives;
 pub mod sld_product_dates;

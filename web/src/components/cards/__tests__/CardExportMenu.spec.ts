@@ -126,6 +126,21 @@ describe('CardExportMenu', () => {
     )
   })
 
+  it('carries the leaving-Standard filter into the holdings export only', async () => {
+    const held = mountMenu({ list: 'collection', leavingStandard: true })
+    await pick(held, 'Card list')
+    expect(exportCollectionCards).toHaveBeenCalledWith(
+      'tok',
+      'mtg',
+      expect.objectContaining({ leavingStandard: true }),
+    )
+    held.unmount()
+
+    const catalog = mountMenu({ leavingStandard: true })
+    await pick(catalog, 'Card list')
+    expect(exportCards.mock.calls[0]![1]).not.toHaveProperty('leavingStandard')
+  })
+
   it('never sends the copy filter on a catalog export', async () => {
     // No `list`: this is the public catalog search, which has no held counts to bound —
     // the endpoint doesn't take these params at all.

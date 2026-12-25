@@ -28,6 +28,7 @@ fn params(page: Option<u64>, page_size: Option<u64>) -> ListParams {
         min_copies: None,
         max_copies: None,
         finish: None,
+        leaving_standard: None,
     }
 }
 

@@ -155,6 +155,7 @@ function deck(id: number, name: string): Deck {
     color_identity: [],
     commanders: [],
     value_usd: null,
+    rotation: null,
     created_at: '',
     updated_at: '',
   }

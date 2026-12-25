@@ -236,16 +236,23 @@ pub(super) fn legality(
     if fmt.is_empty() || !fmt.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(invalid("format", value, "unknown format"));
     }
+    Ok(cond_one(legality_in(dialect, &fmt, statuses)))
+}
+
+/// Whether the stored `legalities` give `fmt` (a bare lower-case format key) one of
+/// `statuses`. `pub(crate)`: the rotation predicate ([`crate::catalog::rotation`]) is two of
+/// these, so it reads the column the way the `legal:` leaf does.
+pub(crate) fn legality_in(dialect: Dialect, fmt: &str, statuses: &[&str]) -> SimpleExpr {
     let placeholders = vec!["?"; statuses.len()].join(", ");
     let sql = format!("{} IN ({placeholders})", dialect.legality_status_expr());
     // The status-expr's key `?` is the first placeholder, so its value leads the
     // bind vec — the `?`→`$N` renumber preserves that position.
     let mut vals: Vec<String> = Vec::with_capacity(statuses.len() + 1);
-    vals.push(dialect.legality_key(&fmt));
+    vals.push(dialect.legality_key(fmt));
     for s in statuses {
         vals.push((*s).to_string());
     }
-    Ok(raw_vals(dialect, sql, vals))
+    cust_vals(dialect, sql, vals)
 }
 
 /// `has:` presence filters over columns that carry optional print detail.

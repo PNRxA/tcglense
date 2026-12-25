@@ -7,6 +7,7 @@ import type {
   DeckSuggestions,
 } from '@/lib/api'
 import { colourFilterLabel, formatFilterLabel } from '@/lib/deckSuggestions'
+import { rotationChipLabel, rotationHeadline, summarizeDeckRotation } from '@/lib/rotation'
 
 // The deck page's collapsed **overview strip** (`components/decks/DeckOverview.vue`): one
 // chip per analysis panel, worded so a reader who never expands the page still gets the
@@ -61,6 +62,21 @@ export function legalityGlance(legality: DeckLegality): Glance {
     }
   }
   return { key: 'legality', label: `Legal in ${legality.format_label}`, tone: 'success' }
+}
+
+/**
+ * The cards about to leave Standard, beside the verdict and not part of it: a legal deck keeps
+ * its success chip and gets this one too. `null` when no rotation touches the deck.
+ */
+export function rotationGlance(legality: DeckLegality): Glance | null {
+  if (!legality.rotation) return null
+  const rotation = summarizeDeckRotation(legality.rotation)
+  return {
+    key: 'rotation',
+    label: rotationChipLabel(rotation),
+    tone: 'warning',
+    title: rotationHeadline(rotation),
+  }
 }
 
 /** The estimated Commander bracket: the rung and its name. */

@@ -13,6 +13,7 @@ import {
 import DeckIdentity from '@/components/decks/DeckIdentity.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import type { Deck, DeckFolder } from '@/lib/api'
+import { rotationChipLabel, rotationHeadline } from '@/lib/rotation'
 
 // One deck in the game's deck list: a link to the builder plus a "…" menu to move it
 // between folders or delete it. The parent owns the mutations (so the menu just emits).
@@ -43,6 +44,13 @@ const value = computed(() => money.formatUsd(props.deck.value_usd))
         {{ deck.card_count }} card{{ deck.card_count === 1 ? '' : 's' }}
         <span v-if="deck.format"> · {{ deck.format }}</span>
         <span v-if="value" class="tabular-nums"> · {{ value }}</span>
+      </p>
+      <p
+        v-if="deck.rotation"
+        class="bg-warning/15 text-warning mt-2 w-fit rounded-md px-1.5 py-0.5 text-xs font-medium"
+        :title="rotationHeadline(deck.rotation)"
+      >
+        {{ rotationChipLabel(deck.rotation) }}
       </p>
     </RouterLink>
 

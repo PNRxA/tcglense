@@ -106,6 +106,7 @@ function deck(id: number, name: string, card_count = 60): Deck {
     color_identity: null,
     commanders: [],
     value_usd: null,
+    rotation: null,
     created_at: '',
     updated_at: '',
   }

@@ -31,7 +31,11 @@ import { DECK_ISSUE_TEXT_CLASS, deckIssueLabel } from '@/lib/legality'
 //     pointer events on it would hand a rectangle of bare artwork to a div at `z-20` —
 //     over the tile's stretched link, which is what makes the whole card clickable. Only
 //     the chips themselves take events back (`[&>*]`), never the slack around them.
-defineProps<{ legalityStatus?: DeckIssueStatus | null }>()
+defineProps<{
+  legalityStatus?: DeckIssueStatus | null
+  /** The card is about to leave Standard. A breach says more, so it wins the chip. */
+  leavingStandard?: boolean
+}>()
 </script>
 
 <template>
@@ -54,5 +58,12 @@ defineProps<{ legalityStatus?: DeckIssueStatus | null }>()
         {{ deckIssueLabel(legalityStatus) }}
       </span>
     </slot>
+    <!-- Outside the slot, so a precon's "N foil" chip sits beside it and doesn't replace it. -->
+    <span
+      v-if="leavingStandard && !legalityStatus"
+      class="bg-background/90 text-warning max-w-full truncate rounded-md border px-1.5 py-0.5 text-xs font-medium shadow select-none"
+    >
+      Leaving Standard
+    </span>
   </div>
 </template>

@@ -74,6 +74,7 @@ pub(crate) mod odds;
 pub(crate) mod pricing;
 pub(crate) mod read;
 pub(crate) mod roles;
+pub(crate) mod rotation;
 pub(crate) mod rules;
 pub(super) mod signals;
 pub(crate) mod stats;
