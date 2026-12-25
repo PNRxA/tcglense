@@ -20,6 +20,7 @@ const props = defineProps<{
   valueChange?: CollectionValueChange
   valueChangePending?: boolean
   movers?: boolean
+  moversPending?: boolean
   buildable?: boolean
 }>()
 const changeWindow = defineModel<MoverWindow>('changeWindow')
@@ -88,7 +89,12 @@ const start = wishlist
   </div>
   <!-- Empty on a surface with no insights, where the margins collapse into one. -->
   <div v-if="overviewPending || hasAnyHoldings" class="mb-8">
-    <HoldingInsights :landing="landing" :movers="movers" :buildable="buildable" />
+    <HoldingInsights
+      :landing="landing"
+      :movers="movers"
+      :movers-pending="moversPending"
+      :buildable="buildable"
+    />
   </div>
 
   <div v-if="firstRun" class="bg-card rounded-xl border px-6 py-12 text-center shadow-sm">

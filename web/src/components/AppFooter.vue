@@ -22,7 +22,7 @@ const version = import.meta.env.VITE_APP_VERSION
 // the pure `publicNavItems()` and not `useNav()` — the composable reads `useGamesQuery`,
 // which would cost this component its "fully static" promise; the footer lists the
 // all-games landings only and never expands per game. `publicNavItems()` also decides what
-// belongs here: account-gated items (Scan) are out, and so are the bare top-bar links —
+// belongs here: account-gated items (none today) are out, and so are the bare top-bar links —
 // which is why the API reference stays below in Project rather than moving up.
 const productItems = publicNavItems()
 

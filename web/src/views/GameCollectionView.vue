@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import PriceChart from '@/components/cards/PriceChart.vue'
 import CollectionImportControls from '@/components/collection/CollectionImportControls.vue'
@@ -42,7 +42,7 @@ const landing = useHoldingsLanding(props, {
   basePath: '/collection',
   withBulk: true,
 })
-const { game: gameId, hasAnyHoldings } = landing
+const { game: gameId, hasAnyHoldings, openInsight } = landing
 
 const gameName = useGameName(gameId)
 const auth = useAuthStore()
@@ -70,6 +70,18 @@ const valueChange = computed(() => valueChangeQuery.data.value)
 const visibility = useCollectionVisibilityQuery(gameId)
 const showValueChart = computed(() => visibility.data.value?.show_value_chart ?? true)
 const showMovers = computed(() => visibility.data.value?.show_movers ?? true)
+// The movers are a rate-limited read, so an open panel waits for the prefs' first answer, or their
+// first failure, which falls back to showing it. Hiding them also forgets that they were open.
+const moversPending = computed(
+  () => visibility.isPending.value && visibility.failureCount.value === 0,
+)
+watch(
+  showMovers,
+  (shown) => {
+    if (!shown && openInsight.value === 'movers') openInsight.value = ''
+  },
+  { immediate: true },
+)
 // Whether the value chart is open, remembered per device. It starts closed: open, it
 // pushes the holdings down the page, and its history is a rate-limited analytics read that a closed
 // chart never makes.
@@ -124,6 +136,7 @@ function fetchValueHistory(range: PriceRange) {
         :chart-open="showValueChart && chartOpen === 'open'"
         :landing="landing"
         :movers="showMovers"
+        :movers-pending="moversPending"
         buildable
         :value-change="valueChange"
         :value-change-pending="valueChangeQuery.isPending.value"

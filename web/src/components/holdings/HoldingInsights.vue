@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ChartPie, ChevronDown, Layers, TrendingUp } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import CollectionMovers from '@/components/collection/CollectionMovers.vue'
@@ -23,6 +23,8 @@ const props = defineProps<{
   landing: HoldingsLandingState
   /** Offer the owner's biggest price moves. */
   movers?: boolean
+  /** Whether `movers` is still a guess: the row waits, and the movers stay closed and unread. */
+  moversPending?: boolean
   /** Offer the precons ranked by how much of each the owner holds. */
   buildable?: boolean
 }>()
@@ -71,10 +73,13 @@ const sections = computed(() =>
     })),
 )
 const single = computed(() => sections.value.length === 1)
-// A remembered section this surface no longer offers (movers hidden in the settings) is closed.
-const active = computed(
-  () => sections.value.find((section) => section.key === openInsight.value)?.key ?? null,
-)
+// Until it is known which sections there are, the row is a placeholder.
+const rowPending = computed(() => pending.value || !!props.moversPending)
+// A remembered section this surface doesn't offer (movers hidden in the settings) is closed.
+const active = computed(() => {
+  if (openInsight.value === 'movers' && props.moversPending) return null
+  return sections.value.find((section) => section.key === openInsight.value)?.key ?? null
+})
 function toggle(key: HoldingInsight) {
   openInsight.value = active.value === key ? '' : key
 }
@@ -99,17 +104,20 @@ watch(
   },
   { immediate: true },
 )
-// Once the value card above has its height, bring the section into view.
+// Once the value card above has its height, bring the section into view. With the summaries cached
+// that is on mount, while the router is still about to scroll the new page to its top: it does so
+// in microtasks after the navigation, so a timer always comes after it.
+let scrollTimer: ReturnType<typeof setTimeout> | undefined
 watch(
   () => arriving.value && !pending.value,
-  async (ready) => {
+  (ready) => {
     if (!ready) return
     arriving.value = false
-    await nextTick()
-    card.value?.scrollIntoView?.({ block: 'start' })
+    scrollTimer = setTimeout(() => card.value?.scrollIntoView?.({ block: 'start' }))
   },
   { immediate: true, flush: 'post' },
 )
+onBeforeUnmount(() => clearTimeout(scrollTimer))
 </script>
 
 <template>
@@ -120,7 +128,7 @@ watch(
     :aria-label="countNoun === 'wanted' ? 'Wish list insights' : 'Collection insights'"
   >
     <!-- Shaped like the row, so nothing below moves when the summaries land. -->
-    <div v-if="pending" class="flex h-11 items-center px-4" aria-hidden="true">
+    <div v-if="rowPending" class="flex h-11 items-center px-4" aria-hidden="true">
       <Skeleton class="h-4 w-full max-w-md" />
     </div>
     <!-- No class here or on the buttons' boxes may depend on what is open: that is what keeps the

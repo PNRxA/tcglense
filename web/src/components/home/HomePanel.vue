@@ -5,7 +5,7 @@ import { RouterLink, type RouteLocationRaw } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
-// One block of the signed-in Home: a titled card whose loading and error states stand in for its
+// One block of Home, signed in or out: a titled card whose loading and error states stand in for its
 // body, so every block looks the same while it waits and fails on its own. `rows` shapes the
 // skeleton like the list to come; the `loading` slot replaces it where a list is the wrong shape.
 withDefaults(

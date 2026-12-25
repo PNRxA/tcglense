@@ -58,10 +58,10 @@ const mover = (id: string, change_usd: string) => ({
   change_usd,
   change_pct: 1,
 })
-const trends = (gainers: object[], losers: object[]) => ({
+const trends = (gainers: object[], losers: object[], baseline: string | null = '2026-12-18') => ({
   window: 'week',
   min_price_usd: '1.00',
-  singles: { gainers, losers },
+  singles: { baseline, gainers, losers },
   sealed: { gainers: [], losers: [] },
 })
 const set = (code: string, released_at: string, over: object = {}) => ({
@@ -173,6 +173,17 @@ describe('HomeLanding hero', () => {
 })
 
 describe('HomeLanding live panels', () => {
+  it('tells a young price history from a week in which nothing moved', async () => {
+    mocks.getMarketTrends.mockResolvedValue(trends([], [], null))
+    const young = panel(await mountHome(), 'Biggest price movers')
+    expect(young.text()).toContain('Not enough price history for this window yet.')
+    expect(young.text()).not.toContain('No price has moved')
+    mocks.getMarketTrends.mockResolvedValue(trends([], []))
+    const still = panel(await mountHome(), 'Biggest price movers')
+    expect(still.text()).toContain('No price has moved in the last 7 days.')
+    expect(still.text()).not.toContain('Not enough price history')
+  })
+
   it('shows the market’s movers, four a side, and links the trends page', async () => {
     mocks.getMarketTrends.mockResolvedValue(
       trends(

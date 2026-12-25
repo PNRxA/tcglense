@@ -186,7 +186,7 @@ TCGLense exposes a **public HTTP API**. Two surfaces:
 (machine-readable — import into Postman/Insomnia/codegen; a public, CDN-cacheable read
 in the public router group). The SPA renders it as an interactive Scalar "try it out"
 reference at the `/docs` route (`DocsView.vue`, `@scalar/api-reference`) — a branded
-page linked from the homepage, top nav, and footer, and listed in the sitemap. Each
+page linked from the sidebar and the footer, and listed in the sitemap. Each
 operation carries a short `summary` (the sidebar title) plus the fuller `description`;
 keep both when adding an endpoint.
 

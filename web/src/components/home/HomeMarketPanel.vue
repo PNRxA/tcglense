@@ -19,6 +19,8 @@ const query = useMarketTrendsQuery(
   ref<TrendMinPrice>(DEFAULT_MOVER_MIN_PRICE),
 )
 const gainers = computed(() => query.data.value?.singles.gainers.slice(0, SHOWN) ?? [])
+// Nothing captured far enough back to compare with, which is not the same as nothing moving.
+const noHistory = computed(() => query.data.value?.singles.baseline === null)
 const losers = computed(() => query.data.value?.singles.losers.slice(0, SHOWN) ?? [])
 </script>
 
@@ -46,6 +48,9 @@ const losers = computed(() => query.data.value?.singles.losers.slice(0, SHOWN) ?
         class="md:grid-cols-2 max-md:[&_li:nth-child(n+4)]:hidden"
       />
     </template>
+    <p v-else-if="noHistory" class="text-muted-foreground py-6 text-sm">
+      Not enough price history for this window yet. Prices are captured once a day.
+    </p>
     <p v-else class="text-muted-foreground py-6 text-sm">
       No price has moved in the last 7 days. Prices are captured once a day.
     </p>
