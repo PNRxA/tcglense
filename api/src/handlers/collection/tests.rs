@@ -904,6 +904,53 @@ fn build_collection_sets_aggregates_dresses_and_orders() {
     assert_eq!(out[1].owned_bulk_value_usd, None); // nothing priced -> null bulk too
 }
 
+/// `owned_cards` counts grid rows, the unit `card_count` is in: a base and its folded foil-★ held
+/// together are one card, so a set with another card missing never reads as complete. Copies and
+/// value still count the ★.
+#[test]
+fn build_collection_sets_counts_a_folded_star_as_its_base() {
+    let ts = "2024-01-01T00:00:00Z"
+        .parse::<sea_orm::prelude::DateTimeUtc>()
+        .unwrap();
+    let held = |card_id: i32, folded_onto_id: Option<i32>, usd: Option<&str>| {
+        let mut c = seed_card(card_id, "Card", "Creature", usd);
+        c.set_code = "aaa".into();
+        c.folded_onto_id = folded_onto_id;
+        let item = collection_item::Model {
+            id: card_id,
+            user_id: 1,
+            game: "mtg".into(),
+            card_id,
+            quantity: 1,
+            foil_quantity: 0,
+            created_at: ts,
+            updated_at: ts,
+        };
+        (item, Some(c))
+    };
+    // Three stored objects: base 1, its ★ 2, and base 3 (never held) — a grid of two.
+    let tile = |rows: Vec<(collection_item::Model, Option<card::Model>)>| {
+        let set = card_set::Model {
+            card_count: 3,
+            ..crate::test_support::card_set_model("aaa")
+        };
+        let folded = [("aaa".to_string(), 1)].into_iter().collect();
+        build_collection_sets("mtg", rows, vec![set], &folded, BULK_THRESHOLD_CENTS).remove(0)
+    };
+
+    let both = tile(vec![
+        held(1, None, Some("2.00")),
+        held(2, Some(1), Some("5.00")),
+    ]);
+    assert_eq!((both.owned_cards, both.card_count), (1, 2));
+    assert_eq!(both.owned_copies, 2);
+    assert_eq!(both.owned_value_usd.as_deref(), Some("7.00"));
+
+    let star = tile(vec![held(2, Some(1), Some("5.00"))]);
+    assert_eq!((star.owned_cards, star.owned_copies), (1, 1));
+    assert_eq!(star.owned_value_usd.as_deref(), Some("5.00"));
+}
+
 /// The per-set bulk value is the value of just the finishes priced under $1, judged per
 /// finish — a card whose regular printing is bulk but whose foil isn't contributes only
 /// its regular copies to the bulk figure (and vice-versa).

@@ -34,8 +34,8 @@ use crate::entities::prelude::Card;
 use crate::entities::{binder, binder_reservation, card};
 use crate::error::AppError;
 use crate::extract::Path;
-use crate::handlers::collection::grid_id;
 use crate::handlers::shared::require_game;
+use crate::scryfall::grid_id;
 use crate::state::AppState;
 
 use super::allocation::FinishKey;

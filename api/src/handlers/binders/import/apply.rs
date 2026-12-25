@@ -13,7 +13,7 @@ use sea_orm::{
 use crate::entities::prelude::{BinderCard, BinderReservation, CollectionItem};
 use crate::entities::{binder, binder_card, binder_reservation, card, collection_item};
 use crate::error::AppError;
-use crate::handlers::collection::grid_id;
+use crate::scryfall::grid_id;
 
 use super::super::allocation::{
     FinishKey, NOT_IN_COLLECTION, allocated_counts, allocated_rows, lock_collection_rows,

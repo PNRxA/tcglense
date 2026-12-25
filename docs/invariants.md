@@ -1650,9 +1650,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   etched** — etched is a price, not a holding, so an etched-only printing is unpriced); an
   unpriced printing adds nothing and is counted (`unpriced`), never valued at zero; the
   value is `null` when none is priced. The count is the **enumeration** — the rows the value
-  sums over — never `card_count − owned_cards` (the provider's stored count includes printings
-  the catalog doesn't list, and a held base *and* its held ★ are two owned rows but one grid
-  row), so the two can differ slightly; don't clamp one to the other. The fold, sort and page
+  sums over — never `card_count − owned_cards` (the provider's stored count can include
+  printings the catalog doesn't list), so the two can differ slightly; don't clamp one to the other. The fold, sort and page
   run in Rust over two bounded, bound-parameter queries (one set is bounded; sorting by the
   same cents the total sums keeps the order and the figure one number); the `sets` rows read
   two queries for the page's sets together, never one per set and never the analytics cache.
@@ -4333,7 +4332,11 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
   the release calendar's nested set in `handlers::catalog::releases`, and the
   collection/wish-list/public tiles via `build_collection_sets`), **floored at zero**
   because a `card_sets` row lagging the cards it counts must publish a stale number, never a
-  negative. And a new `cards` column that isn't provider data must be denied in **both** halves
+  negative. The tiles' numerator counts in the same unit: `build_collection_sets`' `owned_cards`
+  (and the MCP `held_cards`) is the **distinct grid rows** held, `scryfall::grid_id` =
+  `COALESCE(folded_onto_id, id)` — one per holding row would call a set complete while a card is
+  still missing, whenever a base and its ★ are both held (`owned_copies`, the values and the
+  summary's `unique_cards` stay per holding). And a new `cards` column that isn't provider data must be denied in **both** halves
   of `ingest::flush_cards` — the
   `update_columns` list *and* `upsert_changed_guard` — or every sync wipes it and mass-bumps
   `updated_at`, the cursor the price-alert narrowing reads.

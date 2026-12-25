@@ -17,9 +17,9 @@ use crate::entities::prelude::{BinderCard, Card};
 use crate::entities::{binder, binder_card, card, collection_item};
 use crate::error::AppError;
 use crate::extract::{JsonBody, Path};
-use crate::handlers::collection::grid_id;
 use crate::handlers::shared::holdings_adjust::apply_delta_in;
 use crate::handlers::shared::{HoldingDelta, require_game};
+use crate::scryfall::grid_id;
 use crate::state::AppState;
 
 use super::allocation::{

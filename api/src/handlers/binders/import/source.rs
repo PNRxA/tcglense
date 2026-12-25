@@ -12,8 +12,9 @@ use crate::entities::card;
 use crate::entities::prelude::Card;
 use crate::error::AppError;
 use crate::handlers::catalog::cached_product_card_index;
-use crate::handlers::collection::{grid_id, set_grid_query};
+use crate::handlers::collection::set_grid_query;
 use crate::handlers::shared::{load_product, load_set};
+use crate::scryfall::grid_id;
 use crate::state::AppState;
 
 use super::BinderImportSource;
