@@ -34,7 +34,7 @@ const topLine = computed(() => {
           {{ group.label }}
           <span class="tabular-nums normal-case">· {{ decksText(group.total) }}</span>
         </h3>
-        <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
           <li
             v-for="tile in group.tiles"
             :key="tile.key"

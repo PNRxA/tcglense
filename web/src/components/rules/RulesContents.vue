@@ -5,13 +5,14 @@ import { rulePath } from '@/lib/rules'
 
 // The table of contents: the nine sections, each linking to its own page and listing its
 // three-digit rules. A `nav` landmark — it is the document's navigation, the way a printed
-// rulebook's contents page is.
+// rulebook's contents page is — set in as many columns as fit, because the sections run from
+// five rules to over thirty and rows of a grid would leave holes.
 defineProps<{ sections: RulesSection[]; game: string }>()
 </script>
 
 <template>
-  <nav aria-label="Rules contents" class="grid gap-x-10 gap-y-8 md:grid-cols-2">
-    <section v-for="section in sections" :key="section.number" class="min-w-0">
+  <nav aria-label="Rules contents" class="columns-[19rem] gap-x-10">
+    <section v-for="section in sections" :key="section.number" class="mb-8 break-inside-avoid">
       <h2 class="text-lg font-semibold">
         <RouterLink :to="rulePath(game, section.number)" class="hover:text-primary">
           <span class="text-muted-foreground mr-1.5 tabular-nums">{{ section.number }}.</span>

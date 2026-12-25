@@ -37,7 +37,7 @@ const missing = computed(() => (pie.value?.missing_tags ?? []).map(humanise).joi
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="page">
       <template v-if="pie?.available" #actions>
         <SegmentedToggle v-model="reading" :options="PIE_READINGS" label="Colour pie reading" />

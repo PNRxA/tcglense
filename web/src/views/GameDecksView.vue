@@ -238,7 +238,7 @@ function removeFolder(folderId: number, name: string) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <!-- Signed-out: prompt in place rather than bouncing to /login. -->
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"
@@ -276,9 +276,7 @@ function removeFolder(folderId: number, name: string) {
     </div>
 
     <template v-else>
-      <header
-        class="mb-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
-      >
+      <header class="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-2xl font-semibold tracking-tight">{{ gameName }} decks</h1>
           <p class="text-muted-foreground text-sm">
@@ -300,55 +298,9 @@ function removeFolder(folderId: number, name: string) {
         </div>
         <!-- Wrap on narrow screens so the action buttons never run off-screen. -->
         <div class="flex flex-wrap gap-2">
-          <!-- Re-order the shelf (recency / name / price) — client-side, the list is
-               unpaginated. -->
-          <CardSortMenu v-if="decks.length > 1" v-model="deckSort" :options="DECK_SORT_OPTIONS" />
-          <!-- Cards needed across all decks vs the collection (issue #499). -->
-          <RouterLink
-            v-if="decks.length"
-            :class="buttonVariants({ variant: 'outline' })"
-            :to="`/decks/${game}/needed`"
-          >
-            <ShoppingCart class="size-4" /> Cards needed
-          </RouterLink>
-          <!-- Cards you own that two or more decks run in more copies than you hold (#762). -->
-          <RouterLink
-            v-if="decks.length > 1"
-            :class="buttonVariants({ variant: 'outline' })"
-            :to="`/decks/${game}/shared`"
-          >
-            <ArrowLeftRight class="size-4" /> Shared cards
-          </RouterLink>
-          <!-- The published decklists, beside your own (they're catalog data, not yours). -->
-          <RouterLink
-            :class="buttonVariants({ variant: 'outline' })"
-            :to="`/decks/${game}/precons`"
-          >
-            <Boxes class="size-4" /> Preconstructed
-          </RouterLink>
-          <DeckImportDialog :game="game" />
-          <Dialog v-model:open="folderOpen">
-            <DialogTrigger as-child>
-              <Button variant="outline"><FolderPlus class="size-4" /> New folder</Button>
-            </DialogTrigger>
-            <DialogContent
-              class="bg-background w-[min(92vw,24rem)] rounded-xl border p-6 shadow-xl"
-            >
-              <DialogTitle>New folder</DialogTitle>
-              <DialogDescription>Group your decks under a named folder.</DialogDescription>
-              <form class="mt-2 space-y-3" @submit.prevent="submitCreateFolder">
-                <Input v-model="newFolderName" placeholder="Folder name" autofocus />
-                <div class="flex justify-end gap-2">
-                  <DialogClose :class="buttonVariants({ variant: 'ghost' })">Cancel</DialogClose>
-                  <Button type="submit" :disabled="!newFolderName.trim()">Create</Button>
-                </div>
-              </form>
-            </DialogContent>
-          </Dialog>
-
           <Dialog v-model:open="createOpen">
             <DialogTrigger as-child>
-              <Button><Plus class="size-4" /> New deck</Button>
+              <Button size="sm" class="max-md:h-11"><Plus class="size-4" /> New deck</Button>
             </DialogTrigger>
             <DialogContent
               class="bg-background w-[min(92vw,24rem)] rounded-xl border p-6 shadow-xl"
@@ -395,6 +347,54 @@ function removeFolder(folderId: number, name: string) {
               </form>
             </DialogContent>
           </Dialog>
+          <DeckImportDialog :game="game" />
+          <Dialog v-model:open="folderOpen">
+            <DialogTrigger as-child>
+              <Button variant="outline" size="sm" class="max-md:h-11"
+                ><FolderPlus class="size-4" /> New folder</Button
+              >
+            </DialogTrigger>
+            <DialogContent
+              class="bg-background w-[min(92vw,24rem)] rounded-xl border p-6 shadow-xl"
+            >
+              <DialogTitle>New folder</DialogTitle>
+              <DialogDescription>Group your decks under a named folder.</DialogDescription>
+              <form class="mt-2 space-y-3" @submit.prevent="submitCreateFolder">
+                <Input v-model="newFolderName" placeholder="Folder name" autofocus />
+                <div class="flex justify-end gap-2">
+                  <DialogClose :class="buttonVariants({ variant: 'ghost' })">Cancel</DialogClose>
+                  <Button type="submit" :disabled="!newFolderName.trim()">Create</Button>
+                </div>
+              </form>
+            </DialogContent>
+          </Dialog>
+          <!-- Cards needed across all decks vs the collection (issue #499). -->
+          <RouterLink
+            v-if="decks.length"
+            :class="[buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:h-11']"
+            :to="`/decks/${game}/needed`"
+          >
+            <ShoppingCart class="size-4" /> Cards needed
+          </RouterLink>
+          <!-- Cards you own that two or more decks run in more copies than you hold (#762). -->
+          <RouterLink
+            v-if="decks.length > 1"
+            :class="[buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:h-11']"
+            :to="`/decks/${game}/shared`"
+          >
+            <ArrowLeftRight class="size-4" /> Shared cards
+          </RouterLink>
+          <!-- The published decklists, beside your own (they're catalog data, not yours). From
+               md the sidebar lists them right there, so this one is the phone's. -->
+          <RouterLink
+            :class="[buttonVariants({ variant: 'outline', size: 'sm' }), 'h-11 md:hidden']"
+            :to="`/decks/${game}/precons`"
+          >
+            <Boxes class="size-4" /> Preconstructed
+          </RouterLink>
+          <!-- Re-order the shelf (recency / name / price) — client-side, the list is
+               unpaginated. -->
+          <CardSortMenu v-if="decks.length > 1" v-model="deckSort" :options="DECK_SORT_OPTIONS" />
         </div>
       </header>
 
@@ -430,7 +430,7 @@ function removeFolder(folderId: number, name: string) {
           <p v-if="decksInFolder(folder.id).length === 0" class="text-muted-foreground text-sm">
             No decks in this folder yet.
           </p>
-          <div v-else class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div v-else class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             <DeckTile
               v-for="deck in decksInFolder(folder.id)"
               :key="deck.id"
@@ -445,7 +445,7 @@ function removeFolder(folderId: number, name: string) {
 
         <section v-if="looseDecks.length">
           <h2 v-if="folders.length" class="mb-2 border-b pb-1 font-medium">Ungrouped</h2>
-          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             <DeckTile
               v-for="deck in looseDecks"
               :key="deck.id"

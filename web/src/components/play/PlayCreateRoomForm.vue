@@ -90,8 +90,8 @@ function submit() {
       <Input id="play-room-label" v-model="label" maxlength="60" placeholder="Thursday pod" />
     </div>
 
-    <div class="grid gap-4 sm:grid-cols-3">
-      <div class="space-y-2">
+    <div class="grid grid-cols-2 gap-4 xl:grid-cols-3">
+      <div class="col-span-2 space-y-2 xl:col-span-1">
         <Label for="play-room-format">Format</Label>
         <Select v-model="formatSelection">
           <SelectTrigger id="play-room-format" class="w-full" aria-label="Format">

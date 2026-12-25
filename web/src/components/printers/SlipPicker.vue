@@ -51,7 +51,7 @@ const TILE =
       </p>
     </div>
 
-    <div v-if="catalog.isPending.value" class="grid gap-2 sm:grid-cols-2">
+    <div v-if="catalog.isPending.value" class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
       <Skeleton v-for="n in 6" :key="n" class="h-[4.5rem] w-full rounded-lg" />
     </div>
 
@@ -59,7 +59,7 @@ const TILE =
       Couldn't load the tabletop slips. Reload the page to try again.
     </p>
 
-    <ul v-else class="grid gap-2 sm:grid-cols-2">
+    <ul v-else class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
       <li v-for="helper in helpers" :key="helper.id">
         <button type="button" :class="TILE" @click="openHelper(helper)">
           <component

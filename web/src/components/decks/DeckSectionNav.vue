@@ -85,6 +85,21 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', updateActiveSection)
 })
 
+// Keep the current category in sight when the strip is wider than the page. The list's own
+// `scrollLeft`, never `scrollIntoView`, which would fight the page scroll that moved it.
+const strip = ref<HTMLElement | null>(null)
+watch(
+  activeSectionId,
+  () => {
+    const list = strip.value
+    const link = list?.querySelector<HTMLElement>('[aria-current]')
+    if (!list || !link) return
+    const offset = link.getBoundingClientRect().left - list.getBoundingClientRect().left
+    list.scrollLeft += offset - (list.clientWidth - link.offsetWidth) / 2
+  },
+  { flush: 'post' },
+)
+
 watch(
   () => props.items,
   async (items) => {
@@ -99,18 +114,18 @@ watch(
 </script>
 
 <template>
-  <!-- `contents` makes each responsive treatment a direct child of the page's section grid.
-       The mobile picker can therefore stick for the full height of the section list, while the
-       desktop aside occupies the grid's narrow first column. -->
+  <!-- `contents` makes each responsive treatment a direct child of the page's section list, so
+       either one can stick for the list's full height. A strip rather than a side column: the
+       app's sidebar is already the column of links on the left, and the cards want the width. -->
   <div class="contents">
     <nav
       aria-label="Deck categories"
-      class="bg-background/95 sticky top-0 z-30 -mx-4 mb-4 border-y px-4 py-2 backdrop-blur xl:hidden"
+      class="bg-background/95 sticky top-0 z-30 -mx-4 mb-4 border-y px-4 py-2 backdrop-blur lg:hidden"
     >
       <label class="flex items-center gap-3">
         <span class="shrink-0 text-sm font-medium">Category</span>
         <select
-          class="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 min-w-0 flex-1 rounded-md border px-3 text-sm outline-none focus-visible:ring-3"
+          class="border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-11 min-w-0 flex-1 rounded-md border px-3 text-sm outline-none focus-visible:ring-3 md:h-9"
           aria-label="Jump to a deck category"
           :value="activeSectionId ?? undefined"
           @change="onMobileChange"
@@ -122,33 +137,30 @@ watch(
       </label>
     </nav>
 
-    <aside class="hidden xl:block">
-      <nav
-        aria-label="Deck categories"
-        class="sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto rounded-lg border p-2"
-      >
-        <p class="text-muted-foreground px-2 pt-1 pb-2 text-xs font-medium tracking-wide uppercase">
-          Categories
-        </p>
-        <ul class="space-y-0.5">
-          <li v-for="item in items" :key="item.id">
-            <a
-              :href="`#${deckSectionTargetId(item.id)}`"
-              class="hover:bg-muted hover:text-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors"
-              :class="
-                item.id === activeSectionId
-                  ? 'bg-accent text-accent-foreground font-medium'
-                  : 'text-muted-foreground'
-              "
-              :aria-current="item.id === activeSectionId ? 'location' : undefined"
-              @click.prevent="jumpTo(item.id)"
-            >
-              <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
-              <span class="shrink-0 text-xs tabular-nums">{{ item.count }}</span>
-            </a>
-          </li>
-        </ul>
-      </nav>
-    </aside>
+    <nav
+      aria-label="Deck categories"
+      class="bg-background/95 sticky top-0 z-30 -mx-4 mb-4 hidden border-y px-4 backdrop-blur lg:block"
+    >
+      <!-- One line however many categories there are (the sections' `scroll-mt-16` counts on
+           it): past the page's width it scrolls, following the current one. -->
+      <ul ref="strip" class="-mx-1 flex gap-1 overflow-x-auto px-1 py-1.5 [scrollbar-width:thin]">
+        <li v-for="item in items" :key="item.id" class="shrink-0">
+          <a
+            :href="`#${deckSectionTargetId(item.id)}`"
+            class="hover:bg-muted hover:text-foreground focus-visible:ring-ring flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm transition-colors outline-none focus-visible:ring-2"
+            :class="
+              item.id === activeSectionId
+                ? 'bg-accent text-accent-foreground font-medium'
+                : 'text-muted-foreground'
+            "
+            :aria-current="item.id === activeSectionId ? 'location' : undefined"
+            @click.prevent="jumpTo(item.id)"
+          >
+            <span class="max-w-48 truncate">{{ item.name }}</span>
+            <span class="text-xs tabular-nums">{{ item.count }}</span>
+          </a>
+        </li>
+      </ul>
+    </nav>
   </div>
 </template>

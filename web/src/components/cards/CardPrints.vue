@@ -8,7 +8,7 @@ import CollapsibleSection from '@/components/shared/CollapsibleSection.vue'
 import CardSearchBox from '@/components/cards/CardSearchBox.vue'
 import CardSizeMenu from '@/components/cards/CardSizeMenu.vue'
 import CardSortMenu from '@/components/cards/CardSortMenu.vue'
-import { DETAIL_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
+import { ZONE_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
 import { useOwnedCounts } from '@/composables/useCollection'
 import { useWishlistCounts } from '@/composables/useWishlist'
 import { filterPrintings } from '@/lib/quickAddFilter'
@@ -61,6 +61,7 @@ watch(id, () => {
     one-printing card (the common case) adds nothing to the page. -->
   <CollapsibleSection
     v-if="prints.length"
+    class="@container"
     v-model:expanded="expanded"
     title="Other printings"
     :count="prints.length"
@@ -70,7 +71,7 @@ watch(id, () => {
     <!-- Grid controls, matching the sealed-product "Cards in this product" box. Card size is
       always offered (like that box, which shows it whenever there are cards) — it writes the
       shared display preference and the grid below renders one step larger than the catalog
-      scale (DETAIL_CARD_SIZE_GRID_CLASS) for this narrower, few-card column. Filter + sort only
+      scale (ZONE_CARD_SIZE_GRID_CLASS) for this narrower, few-card column. Filter + sort only
       appear once there's more than one printing to narrow or reorder. -->
     <div class="mb-4 flex flex-wrap items-center gap-2">
       <CardSearchBox
@@ -92,7 +93,7 @@ watch(id, () => {
       :cards="visiblePrints"
       :ownership="ownership"
       :wishlist="wishlistOwnership"
-      :size-classes="DETAIL_CARD_SIZE_GRID_CLASS"
+      :size-classes="ZONE_CARD_SIZE_GRID_CLASS"
     />
   </CollapsibleSection>
 </template>

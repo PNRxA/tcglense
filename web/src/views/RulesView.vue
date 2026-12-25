@@ -61,16 +61,18 @@ usePageMeta(
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl px-4 py-12">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="crumbs" />
-    <header class="mb-6">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} Comprehensive Rules</h1>
+    <header class="mb-3">
+      <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">
+        {{ gameName }} Comprehensive Rules
+      </h1>
       <RulesAttribution
         v-if="source && effectiveDate"
         :source="source"
         :effective-date="effectiveDate"
         full
-        class="mt-3"
+        class="mt-1"
       />
     </header>
 

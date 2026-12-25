@@ -7,6 +7,7 @@ import {
   CARD_FLAG_OPTIONS,
   clearBuilderFilters,
   getTagValues,
+  moreFilterCount,
   removeTag,
   toggleTag,
   COLOR_MODES,
@@ -544,5 +545,12 @@ describe('clearBuilderFilters', () => {
 
   it('leaves a query with no builder filters unchanged', () => {
     expect(clearBuilderFilters('lightning bolt kw:flying')).toBe('lightning bolt kw:flying')
+  })
+})
+
+describe('moreFilterCount', () => {
+  it('counts only the filters behind "More filters"', () => {
+    expect(moreFilterCount('dragon c:r r:rare t:elf usd>=5')).toBe(0)
+    expect(moreFilterCount('c:r mv>=2 mv<=4 is:foil')).toBe(2)
   })
 })

@@ -217,18 +217,19 @@ watch(
       </p>
     </CardContent>
 
+    <!-- Both grids count columns off the card: beside the other panels it is half the page. -->
     <!-- The opening deal: no hand to hold on to, so the frames it is about to fill are drawn
       instead. Without this the card collapsed to its header for the whole round trip. -->
-    <CardContent v-else-if="dealing" class="space-y-4" aria-busy="true">
+    <CardContent v-else-if="dealing" class="@container space-y-4" aria-busy="true">
       <p class="text-muted-foreground text-sm"><UpdatingCue label="Shuffling up…" /></p>
-      <ul class="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-7">
+      <ul class="grid grid-cols-3 gap-2 @md:grid-cols-4 @2xl:grid-cols-5 @3xl:grid-cols-7">
         <li v-for="slot in OPENING" :key="slot">
           <Skeleton class="aspect-[61/85] w-full rounded-lg" />
         </li>
       </ul>
     </CardContent>
 
-    <CardContent v-else-if="hand" class="space-y-4" :aria-busy="updating || undefined">
+    <CardContent v-else-if="hand" class="@container space-y-4" :aria-busy="updating || undefined">
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" :disabled="mulligans >= OPENING" @click="mulligan">
           {{ keepLabel }}
@@ -268,7 +269,10 @@ watch(
         cards on screen are the pre-bottom hand, so a second click on the same card would
         send a duplicate id the server rejects (422). -->
       <UpdatingOverlay :loading="updating">
-        <ul v-if="cards.length" class="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-7">
+        <ul
+          v-if="cards.length"
+          class="grid grid-cols-3 gap-2 @md:grid-cols-4 @2xl:grid-cols-5 @3xl:grid-cols-7"
+        >
           <li v-for="(card, index) in cards" :key="`${card.id}-${index}`" class="relative">
             <!-- Two elements rather than one `<component :is>`: what a click *does* differs
               (bottom the card vs open it), so the handlers, the accessible name, and the

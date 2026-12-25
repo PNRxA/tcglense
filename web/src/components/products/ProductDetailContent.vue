@@ -127,8 +127,10 @@ function openComponent(name: string) {
       <p class="text-muted-foreground text-xs font-semibold tracking-wide uppercase">
         {{ typeLabel }}
       </p>
-      <h1 class="mt-1 text-3xl font-semibold tracking-tight text-balance">{{ product.name }}</h1>
-      <div class="mt-3 flex flex-wrap items-center gap-1.5 text-xs font-medium">
+      <h1 class="mt-1 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
+        {{ product.name }}
+      </h1>
+      <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs font-medium">
         <RouterLink
           :to="`/cards/${game}/sets/${product.set_code}`"
           class="bg-muted/50 hover:bg-muted inline-flex items-center gap-1.5 rounded-md border px-2 py-1 transition-colors"
@@ -151,7 +153,7 @@ function openComponent(name: string) {
       absorbs the spanning main column's surplus height — auto rows would instead split
       that surplus into row 1, opening a gap between the rail and the buy links. -->
     <div
-      class="mt-8 grid items-start gap-8 md:grid-cols-[minmax(0,17rem)_1fr] md:grid-rows-[auto_1fr] md:gap-y-4 lg:grid-cols-[minmax(0,20rem)_1fr]"
+      class="mt-6 grid items-start gap-8 md:grid-cols-[15rem_minmax(0,1fr)] md:grid-rows-[auto_1fr] md:gap-y-4 lg:grid-cols-[17rem_minmax(0,1fr)] xl:grid-cols-[20rem_minmax(0,1fr)]"
     >
       <!-- Left rail: the image plus everything price/ownership shaped. Below md the rail
         is one full-width band, so an uncapped square image grew with the viewport — on

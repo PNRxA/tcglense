@@ -44,16 +44,13 @@ async function onSignOut() {
     :to="loginTo"
     :class="buttonVariants({ variant: 'outline', size: 'sm' })"
   >
-    <LogIn />
+    <LogIn class="max-[22.5rem]:hidden" />
     Sign in
   </RouterLink>
 
-  <!-- Signed in: a profile menu mirroring the Cards/Collection nav triggers (same
-       trigger style + rotating chevron + popover animation). It's its own
-       NavigationMenu root — it sits on the opposite side of the header from MainNav,
-       so there's no shared directional swipe to preserve — and viewport=false anchors
-       the content to the trigger so it can right-align (end-0) instead of overflowing
-       the screen edge. -->
+  <!-- Signed in: a profile menu, as a one-item NavigationMenu (trigger + rotating chevron +
+       popover animation). viewport=false anchors the content to the trigger so it can
+       right-align (end-0) instead of overflowing the screen edge. -->
   <NavigationMenu v-else :viewport="false" aria-label="Account">
     <NavigationMenuList>
       <NavigationMenuItem>

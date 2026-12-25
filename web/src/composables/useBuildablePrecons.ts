@@ -12,7 +12,7 @@ import { useAuthedQuery } from '@/lib/queries'
 
 // "What can I build" (issue #762) — the game's precons measured against the reader's
 // collection, under one `['collection-buildable', game, …]` family: the ranking the precon
-// browse sorts by, and one precon's missing cards for its page's "to finish" panel.
+// browse sorts by (and the collection landing shows the top of), and one precon's missing cards for its page's "to finish" panel.
 //
 // Both are collection analytics reads: the server caches them against the holdings version,
 // and the SPA invalidates the family on every collection write — card writes through the
@@ -20,7 +20,7 @@ import { useAuthedQuery } from '@/lib/queries'
 // and adding a deck or precon to the collection also go through) and sealed writes through
 // the product twin's (productHoldingQueries.ts). They share the per-user Analytics budget with
 // the deck analysis panels, so neither fires for a signed-out reader (`useAuthedQuery`), the
-// ranking only while a ranking sort is picked, the detail only once its panel is opened, and
+// ranking only while a ranking sort is picked or the collection landing's section is open, the detail only once its panel is opened, and
 // both trust a cached answer for a while — a write invalidates it regardless.
 
 /** The family's key prefix — what the two holdings seams invalidate. */

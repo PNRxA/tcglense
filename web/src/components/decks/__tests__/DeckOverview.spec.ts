@@ -118,7 +118,7 @@ function mountOverview(props: Partial<InstanceType<typeof DeckOverview>['$props'
 }
 
 function disclosure(wrapper: ReturnType<typeof mountOverview>) {
-  return wrapper.get<HTMLButtonElement>('[data-slot="card-header"] button')
+  return wrapper.get<HTMLButtonElement>('[data-slot="card"] button')
 }
 
 beforeEach(() => {

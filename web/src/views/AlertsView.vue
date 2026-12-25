@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Bell } from '@lucide/vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
 import AlertChannelsCard from '@/components/alerts/AlertChannelsCard.vue'
@@ -16,18 +17,13 @@ const alerts = computed(() => alertsQuery.data.value?.data ?? [])
 </script>
 
 <template>
-  <div class="mx-auto max-w-2xl px-4 py-12">
-    <div class="mb-8">
-      <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
-        <Bell class="size-7" /> Alerts
-      </h1>
-      <p class="text-muted-foreground mt-2">
-        Get notified when a card or sealed product crosses a price you set. Add an alert from any
-        card or sealed-product page.
-      </p>
-    </div>
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <PageHeader title="Alerts" :icon="Bell"
+      >Get notified when a card or sealed product crosses a price you set. Add an alert from any
+      card or sealed-product page.</PageHeader
+    >
 
-    <div class="grid gap-6">
+    <div class="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,30rem)_minmax(0,1fr)] xl:items-start">
       <AlertChannelsCard />
 
       <!-- Alerts list -->

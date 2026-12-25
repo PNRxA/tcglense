@@ -54,17 +54,20 @@ const summary = computed(() =>
         </Button>
       </div>
     </div>
-    <ol v-if="rows.length" class="divide-border mt-2 divide-y">
-      <ArtistLeaderboardRow
-        v-for="(artist, index) in rows"
-        :key="artist.name"
-        :game="game"
-        :rank="index + 1"
-        :artist="artist"
-        :min-artworks="minArtworks"
-        :tags-loaded="tagsLoaded"
-      />
-    </ol>
+    <!-- Two columns once each fits a row's name and figures; ranks read down them. -->
+    <div v-if="rows.length" class="@container mt-2">
+      <ol class="gap-x-10 *:break-inside-avoid *:border-b @5xl:columns-2">
+        <ArtistLeaderboardRow
+          v-for="(artist, index) in rows"
+          :key="artist.name"
+          :game="game"
+          :rank="index + 1"
+          :artist="artist"
+          :min-artworks="minArtworks"
+          :tags-loaded="tagsLoaded"
+        />
+      </ol>
+    </div>
     <p v-else class="text-muted-foreground py-8 text-center text-sm">
       No printing in the catalog credits an artist yet.
     </p>

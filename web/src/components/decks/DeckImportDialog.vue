@@ -154,7 +154,7 @@ function openDeck() {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogTrigger :class="buttonVariants({ variant: 'outline' })">
+    <DialogTrigger :class="[buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:h-11']">
       <Download class="size-4" />
       Import deck
     </DialogTrigger>

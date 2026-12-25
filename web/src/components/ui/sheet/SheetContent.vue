@@ -10,17 +10,22 @@ import SheetOverlay from './SheetOverlay.vue'
 interface SheetContentProps extends DialogContentProps {
   class?: HTMLAttributes['class']
   side?: 'top' | 'right' | 'bottom' | 'left'
+  /** The corner X. Turn it off only for a sheet that places its own SheetClose. */
+  showCloseButton?: boolean
 }
 
 defineOptions({ inheritAttrs: false })
 
-const props = withDefaults(defineProps<SheetContentProps>(), { side: 'right' })
+const props = withDefaults(defineProps<SheetContentProps>(), {
+  side: 'right',
+  showCloseButton: true,
+})
 const emits = defineEmits<DialogContentEmits>()
 
-// Strip the local-only `class`/`side` before forwarding to reka (no @vueuse dep here,
+// Strip the local-only props before forwarding to reka (no @vueuse dep here,
 // so a computed omit stands in for reactiveOmit — same as the popover wrapper).
 const delegatedProps = computed(() => {
-  const { class: _class, side: _side, ...rest } = props
+  const { class: _class, side: _side, showCloseButton: _showCloseButton, ...rest } = props
   return rest
 })
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
@@ -52,6 +57,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       <slot />
 
       <DialogClose
+        v-if="showCloseButton"
         class="ring-offset-background focus:ring-ring data-[state=open]:bg-secondary absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none"
       >
         <X class="size-4" />

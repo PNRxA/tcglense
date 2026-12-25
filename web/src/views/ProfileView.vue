@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { UserCircle } from '@lucide/vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import SetUsernameDialog from '@/components/collection/SetUsernameDialog.vue'
@@ -34,13 +35,10 @@ const usernameDialogOpen = ref(false)
 </script>
 
 <template>
-  <div class="mx-auto max-w-2xl px-4 py-12">
-    <div class="mb-8">
-      <h1 class="text-3xl font-semibold tracking-tight">Profile</h1>
-      <p class="text-muted-foreground mt-2">Manage your TCGLense account.</p>
-    </div>
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <PageHeader title="Profile">Manage your TCGLense account.</PageHeader>
 
-    <Card>
+    <Card class="max-w-3xl">
       <CardHeader>
         <div class="flex items-center gap-4">
           <div
@@ -56,7 +54,7 @@ const usernameDialogOpen = ref(false)
           </div>
         </div>
       </CardHeader>
-      <CardContent class="grid gap-4 sm:grid-cols-2">
+      <CardContent class="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div class="flex flex-col items-start gap-1">
           <span class="text-muted-foreground text-xs">Username</span>
           <p v-if="username" class="text-sm">

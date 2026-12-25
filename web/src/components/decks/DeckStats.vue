@@ -325,7 +325,7 @@ const libraryCardNames = computed(() => library.value?.card_odds.map((item) => i
         deliberately drawn twice while open — here with their exact counts, above as the shape
         — because they are one set of numbers rendered two ways, and dropping either reading
         is what would let the collapsed and expanded panels disagree. -->
-      <div v-if="expanded" :id="detailsId" class="space-y-6 border-t pt-5">
+      <div v-if="expanded" :id="detailsId" class="@container space-y-6 border-t pt-5">
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div class="bg-muted/50 rounded-md p-3">
             <p class="text-muted-foreground text-xs">Copies</p>
@@ -345,7 +345,7 @@ const libraryCardNames = computed(() => library.value?.card_odds.map((item) => i
           </div>
         </div>
 
-        <div class="grid gap-6 md:grid-cols-3">
+        <div class="grid grid-cols-1 gap-6 @xl:grid-cols-3">
           <DeckStatBars title="Mana curve (nonlands)" :items="stats.mana_curve" />
           <DeckStatBars title="Colour identity" :items="stats.colors" />
           <DeckStatBars title="Card types" :items="stats.card_types" />

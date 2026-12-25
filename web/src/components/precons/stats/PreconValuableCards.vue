@@ -31,7 +31,7 @@ const rowKey = (card: PreconValuableCard) => `${card.card.id}:${card.foil ? 'foi
       No priced card in any precon yet.
     </p>
     <template v-else>
-      <ol class="mt-3 grid gap-x-8 md:grid-cols-2">
+      <ol class="mt-3 grid grid-cols-1 gap-x-8 md:grid-cols-2">
         <li v-for="item in shown" :key="rowKey(item)">
           <PreconStatsCardRow :game="game" :card="item.card">
             <template #meta>

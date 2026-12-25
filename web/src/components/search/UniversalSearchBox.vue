@@ -29,7 +29,7 @@ import type { Game } from '@/lib/api'
 import { prefetchRouteChunks } from '@/lib/prefetch'
 import { cardSearchLocation, type SearchGroupView, type SearchOption } from '@/lib/universalSearch'
 
-// The homepage's universal search: one box that answers across cards, sets, sealed
+// The universal search — the homepage's hero box and, `compact`, the top bar's: one box that answers across cards, sets, sealed
 // products, preconstructed decks, the keyword glossary and — signed in — your own decks, as
 // a grouped dropdown of the top matches, each a link to the thing itself. Enter with nothing
 // highlighted (or the closing row) hands off to the full card search, where the whole
@@ -43,7 +43,11 @@ import { cardSearchLocation, type SearchGroupView, type SearchOption } from '@/l
 //
 // Games arrive from the registry; the box searches the first one and only shows a picker
 // when there are several, so a single-game deployment sees just a search box.
-const props = defineProps<{ games: Game[] }>()
+const props = defineProps<{
+  games: Game[]
+  /** The top bar's size: control height, body text, a placeholder that fits. */
+  compact?: boolean
+}>()
 
 const selectedGame = ref('')
 watch(
@@ -130,7 +134,9 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
 const placeholder = computed(() =>
   narrow.value
     ? 'Search cards, sets…'
-    : `Search ${gameName.value} cards, sets, sealed products, precons, keywords…`,
+    : props.compact
+      ? 'Search cards, sets, sealed products…'
+      : `Search ${gameName.value} cards, sets, sealed products, precons, keywords…`,
 )
 </script>
 
@@ -139,14 +145,16 @@ const placeholder = computed(() =>
     <div class="flex gap-2">
       <div class="relative min-w-0 flex-1">
         <Search
-          class="text-muted-foreground pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2"
+          class="text-muted-foreground pointer-events-none absolute top-1/2 -translate-y-1/2"
+          :class="compact ? 'left-3 size-4' : 'left-3.5 size-5'"
           aria-hidden="true"
         />
         <Input
           ref="inputRef"
           v-model="term"
           type="search"
-          class="bg-background dark:bg-background h-12 rounded-xl pr-10 pl-11 text-base shadow-sm md:text-base"
+          class="bg-background dark:bg-background pr-10 text-base placeholder:text-ellipsis"
+          :class="compact ? 'h-11 pl-9 md:h-9' : 'h-12 rounded-xl pl-11 shadow-sm md:text-base'"
           :placeholder="placeholder"
           aria-label="Search cards, sets, sealed products, preconstructed decks, keywords, and your decks"
           role="combobox"
@@ -169,7 +177,8 @@ const placeholder = computed(() =>
       <!-- Only a multi-game deployment gets a picker; today's single game needs none. -->
       <Select v-if="games.length > 1" v-model="selectedGame">
         <SelectTrigger
-          class="bg-background dark:bg-background h-12 shrink-0 rounded-xl"
+          class="bg-background dark:bg-background shrink-0"
+          :class="compact ? undefined : 'h-12 rounded-xl'"
           aria-label="Game to search"
         >
           <SelectValue />

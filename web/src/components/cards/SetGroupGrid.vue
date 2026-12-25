@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import SetTile from '@/components/cards/SetTile.vue'
 import SetGroup from '@/components/cards/SetGroup.vue'
 import type { CountNoun } from '@/lib/ownership'
+import { SET_TILE_GRID_CLASS } from '@/lib/setTileGrid'
 import type { SetGroup as SetGroupModel } from '@/lib/setGroups'
 
 // The responsive grid of set tiles that both landing views render: a childless set is a
@@ -45,11 +46,13 @@ const scrollClass = computed(() =>
     ? '[&_a]:scroll-mt-20 [&_button]:scroll-mt-20'
     : '[&_a]:scroll-mt-28 [&_button]:scroll-mt-28',
 )
+// With no collapsible group in the grid, no tile needs to match one's height.
+const hasGroup = computed(() => props.groups.some((group) => group.children.length > 0))
 const setLink = (code: string) => `${props.basePath}/${props.game}/sets/${code}`
 </script>
 
 <template>
-  <div class="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3" :class="scrollClass">
+  <div :class="[SET_TILE_GRID_CLASS, scrollClass]">
     <template v-for="group in groups" :key="group.main.code">
       <!-- In an ownership context (an `ownership` object was passed), a set with no
            entry truthfully shows a "0/N owned|wanted" count line rather than omitting
@@ -64,6 +67,7 @@ const setLink = (code: string) => `${props.basePath}/${props.game}/sets/${code}`
         :owned-value="ownership?.values[group.main.code]"
         :bulk-value="ownership?.bulkValues?.[group.main.code]"
         :count-noun="countNoun"
+        :reserve-group-space="hasGroup"
       />
       <SetGroup
         v-else

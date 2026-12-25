@@ -29,8 +29,9 @@ function toggle(row: CommanderIdentity) {
 </script>
 
 <template>
-  <div class="grid gap-x-8 gap-y-5 md:grid-cols-2">
-    <section v-for="group in groups" :key="group.label">
+  <!-- Columns, not a grid: the groups run 6, 10, 10 and 6 rows, which balance down two. -->
+  <div class="gap-x-8 md:columns-2">
+    <section v-for="group in groups" :key="group.label" class="mb-5 break-inside-avoid">
       <h3 class="text-muted-foreground mb-1.5 text-xs font-medium tracking-wide uppercase">
         {{ group.label }}
       </h3>

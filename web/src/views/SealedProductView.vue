@@ -57,15 +57,14 @@ usePageMeta(pageMetaOptions(() => meta.value))
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <!-- Hierarchy trail (mirrors the JSON-LD BreadcrumbList; adds a crawlable link to the
-      sealed browse). The back link below stays — it's history-aware (issue #203). -->
-    <PageBreadcrumbs v-if="crumbs.length" :items="crumbs" />
-
-    <div class="mb-6">
+      sealed browse). The back link beside it stays — it's history-aware (issue #203). -->
+    <div class="mb-2 flex flex-wrap items-start justify-between gap-x-6">
+      <PageBreadcrumbs v-if="crumbs.length" :items="crumbs" />
       <RouterLink
         :to="backLink.to"
-        class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-sm"
+        class="text-muted-foreground hover:text-foreground mb-4 inline-flex items-center gap-1.5 text-sm"
       >
         <ArrowLeft class="size-4" />
         {{ backLink.label }}

@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { useGamesQuery } from '@/composables/useCatalog'
 import { useKeywordEntry } from '@/composables/useKeywords'
 import { previewCards } from '@/lib/api'
+import { ZONE_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
 import { KIND_BLURBS, glossaryPath, keywordPath } from '@/lib/keywords'
 import { PRICED_CATALOG_STALE_MS } from '@/lib/queryClient'
 import { rulePath } from '@/lib/rules'
@@ -78,7 +79,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <div v-if="notFound" class="py-16 text-center">
       <SearchX class="text-muted-foreground mx-auto size-10" />
       <h1 class="mt-4 text-2xl font-semibold tracking-tight">Keyword not found</h1>
@@ -93,88 +94,106 @@ usePageMeta(pageMetaOptions(() => meta.value))
     <template v-else-if="entry">
       <PageBreadcrumbs :items="crumbs" />
 
-      <header>
-        <KeywordKindChip :kind="entry.kind" />
-        <h1 class="mt-2 text-3xl font-semibold tracking-tight">{{ entry.name }}</h1>
-        <p class="text-muted-foreground mt-1 text-sm">{{ KIND_BLURBS[entry.kind] }}</p>
-      </header>
+      <!-- xl and up: the related keywords and the A–Z neighbours sit beside the answer and its
+        cards; below that they follow them. -->
+      <div class="xl:grid xl:grid-cols-[minmax(0,1fr)_17rem] xl:items-start xl:gap-x-10">
+        <div class="@container min-w-0">
+          <header>
+            <KeywordKindChip :kind="entry.kind" />
+            <h1 class="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">{{ entry.name }}</h1>
+            <p class="text-muted-foreground mt-1 text-sm">{{ KIND_BLURBS[entry.kind] }}</p>
+          </header>
 
-      <!-- The answer, above the fold — this is what the search visitor came for. -->
-      <div class="bg-card mt-6 rounded-xl border p-5 shadow-sm">
-        <p class="text-lg leading-relaxed whitespace-pre-line">
-          <ManaSymbols :text="entry.text" />
-        </p>
-        <p v-if="entry.parameterized" class="text-muted-foreground mt-3 text-xs">
-          Always printed with a value after it — a cost, a number, or a quality.
-        </p>
-        <!-- The rule that defines it, when the API matched one (`KeywordEntry.rule`) — the
+          <!-- The answer, above the fold — this is what the search visitor came for. -->
+          <div class="bg-card mt-5 max-w-4xl rounded-xl border p-5 shadow-sm">
+            <p class="text-lg leading-relaxed whitespace-pre-line">
+              <ManaSymbols :text="entry.text" />
+            </p>
+            <p v-if="entry.parameterized" class="text-muted-foreground mt-3 text-xs">
+              Always printed with a value after it — a cost, a number, or a quality.
+            </p>
+            <!-- The rule that defines it, when the API matched one (`KeywordEntry.rule`) — the
           full text, examples and subrules live on the rules page. -->
-        <p
-          v-if="entry.rule"
-          class="text-muted-foreground mt-4 flex flex-wrap items-center gap-x-1.5 text-sm"
-        >
-          <RouterLink
-            :to="rulePath(game, entry.rule)"
-            class="text-primary inline-flex items-center gap-1.5 font-medium underline-offset-2 hover:underline"
-          >
-            <Scale class="size-4" aria-hidden="true" />
-            Rule {{ entry.rule }}
-          </RouterLink>
-          in the Comprehensive Rules
-        </p>
-      </div>
+            <p
+              v-if="entry.rule"
+              class="text-muted-foreground mt-4 flex flex-wrap items-center gap-x-1.5 text-sm"
+            >
+              <RouterLink
+                :to="rulePath(game, entry.rule)"
+                class="text-primary inline-flex items-center gap-1.5 font-medium underline-offset-2 hover:underline"
+              >
+                <Scale class="size-4" aria-hidden="true" />
+                Rule {{ entry.rule }}
+              </RouterLink>
+              in the Comprehensive Rules
+            </p>
+          </div>
 
-      <section v-if="cardsQuery.isPending.value || exampleCards.length" class="mt-10">
-        <h2 class="mb-3 text-lg font-semibold">Cards with {{ entry.name }}</h2>
-        <CardGridSkeleton v-if="cardsQuery.isPending.value" />
-        <template v-else>
-          <CardGrid :game="game" :cards="exampleCards" />
-          <Button variant="outline" class="mt-4" as-child>
-            <RouterLink :to="browseAll">Browse all cards with {{ entry.name }}</RouterLink>
-          </Button>
-        </template>
-      </section>
-
-      <section v-if="related.length" class="mt-10">
-        <h2 class="text-muted-foreground mb-2 text-xs font-semibold tracking-wide uppercase">
-          Related keywords
-        </h2>
-        <div class="flex flex-wrap gap-2">
-          <RouterLink
-            v-for="item in related"
-            :key="item.slug"
-            :to="keywordPath(game, item.slug)"
-            class="bg-muted hover:bg-accent hover:text-accent-foreground rounded-md px-2.5 py-1 text-sm transition-colors"
-          >
-            {{ item.name }}
-          </RouterLink>
+          <section v-if="cardsQuery.isPending.value || exampleCards.length" class="mt-8">
+            <h2 class="mb-3 text-lg font-semibold">Cards with {{ entry.name }}</h2>
+            <CardGridSkeleton
+              v-if="cardsQuery.isPending.value"
+              :count="8"
+              :size-classes="ZONE_CARD_SIZE_GRID_CLASS"
+            />
+            <template v-else>
+              <CardGrid
+                :game="game"
+                :cards="exampleCards"
+                :size-classes="ZONE_CARD_SIZE_GRID_CLASS"
+              />
+              <Button variant="outline" class="mt-4" as-child>
+                <RouterLink :to="browseAll">Browse all cards with {{ entry.name }}</RouterLink>
+              </Button>
+            </template>
+          </section>
         </div>
-      </section>
 
-      <nav
-        aria-label="Glossary A to Z"
-        class="mt-10 flex items-center justify-between gap-4 border-t pt-6 text-sm"
-      >
-        <RouterLink
-          v-if="previous"
-          :to="keywordPath(game, previous.slug)"
-          class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 transition-colors"
-        >
-          <ArrowLeft class="size-4" />
-          {{ previous.name }}
-        </RouterLink>
-        <span v-else />
-        <RouterLink :to="glossaryPath(game)" class="hover:underline">All keywords</RouterLink>
-        <RouterLink
-          v-if="next"
-          :to="keywordPath(game, next.slug)"
-          class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 transition-colors"
-        >
-          {{ next.name }}
-          <ArrowRight class="size-4" />
-        </RouterLink>
-        <span v-else />
-      </nav>
+        <div class="xl:bg-card xl:sticky xl:top-4 xl:rounded-xl xl:border xl:p-4">
+          <section v-if="related.length" class="mt-10 xl:mt-0 xl:mb-4">
+            <h2 class="text-muted-foreground mb-2 text-xs font-semibold tracking-wide uppercase">
+              Related keywords
+            </h2>
+            <div class="flex flex-wrap gap-2">
+              <RouterLink
+                v-for="item in related"
+                :key="item.slug"
+                :to="keywordPath(game, item.slug)"
+                class="bg-muted hover:bg-accent hover:text-accent-foreground rounded-md px-2.5 py-1 text-sm transition-colors"
+              >
+                {{ item.name }}
+              </RouterLink>
+            </div>
+          </section>
+
+          <nav
+            aria-label="Glossary A to Z"
+            class="mt-10 flex items-center justify-between gap-4 border-t pt-6 text-sm xl:mt-0 xl:grid xl:grid-cols-2 xl:gap-x-3 xl:gap-y-2 xl:pt-4 xl:first:border-t-0 xl:first:pt-0"
+          >
+            <RouterLink
+              v-if="previous"
+              :to="keywordPath(game, previous.slug)"
+              class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 transition-colors"
+            >
+              <ArrowLeft class="size-4" />
+              {{ previous.name }}
+            </RouterLink>
+            <span v-else />
+            <RouterLink :to="glossaryPath(game)" class="hover:underline xl:order-last xl:col-span-2"
+              >All keywords</RouterLink
+            >
+            <RouterLink
+              v-if="next"
+              :to="keywordPath(game, next.slug)"
+              class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 transition-colors xl:justify-self-end xl:text-right"
+            >
+              {{ next.name }}
+              <ArrowRight class="size-4" />
+            </RouterLink>
+            <span v-else />
+          </nav>
+        </div>
+      </div>
     </template>
   </div>
 </template>

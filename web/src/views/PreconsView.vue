@@ -14,6 +14,7 @@ import { usePreconFacetsQuery } from '@/composables/usePrecons'
 import { useSetTileSections } from '@/composables/useSetTileSections'
 import { groupPreconSets, preconGroupMatchesRelated } from '@/lib/preconSetGroups'
 import { preconStatsPath } from '@/lib/precons'
+import { SET_TILE_GRID_CLASS } from '@/lib/setTileGrid'
 import { usePageMeta } from '@/lib/seo'
 
 // The preconstructed-deck landing: the sets that published precons, as set tiles that click
@@ -77,8 +78,10 @@ const sectionHasGroup = (section: { sets: { children: unknown[] }[] }) =>
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <!-- From md the sidebar already marks this page and its parents. -->
     <PageBreadcrumbs
+      class="md:hidden"
       :items="[
         { label: 'Decks', to: '/decks' },
         { label: gameName, to: `/decks/${game}` },
@@ -158,7 +161,7 @@ const sectionHasGroup = (section: { sets: { children: unknown[] }[] }) =>
         </div>
         <!-- items-start so a group that expands its sub-sets grows downwards instead of
              stretching every tile in its row (the card landing's grid does the same). -->
-        <div class="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div :class="SET_TILE_GRID_CLASS">
           <template v-for="entry in section.sets" :key="entry.code">
             <SetCountTile
               v-if="!entry.children.length"

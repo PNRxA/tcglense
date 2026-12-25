@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, toRef } from 'vue'
-import { FileDown } from '@lucide/vue'
+import { ArrowDownUp, Download, FileDown } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -25,6 +25,7 @@ const game = toRef(props, 'game')
 // needs the access token, so it goes through the auth store's authFetch (which refreshes
 // once on a 401) rather than a plain link; the blob is then saved client-side.
 const auth = useAuthStore()
+const importOpen = ref(false)
 const exporting = ref(false)
 const exportMessage = ref<string | null>(null)
 async function exportCollection(format: CollectionExportFormat) {
@@ -43,26 +44,46 @@ async function exportCollection(format: CollectionExportFormat) {
 </script>
 
 <template>
-  <!-- Import from an external collection provider, or export what you own. -->
-  <div class="mt-5 flex flex-wrap items-center gap-3">
-    <ImportCollectionDialog :game="game" />
-    <!-- Export the collection to a provider-shaped CSV (Archidekt or Moxfield). -->
+  <!-- One dialog, two ways to it: a button beside Export where there is room, one shared menu on a
+       phone. -->
+  <div class="contents">
+    <Button variant="outline" class="max-md:hidden" @click="importOpen = true">
+      <Download />
+      Import
+    </Button>
     <DropdownMenu>
       <DropdownMenuTrigger as-child>
-        <Button variant="outline" size="sm" :disabled="exporting">
-          <FileDown />
-          Export
+        <Button
+          variant="outline"
+          class="max-md:size-11 max-md:px-0 max-md:has-[>svg]:px-0"
+          :disabled="exporting"
+        >
+          <FileDown class="max-md:hidden" />
+          <ArrowDownUp class="md:hidden" />
+          <span class="max-md:hidden">Export</span>
+          <span class="sr-only md:hidden">Import or export</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" class="w-56">
+      <DropdownMenuContent align="end" class="w-56">
+        <DropdownMenuItem class="md:hidden" @select="importOpen = true">
+          <Download />
+          Import a collection
+        </DropdownMenuItem>
+        <DropdownMenuSeparator class="md:hidden" />
         <DropdownMenuLabel>Export collection</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="exportCollection('archidekt')">Archidekt CSV</DropdownMenuItem>
-        <DropdownMenuItem @select="exportCollection('moxfield')">Moxfield CSV</DropdownMenuItem>
+        <DropdownMenuItem @select="exportCollection('archidekt')">
+          <FileDown />
+          Archidekt CSV
+        </DropdownMenuItem>
+        <DropdownMenuItem @select="exportCollection('moxfield')">
+          <FileDown />
+          Moxfield CSV
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    <p v-if="exportMessage" class="text-destructive order-last basis-full text-sm" role="status">
+      {{ exportMessage }}
+    </p>
+    <ImportCollectionDialog v-model:open="importOpen" :game="game" />
   </div>
-  <p v-if="exportMessage" class="text-destructive mt-2 text-sm" aria-live="polite">
-    {{ exportMessage }}
-  </p>
 </template>

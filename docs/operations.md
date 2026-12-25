@@ -414,7 +414,7 @@ no sync. Wizards has scheduled check-ins on 2027-03-08, 2027-06-21, 2027-10-04 a
 
 The public API is self-documenting: **`GET /api/openapi.json`** serves the OpenAPI
 3.1 spec (public, CDN-cacheable). The SPA renders it as an interactive Scalar
-reference at **`/docs`** (`DocsView.vue`), linked from the homepage, top nav, and
+reference at **`/docs`** (`DocsView.vue`), linked from the sidebar and the
 footer and listed in the sitemap. Account holders authenticate
 their collection/wish-list calls with an **API key** (`Authorization: Bearer tcgl_…`,
 minted on the API & apps page, `/integrations`) — no new server env var or table config is required

@@ -14,7 +14,7 @@ use super::escape::html;
 /// Utility classes on the summary's wrapper, heading and secondary text — all used by SPA
 /// views, so they exist in the built CSS (the pre-mount flash reads as a plain page, not raw
 /// browser defaults).
-const MAIN_CLASS: &str = "mx-auto max-w-6xl px-4 py-10";
+const MAIN_CLASS: &str = "mx-auto max-w-page px-4 py-10";
 const H1_CLASS: &str = "text-2xl font-semibold tracking-tight";
 const P_CLASS: &str = "text-muted-foreground mt-2";
 const LIST_CLASS: &str = "mt-4 space-y-1 text-sm";
@@ -125,7 +125,7 @@ mod tests {
             .render();
         assert_eq!(
             html,
-            "<main class=\"mx-auto max-w-6xl px-4 py-10\">\
+            "<main class=\"mx-auto max-w-page px-4 py-10\">\
              <h1 class=\"text-2xl font-semibold tracking-tight\">&lt;b&gt;Fire&lt;/b&gt; &amp; &quot;Ice&quot;</h1>\
              <p class=\"text-muted-foreground mt-2\">It&#39;s &lt;/main&gt;&lt;script&gt;alert(1)&lt;/script&gt;</p>\
              <ul class=\"mt-4 space-y-1 text-sm\">\

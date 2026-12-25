@@ -189,7 +189,11 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
           </button>
         </div>
 
-        <div v-if="expanded" :id="detailsId" class="grid gap-3 border-t pt-4 sm:grid-cols-2">
+        <div
+          v-if="expanded"
+          :id="detailsId"
+          class="grid grid-cols-1 gap-3 border-t pt-4 sm:grid-cols-2"
+        >
           <section v-for="token in tokens" :key="token.key" class="rounded-md border p-3">
             <div class="flex items-baseline justify-between gap-2">
               <h3 class="min-w-0 truncate text-sm font-medium">{{ token.name }}</h3>

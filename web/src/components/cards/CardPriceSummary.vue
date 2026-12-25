@@ -33,8 +33,8 @@ const showsEtched = computed(() => props.card.prices.usd_etched != null)
 </script>
 
 <template>
-  <div v-if="priceRows.length">
-    <h2 class="mb-2 text-sm font-semibold">Prices</h2>
+  <div v-if="priceRows.length" class="bg-card rounded-xl border p-4 shadow-sm">
+    <h2 class="mb-3 text-sm font-semibold">Prices</h2>
     <PriceStatGrid :rows="priceRows" />
     <p v-if="showsEtched" class="text-muted-foreground mt-2 text-xs" data-testid="etched-note">
       Etched copies are held and valued as foil in your collection and wish list.

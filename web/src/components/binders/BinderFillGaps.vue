@@ -44,7 +44,7 @@ const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n ==
 <template>
   <div
     v-if="fillable > 0"
-    class="bg-success/15 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md px-3 py-2 text-sm"
+    class="bg-success/15 mb-4 flex min-[88rem]:flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md px-3 py-2 text-sm"
     data-testid="binder-fill-gaps"
   >
     <p class="text-foreground flex min-w-0 flex-1 basis-64 items-start gap-2">

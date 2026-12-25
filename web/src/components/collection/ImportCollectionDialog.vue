@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, toRef, watch } from 'vue'
-import { Download, LoaderCircle, TriangleAlert } from '@lucide/vue'
+import { LoaderCircle, TriangleAlert } from '@lucide/vue'
 import {
   Dialog,
   DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -71,7 +70,9 @@ const MODES: { value: ReconcileMode; label: string; hint: string }[] = [
 // exports a file, but its contents paste here just as well.
 type SourceType = 'link' | 'csv' | 'text'
 
-const open = ref(false)
+// The caller owns the trigger: the landing opens this from a button or from a phone menu, and a
+// menu item can't host the dialog (it unmounts as the menu closes).
+const open = defineModel<boolean>('open', { default: false })
 const sourceType = ref<SourceType>('link')
 const provider = ref<CollectionProvider>('archidekt')
 const sourceInput = ref('')
@@ -159,11 +160,6 @@ const selectClass =
 
 <template>
   <Dialog v-model:open="open">
-    <DialogTrigger :class="buttonVariants({ variant: 'outline', size: 'sm' })">
-      <Download />
-      Import collection
-    </DialogTrigger>
-
     <DialogContent
       class="bg-background max-h-[90vh] w-[min(92vw,32rem)] overflow-y-auto rounded-xl border p-6 shadow-xl"
     >

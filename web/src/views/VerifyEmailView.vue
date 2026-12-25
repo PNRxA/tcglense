@@ -38,7 +38,9 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex min-h-[calc(100vh-3.5rem)] items-center justify-center px-4 py-12">
+  <div
+    class="flex min-h-[calc(100vh-3.5rem-var(--app-bottom-offset))] items-center justify-center px-4 py-12"
+  >
     <div class="w-full max-w-sm">
       <Card class="w-full">
         <template v-if="state === 'verifying'">

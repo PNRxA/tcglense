@@ -152,7 +152,6 @@ const router = createRouter({
       path: '/scan',
       name: 'scan',
       component: () => import('@/views/ScanView.vue'),
-      meta: { requiresAuth: true },
     },
     // Per-user wish lists (issue #167) — the collection's twin for cards the user wants
     // to buy. Same public-route pattern: signed-out visitors get an in-view sign-in
@@ -403,7 +402,7 @@ const router = createRouter({
       props: true,
     },
     // Interactive public-API reference (issue #284). Public and indexable; linked from
-    // the homepage, nav, and footer. Lazy-loaded — the Scalar bundle is heavy and must
+    // the sidebar and the footer. Lazy-loaded — the Scalar bundle is heavy and must
     // stay out of the app's initial payload.
     { path: '/docs', name: 'docs', component: () => import('@/views/DocsView.vue') },
     // The rules-keyword glossary: a game hub, each game's A–Z index, and a page per

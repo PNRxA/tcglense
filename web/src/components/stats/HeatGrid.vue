@@ -20,6 +20,11 @@ const props = defineProps<{
   footer?: { label: string; cells: readonly string[] } | null
 }>()
 
+// What the columns need before the grid scrolls: a one-letter header takes less than a word.
+const minWidth = computed(
+  () => `${10 + props.columns.reduce((sum, col) => sum + (col.short ? 3.5 : 5.5), 0)}rem`,
+)
+
 const maxShare = computed(() => {
   let max = 0
   for (const row of props.rows) for (const cell of row.cells) max = Math.max(max, cell.share ?? 0)
@@ -40,10 +45,7 @@ function cellText(cell: HeatCell): string {
 
 <template>
   <div class="relative overflow-x-auto overscroll-x-contain rounded-md border">
-    <table
-      class="w-full table-fixed border-collapse text-sm tabular-nums"
-      :style="{ minWidth: `${10 + columns.length * 5.5}rem` }"
-    >
+    <table class="w-full table-fixed border-collapse text-sm tabular-nums" :style="{ minWidth }">
       <thead>
         <tr class="bg-muted/60">
           <th
@@ -71,7 +73,7 @@ function cellText(cell: HeatCell): string {
                 <span aria-hidden="true">{{ col.short }}</span>
                 <span class="sr-only">{{ col.label }}</span>
               </template>
-              <span v-else>{{ col.label }}</span>
+              <span v-else class="text-xs">{{ col.label }}</span>
             </span>
           </th>
         </tr>

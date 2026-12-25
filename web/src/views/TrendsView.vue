@@ -55,13 +55,15 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="[{ label: 'Market trends', to: '/trends' }, { label: gameName }]" />
 
-    <header class="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <header class="mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div class="min-w-0">
-        <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} market trends</h1>
-        <p class="text-muted-foreground mt-2 text-sm">
+        <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">
+          {{ gameName }} market trends
+        </h1>
+        <p class="text-muted-foreground mt-1 text-sm">
           {{ dateLine ?? 'What moved across every priced card and sealed product.' }}
         </p>
       </div>
@@ -136,7 +138,7 @@ usePageMeta({
               Summed singles value by percent, among sets with at least
               {{ singles.set_min_priced }} priced printings.
             </p>
-            <div class="mt-4 grid gap-x-6 gap-y-4 sm:grid-cols-2">
+            <div class="mt-4 grid gap-x-6 gap-y-4 xl:grid-cols-2">
               <TrendSetList :game="game" :sets="singles.sets_up" direction="up" />
               <TrendSetList :game="game" :sets="singles.sets_down" direction="down" />
             </div>

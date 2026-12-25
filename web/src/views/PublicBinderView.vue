@@ -55,7 +55,7 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-7xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <LoadingRow v-if="query.isPending.value" label="Loading binder…" />
     <div v-else-if="query.isError.value" class="py-20 text-center">
       <h1 class="text-2xl font-semibold tracking-tight">Binder not found</h1>

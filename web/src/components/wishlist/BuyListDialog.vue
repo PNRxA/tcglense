@@ -69,6 +69,8 @@ const props = defineProps<{
    * `note` slot adds a line under the description (e.g. what the list leaves off). */
   label?: string
   emptyText?: string
+  /** Shrink the trigger to its icon on a phone, at touch size (the landing's action row). */
+  compact?: boolean
 }>()
 
 const open = ref(false)
@@ -161,9 +163,14 @@ watch(open, (isOpen) => {
 <template>
   <Dialog v-model:open="open">
     <DialogTrigger as-child>
-      <Button variant="outline" size="sm" :disabled="disabled">
+      <Button
+        variant="outline"
+        :size="compact ? 'default' : 'sm'"
+        :class="compact ? 'max-md:size-11 max-md:px-0 max-md:has-[>svg]:px-0' : undefined"
+        :disabled="disabled"
+      >
         <ShoppingCart />
-        {{ label ?? 'Buy all' }}
+        <span :class="compact ? 'max-md:sr-only' : undefined">{{ label ?? 'Buy all' }}</span>
       </Button>
     </DialogTrigger>
     <DialogContent

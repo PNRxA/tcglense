@@ -132,7 +132,7 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <div v-if="notFound" class="py-20 text-center">
       <h1 class="text-2xl font-semibold tracking-tight">
         {{ isWishlist ? 'Wish list' : 'Collection' }} not found

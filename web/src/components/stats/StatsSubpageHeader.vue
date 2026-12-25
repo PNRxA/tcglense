@@ -17,10 +17,10 @@ const crumbs = computed(() => [
 
 <template>
   <PageBreadcrumbs :items="crumbs" />
-  <header class="mb-6 flex flex-wrap items-end justify-between gap-4">
+  <header class="mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
     <div class="min-w-0">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ page.title }}</h1>
-      <p class="text-muted-foreground mt-2 text-sm">{{ page.description }}</p>
+      <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">{{ page.title }}</h1>
+      <p class="text-muted-foreground mt-1 max-w-3xl text-sm text-pretty">{{ page.description }}</p>
     </div>
     <slot name="actions" />
   </header>

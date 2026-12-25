@@ -450,6 +450,22 @@ export function activeFilterCount(query: string): number {
   return BUILDER_KEY_GROUPS.filter((keys) => readFilter(query, keys) !== null).length
 }
 
+// The groups whose controls the filter fields show up front; the rest sit under "More filters".
+const QUICK_KEY_GROUPS: readonly (readonly string[])[] = [
+  COLOR_KEYS,
+  RARITY_KEYS,
+  TYPE_KEYS,
+  USD_KEYS,
+]
+
+/** How many of the active filter groups live under "More filters", so the closed disclosure
+ * can say it holds some. */
+export function moreFilterCount(query: string): number {
+  return BUILDER_KEY_GROUPS.filter(
+    (keys) => !QUICK_KEY_GROUPS.includes(keys) && readFilter(query, keys) !== null,
+  ).length
+}
+
 /** Strip every builder-owned filter, leaving free text and unrelated tokens intact. */
 export function clearBuilderFilters(query: string): string {
   let next = query

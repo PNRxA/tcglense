@@ -8,6 +8,7 @@ import {
   Code,
   Compass,
   Heart,
+  House,
   Layers,
   Library,
   LibraryBig,
@@ -29,10 +30,10 @@ import { trendsPath } from '@/lib/trends'
 /**
  * The navigation registry — the one place the app's information architecture is written down.
  *
- * A registry rather than hand-written menus, for the same reason `lib/tools.ts` is one: three
- * surfaces render this same tree — the desktop top bar (`MainNav`), the mobile drawer
- * (`MobileNav`) and the footer's Product column (`AppFooter`) — and each used to spell it out
- * by hand. That is exactly how Decks, Alerts and the Keyword glossary each reached one nav and
+ * A registry rather than hand-written menus, for the same reason `lib/tools.ts` is one: several
+ * surfaces render this same tree — the sidebar / icon rail (`AppSidebar`), the phone's tab bar,
+ * drawer and library tabs (`AppTabBar`, `MobileNav`, `LibraryTabs`) and the footer's Product
+ * column (`AppFooter`) — and each used to spell it out by hand. That is exactly how Decks, Alerts and the Keyword glossary each reached one nav and
  * not the others: three copies mean three chances to forget one, and nothing fails when you
  * do. A destination added here appears on every surface at once, and prefetch warming is
  * *derived* — `groupWarmTargets` flattens the same resolved tree the templates render — so the
@@ -76,7 +77,7 @@ export type GameLink = Omit<NavLink, 'label'> & { label?: string }
 
 /** One destination in the IA — a landing, plus the per-game rows it expands into. */
 export interface NavItem {
-  /** Stable seam consumers key presentation on (MobileNav promotes `'scan'` by id). */
+  /** Stable seam consumers key presentation on (`SCAN_ID`). */
   id: string
   label: string
   icon: Component
@@ -101,6 +102,14 @@ export interface NavGroup {
 export type NavRoot =
   | { kind: 'menu'; id: string; label: string; icon: Component; groups: NavGroup[] }
   | { kind: 'link'; item: NavItem }
+
+/** The homepage. Not a `NAV` root — it is where the wordmark already goes, not part of the IA
+ * tree the drawer and the footer list — but the sidebar and the tab bar both open with it. */
+export const HOME_LINK: NavLink = { label: 'Home', to: '/', icon: House }
+
+/** The one item consumers key presentation on: the tab bar's centre action, which the drawer
+ * pins and the library tabs leave out. */
+export const SCAN_ID = 'scan'
 
 /** The common expansion: one row per game, under the item's own base path, named as the item. */
 const perGame =
@@ -237,11 +246,10 @@ export const NAV: readonly NavRoot[] = [
             gameLinks: perGame('/wishlist'),
           },
           {
-            id: 'scan',
+            id: SCAN_ID,
             label: 'Scan cards',
             icon: ScanLine,
             landing: '/scan',
-            auth: true,
           },
         ],
       },
@@ -376,12 +384,66 @@ export function itemWarmTargets(resolved: ResolvedItem): string[] {
   return rows.length > 0 ? rows : [resolved.item.landing]
 }
 
+/** An item as the single link to its all-games landing. */
+export function landingLink(item: NavItem): NavLink {
+  return { label: item.label, to: item.landing, icon: item.icon }
+}
+
 /** Every link a group renders — its sections' rows, then its standalone landings. */
-export function groupWarmTargets(resolved: ResolvedGroup): string[] {
+export function groupLinks(resolved: ResolvedGroup): NavLink[] {
   return [
-    ...resolved.sections.flatMap((section) => section.links.map((link) => link.to)),
-    ...resolved.standalone.map((item) => item.landing),
+    ...resolved.sections.flatMap((section) => section.links),
+    ...resolved.standalone.map(landingLink),
   ]
+}
+
+/** Every path a group links — what a surface showing it warms. */
+export function groupWarmTargets(resolved: ResolvedGroup): string[] {
+  return groupLinks(resolved).map((link) => link.to)
+}
+
+/** Whether `path` is `base` or a page beneath it. Whole segments: `/decks` is not above
+ * `/decksy`. */
+const isUnder = (path: string, base: string) => path === base || path.startsWith(`${base}/`)
+
+const trimSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/, '') : path)
+
+/**
+ * The link the current page belongs to, or `null` when no nav destination covers it (home, the
+ * account pages, someone else's `/u/…` profile).
+ *
+ * The **longest** link at or above the path wins, so a card page lights Cards, a precon
+ * (`/decks/{game}/precons/{slug}`) lights Preconstructed decks rather than Decks, and a life
+ * game lights Life counter rather than the "All tools" index above it. An all-games landing
+ * (`/cards`, which no row links once a game expands the item) belongs to its item's row for the
+ * first game — its index row where the item has one.
+ */
+export function activeNavLink(path: string, groups: readonly ResolvedGroup[]): string | null {
+  const here = trimSlash(path)
+  let best: string | null = null
+  for (const { to } of groups.flatMap(groupLinks)) {
+    if (isUnder(here, to) && (best === null || to.length > best.length)) best = to
+  }
+  if (best !== null) return best
+  for (const { group, sections } of groups) {
+    const item = group.items.find((entry) => entry.landing === here)
+    const rows = sections[0] && item?.gameLinks?.(sections[0].game)
+    if (rows?.length) return (rows.find((row) => row.kind === 'index') ?? rows[0]!).to
+  }
+  return null
+}
+
+/**
+ * The sibling tabs for a group's landing page: that game's rows on a per-game landing, the
+ * all-games landings on one of those, and nothing on any deeper page. Scan is an action rather
+ * than a sibling, so it is never a tab.
+ */
+export function landingTabs(path: string, { group, sections }: ResolvedGroup): NavLink[] {
+  const here = trimSlash(path)
+  const rows = sections.find((section) => section.links.some((link) => link.to === here))
+  if (rows) return rows.links
+  const landings = group.items.filter((item) => item.id !== SCAN_ID).map(landingLink)
+  return landings.some((link) => link.to === here) ? landings : []
 }
 
 /** Every item across the tree, in registry order — the list the specs sweep. */
@@ -398,8 +460,8 @@ export function allNavItems(): NavItem[] {
  * reference already lives in the Project column beside GitHub and Terms — moving it into
  * Product would be a regression dressed as consistency. Rather than special-casing `/docs`,
  * the rule is structural: the Product column lists what the primary menus browse into, and a
- * bare top-bar link is not that. `auth` items (Scan) are filtered out because the footer is
- * the one surface with no room to explain a sign-in prompt.
+ * bare top-bar link is not that. An `auth` item (none today) is filtered out: its link would
+ * bounce to login, and the footer is the one surface with no room to say so.
  */
 export function publicNavItems(): NavItem[] {
   return NAV.flatMap((root) =>

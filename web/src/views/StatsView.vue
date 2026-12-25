@@ -34,15 +34,15 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-12">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="crumbs" />
-    <header class="mb-8">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} statistics</h1>
-      <p class="text-muted-foreground mt-2">The whole catalog by the numbers.</p>
+    <header class="mb-5">
+      <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">{{ gameName }} statistics</h1>
+      <p class="text-muted-foreground mt-1 text-sm">The whole catalog by the numbers.</p>
     </header>
 
     <StatsUnknownGame v-if="unknownGame" :game="game" />
-    <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div v-else class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       <RouterLink
         v-for="page in STATS_PAGES"
         :key="page.key"

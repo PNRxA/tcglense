@@ -118,7 +118,7 @@ defineExpose({ focusRange })
 </script>
 
 <template>
-  <nav aria-label="Release calendar months" class="bg-card mb-8 space-y-3 rounded-xl border p-3">
+  <nav aria-label="Release calendar months" class="bg-card space-y-3 rounded-xl border p-3">
     <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <ReleaseWindowStepper
@@ -139,7 +139,11 @@ defineExpose({ focusRange })
 
       <div class="flex flex-wrap items-center gap-2">
         <template v-if="years.length">
-          <span id="release-jump-label" class="text-muted-foreground text-sm">Jump to</span>
+          <span
+            id="release-jump-label"
+            class="text-muted-foreground text-sm xl:w-full xl:text-xs xl:font-medium"
+            >Jump to</span
+          >
           <Select v-model="year">
             <SelectTrigger
               size="sm"
@@ -187,19 +191,20 @@ defineExpose({ focusRange })
     <slot />
 
     <!-- The months in view, newest first: an in-page jump to each section. Scrolls sideways
-         inside itself at phone width rather than widening the page. -->
-    <div v-if="months.length" class="flex items-start gap-2">
+         inside itself at phone width rather than widening the page; in the xl column it is a
+         contents list. -->
+    <div v-if="months.length" class="flex items-start gap-2 xl:block">
       <span class="text-muted-foreground w-14 shrink-0 pt-1 text-xs font-medium" aria-hidden="true">
         Months
       </span>
       <ul
-        class="-mx-1 flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-1 pb-1"
+        class="-mx-1 flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-1 pb-1 xl:mt-1 xl:flex-col xl:gap-1"
         aria-label="Months in view"
       >
         <li v-for="m in months" :key="m.key" class="shrink-0">
           <a
             :href="`#${monthAnchorId(m.key)}`"
-            class="hover:bg-accent inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs whitespace-nowrap transition-colors"
+            class="hover:bg-accent inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs whitespace-nowrap transition-colors xl:flex xl:justify-between xl:text-sm"
             :class="m.current ? 'border-info/40 bg-info/15 text-info' : 'text-muted-foreground'"
             :aria-current="m.current ? 'date' : undefined"
             :aria-label="chipName(m)"
@@ -218,7 +223,7 @@ defineExpose({ focusRange })
          sideways-scrolling chip row nor vanishes with it when every month is hidden. The count
          beside it says a gap is a choice, not missing data; the toggle's description reads it. -->
     <div v-if="loaded" class="flex items-center gap-2">
-      <span class="w-14 shrink-0" aria-hidden="true" />
+      <span class="w-14 shrink-0 xl:hidden" aria-hidden="true" />
       <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
         <Toggle
           v-model="hideEmpty"

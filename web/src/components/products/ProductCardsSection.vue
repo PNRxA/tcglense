@@ -5,7 +5,7 @@ import { PRODUCT_CARDS_PAGE_SIZE, useProductCardsQuery } from '@/composables/use
 import { useOwnedCounts } from '@/composables/useCollection'
 import { useWishlistCounts } from '@/composables/useWishlist'
 import CardGrid from '@/components/cards/CardGrid.vue'
-import { DETAIL_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
+import { ZONE_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
 import CardPagination from '@/components/cards/CardPagination.vue'
 import UpdatingOverlay from '@/components/cards/UpdatingOverlay.vue'
 import LoadingRow from '@/components/cards/LoadingRow.vue'
@@ -147,13 +147,13 @@ defineExpose({ open })
             :linked="false"
           />
         </div>
-        <UpdatingOverlay :loading="paging">
+        <UpdatingOverlay :loading="paging" class="@container">
           <CardGrid
             :game="game"
             :cards="cards"
             :ownership="ownership"
             :wishlist="wishlistOwnership"
-            :size-classes="DETAIL_CARD_SIZE_GRID_CLASS"
+            :size-classes="ZONE_CARD_SIZE_GRID_CLASS"
           />
         </UpdatingOverlay>
         <div class="mt-6">

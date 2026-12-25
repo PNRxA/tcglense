@@ -41,15 +41,14 @@ const backLink = useCardBackLink(game, card)
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <!-- Hierarchy trail (mirrors the JSON-LD BreadcrumbList; adds crawlable set links). The
       back link below stays — it's history-aware (issue #18/#63), a different affordance. -->
-    <PageBreadcrumbs v-if="crumbs.length" :items="crumbs" />
-
-    <div v-if="card" class="mb-6">
+    <div v-if="card" class="mb-2 flex flex-wrap items-start justify-between gap-x-6">
+      <PageBreadcrumbs :items="crumbs" />
       <RouterLink
         :to="backLink.to"
-        class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-sm"
+        class="mb-4 text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-sm"
       >
         <ArrowLeft class="size-4" />
         {{ backLink.label }}

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Check, CircleDollarSign, LayoutGrid, Palette, Wallet } from '@lucide/vue'
+import PageHeader from '@/components/PageHeader.vue'
 import BulkThresholdField from '@/components/shared/BulkThresholdField.vue'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -72,13 +73,10 @@ function onCardSize(value: unknown) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-2xl px-4 py-12">
-    <div class="mb-8">
-      <h1 class="text-3xl font-semibold tracking-tight">Settings</h1>
-      <p class="text-muted-foreground mt-2">Choose how TCGLense displays your collection.</p>
-    </div>
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
+    <PageHeader title="Settings">Choose how TCGLense displays your collection.</PageHeader>
 
-    <div class="grid gap-6">
+    <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
       <!-- Currency — unlike the device-local grid preferences, this follows the account. -->
       <Card>
         <CardHeader>

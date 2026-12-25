@@ -74,6 +74,8 @@ const summary = computed(() => {
     >
       <Heart class="size-4" /> Add gaps to wish list
     </Button>
+    <!-- The page's own gap action (clearing them), beside the other two. -->
+    <slot />
   </div>
 
   <Dialog v-model:open="open">

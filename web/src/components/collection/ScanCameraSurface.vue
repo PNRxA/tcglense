@@ -95,7 +95,7 @@ const guideStyle = computed(() => {
 const surfaceStyle = computed<Record<string, string>>(() => {
   const aspect = videoAspect.value
   const widthForHeightBudget = (rem: number) =>
-    `calc(${(aspect * 100).toFixed(4)}dvh - ${(aspect * rem).toFixed(4)}rem)`
+    `calc(${(aspect * 100).toFixed(4)}dvh - ${(aspect * rem).toFixed(4)}rem - ${aspect.toFixed(4)} * var(--app-bottom-offset))`
   return {
     aspectRatio: String(aspect),
     '--scan-mobile-width': widthForHeightBudget(15.5),
@@ -127,7 +127,7 @@ function syncVideoAspect() {
 <template>
   <div
     data-testid="scan-camera"
-    class="scan-camera-surface bg-muted relative mx-auto max-w-full overflow-hidden rounded-xl border"
+    class="scan-camera-surface bg-muted relative mx-auto max-w-full lg:mx-0 overflow-hidden rounded-xl border"
     :class="{ 'scan-camera-surface--active': isReady }"
     :style="surfaceStyle"
     :aria-busy="processing || undefined"

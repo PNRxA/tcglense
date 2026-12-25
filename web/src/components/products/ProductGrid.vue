@@ -5,7 +5,7 @@ import ProductTile from '@/components/products/ProductTile.vue'
 import ProductCountControl from '@/components/products/ProductCountControl.vue'
 import ReadonlyOwnedBadge from '@/components/cards/ReadonlyOwnedBadge.vue'
 import { useProductNavList } from '@/composables/useProductNavList'
-import { CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
+import { CARD_SIZE_GRID_CLASS, type CardSize } from '@/lib/cardSize'
 import { useCardSizeStore } from '@/stores/cardSize'
 import { useAuthStore } from '@/stores/auth'
 
@@ -26,12 +26,15 @@ const props = defineProps<{
   // someone else's public products would get an editor seeded with the owner's counts that
   // writes into their OWN collection (the same hazard CardGrid's `readonly` guards).
   readonly?: boolean
+  // Override the per-size column classes, as CardGrid's `sizeClasses` does: the card detail's
+  // sealed products sit in a zone that counts columns off its own width, not the viewport's.
+  sizeClasses?: Record<CardSize, string>
 }>()
 
 // The grid density follows the shared card-size preference (set via CardSizeMenu) so
 // the sealed grid matches the card grids the user is used to.
 const cardSize = useCardSizeStore()
-const gridClass = computed(() => CARD_SIZE_GRID_CLASS[cardSize.size])
+const gridClass = computed(() => (props.sizeClasses ?? CARD_SIZE_GRID_CLASS)[cardSize.size])
 
 // Quick-add controls (issue #364) are a signed-in feature (CardGrid parity).
 const auth = useAuthStore()

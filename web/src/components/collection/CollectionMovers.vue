@@ -5,7 +5,6 @@ import ChangeWindowToggle from '@/components/shared/ChangeWindowToggle.vue'
 import MoverLists from '@/components/shared/MoverLists.vue'
 import MoverRankControls from '@/components/shared/MoverRankControls.vue'
 import SetsScopeToggle from '@/components/collection/SetsScopeToggle.vue'
-import CollapsibleSection from '@/components/shared/CollapsibleSection.vue'
 import { useCollectionMoversQuery } from '@/composables/useCollection'
 import { useCurrency } from '@/composables/useCurrency'
 import type { MoverMinPrice, MoverWindow } from '@/lib/api'
@@ -15,12 +14,8 @@ import { DEFAULT_MOVER_MIN_PRICE, type MoverRank } from '@/lib/valueChange'
 // and loss movements across the cards and sealed products the user owns, from one day through
 // all captured history.
 //
-// It **rests collapsed** behind the shared `CollapsibleSection` disclosure (like the
-// breakdown and value-chart panels beside it, and the deck page's analytics): the landing is
-// a set grid with three analytics panels above it, and open, the three push the grid a
-// screen down. The body — window selector, Singles/Sealed switch and the two lists — mounts
-// only while open, and the query is gated on the same state, so a collapsed panel costs
-// nothing (per-mount state, deliberately not remembered: see `DeckStats`).
+// One section of the landing's insights card, which owns the open state: closed, this draws and
+// fetches nothing, but keeps the window, kind and ranking picked for the next time it opens.
 // The active window is fetched on demand — only the visible date range is computed server-side
 // — so most visitors, who never leave the default, never pay for the other six windows or the
 // all-time scan. Switching windows refetches once then caches (switching back is instant), and
@@ -30,15 +25,22 @@ import { DEFAULT_MOVER_MIN_PRICE, type MoverRank } from '@/lib/valueChange'
 // The lists rank by `$` change or by `%` change (the market trends' shared `MoverRankControls`):
 // both rankings ride every response, so that switch is client-side too; the `%` lists' baseline
 // floor (`$1+` … `$100+`) is the API's `min_price`, so changing it is one more keyed request.
-const props = defineProps<{ game: string }>()
+const props = defineProps<{
+  game: string
+  /** Whether the section is showing. */
+  open: boolean
+  /** Hold the read until the landing knows something is held. */
+  waiting?: boolean
+}>()
 const gameId = toRef(() => props.game)
 
-const expanded = ref(false)
 const activeWindow = ref<MoverWindow>('week')
 const showSealed = ref(false)
 const rank = ref<MoverRank>('usd')
 const minPrice = ref<MoverMinPrice>(DEFAULT_MOVER_MIN_PRICE)
-const query = useCollectionMoversQuery(gameId, activeWindow, minPrice, { enabled: expanded })
+const query = useCollectionMoversQuery(gameId, activeWindow, minPrice, {
+  enabled: computed(() => props.open && !props.waiting),
+})
 
 const movers = computed(() => query.data.value)
 const activeSeries = computed(() => (showSealed.value ? movers.value?.sealed : movers.value))
@@ -80,15 +82,12 @@ const asOfText = computed(() => {
 </script>
 
 <template>
-  <CollapsibleSection
-    v-model:expanded="expanded"
-    title="Biggest movers"
-    blurb="The largest single-copy price moves, in dollars or percent, across the cards and sealed products you own."
-    heading="h2"
-    class="mt-6"
-  >
+  <div v-if="open">
     <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-      <span v-if="asOfText" class="text-muted-foreground text-xs">as of {{ asOfText }}</span>
+      <!-- Holds its line until the date is known, so the controls stay where they are. -->
+      <span class="text-muted-foreground min-h-4 text-xs"
+        ><template v-if="asOfText">as of {{ asOfText }}</template></span
+      >
       <div class="flex max-w-full flex-wrap items-center justify-end gap-2">
         <SetsScopeToggle v-model="showSealed" collected-label="Singles" second-label="Sealed" />
         <ChangeWindowToggle v-model="activeWindow" label="Biggest movers window" />
@@ -111,12 +110,12 @@ const asOfText = computed(() => {
          reduced-motion aware), so the panel doesn't jump when the data lands. -->
     <div
       v-if="query.isPending.value"
-      class="grid gap-x-6 gap-y-4 sm:grid-cols-2"
+      class="grid gap-x-6 gap-y-4 xl:grid-cols-2"
       aria-hidden="true"
     >
-      <div v-for="side in 2" :key="side" class="space-y-2">
-        <Skeleton class="h-4 w-24" />
-        <Skeleton v-for="row in 3" :key="row" class="h-14 w-full" />
+      <div v-for="side in 2" :key="side" class="space-y-1">
+        <Skeleton class="mb-2 h-4 w-24" />
+        <Skeleton v-for="row in 5" :key="row" class="h-17 w-full" />
       </div>
     </div>
     <p v-else-if="query.isError.value" class="text-muted-foreground py-12 text-sm">
@@ -129,5 +128,5 @@ const asOfText = computed(() => {
       No price moves above this minimum for this window.
     </p>
     <MoverLists v-else :game="game" :gainers="gainers" :losers="losers" />
-  </CollapsibleSection>
+  </div>
 </template>

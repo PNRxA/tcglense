@@ -1,4 +1,4 @@
-import { computed, ref, watchEffect, type Ref } from 'vue'
+import { computed, ref, watch, watchEffect, type Ref } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import type { LifeCounter, LifeEvent, LifeSeat } from '@/lib/api'
 import type { LifeRotation } from '@/lib/api/life'
@@ -19,10 +19,18 @@ import {
   useLifeSessionQuery,
   useUndoLifeEventMutation,
 } from '@/composables/useLifeCounter'
+import { useFullViewport } from '@/composables/useFullViewport'
 import { useLifeTaps } from '@/composables/useLifeTaps'
 import { useLifeDevicesEnabled } from '@/composables/usePublicConfig'
 import { liveRefreshInterval } from '@/lib/lifeLiveRefresh'
 import { useWakeLock } from '@/composables/useWakeLock'
+import { useAuthStore } from '@/stores/auth'
+
+/** A screen that gets laid on the table: a phone or tablet by its size, or by touch being its
+ * main input (a large tablet in landscape is as wide as a laptop). */
+function isTableDevice(): boolean {
+  return window.matchMedia?.('(width < 80rem), (pointer: coarse)')?.matches === true
+}
 
 /**
  * The live life-counter engine: everything `LifeSessionView` needs to render and drive one
@@ -90,6 +98,18 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
   const seats = computed<LifeSeat[]>(() => session.value?.players ?? [])
   const events = computed<LifeEvent[]>(() => detail.value?.events ?? [])
   const isActive = computed(() => session.value?.status === 'active')
+
+  const auth = useAuthStore()
+  /** Nobody is signed in, so the page is the sign-in prompt whatever the cache still holds. */
+  const signedOut = computed(() => auth.sessionResolved && !auth.isAuthenticated)
+  /**
+   * There is no game to show: it never loaded, or it has since been deleted elsewhere (404). Any
+   * other failed background read keeps the running game on the table — the copy we hold is still
+   * the game being played.
+   */
+  const unavailable = computed(
+    () => query.isError.value && (!session.value || query.error.value?.status === 404),
+  )
 
   // The counter state, exactly as the server folded it — indexed for lookup, never re-derived.
   const counterRows = computed<LifeCounter[]>(() => detail.value?.counters ?? [])
@@ -266,8 +286,23 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
   /** The newest recorded change, which is the one an "Undo" button should offer. */
   const lastEvent = computed<LifeEvent | undefined>(() => events.value[events.value.length - 1])
 
-  /** Focus mode: the mat fills the viewport and the page chrome gets out of the way. */
+  /**
+   * Focus mode: the mat fills the viewport and the site's chrome gets out of the way. A game being
+   * played on a phone or tablet opens in it — the screen is lying between the players, where a
+   * sidebar or a tab bar only takes room from the totals. Recording the result ends it, because
+   * what comes next (the scoreboard, the history, the way out) is on the page.
+   */
   const focused = ref(false)
+  watch(
+    [sessionId, isActive],
+    ([, active]) => {
+      focused.value = active && (focused.value || isTableDevice())
+    },
+    { immediate: true },
+  )
+  // Only while the mat is what's on screen: the sign-in prompt and the error page are ordinary
+  // pages, and need the site's navigation.
+  useFullViewport(computed(() => focused.value && !signedOut.value && !unavailable.value))
 
   /** Elapsed play time, ticking while the game is live so the toolbar can show it. */
   const now = ref(Date.now())
@@ -298,6 +333,8 @@ export function useLifeSession(game: Ref<string>, sessionId: Ref<number>) {
     seats,
     events,
     isActive,
+    signedOut,
+    unavailable,
     layout,
     lines,
     seatViews,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { FileDown, TriangleAlert } from '@lucide/vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import { FileDown, TriangleAlert, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -10,6 +10,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import {
   ApiError,
   type CardExportFormat,
@@ -58,10 +59,29 @@ const props = defineProps<{
   total?: number
   /** Nothing to export (no results yet, or the query is in flight). */
   disabled?: boolean
+  /** Icon only below xl, for a crowded one-row toolbar. */
+  compact?: boolean
 }>()
 
 const exporting = ref(false)
 const errorMessage = ref<string | null>(null)
+const errorOpen = computed({
+  get: () => errorMessage.value !== null,
+  set: (open) => {
+    if (!open) errorMessage.value = null
+  },
+})
+// A failure belongs to the search it was for.
+watch(
+  () => [props.game, props.list, props.setCode, props.query, props.sort, props.includeRelated],
+  () => (errorMessage.value = null),
+)
+
+const anchor = useTemplateRef('anchor')
+function dismissError() {
+  errorMessage.value = null
+  anchor.value?.querySelector('button')?.focus()
+}
 
 // Exports are uncapped, so there is no limit to disclose — but a big one is a big file
 // and a slow download, and a visitor should know that before the browser stalls rather
@@ -131,46 +151,70 @@ async function download(format: CardExportFormat) {
 </script>
 
 <template>
-  <div class="relative">
-    <DropdownMenu>
-      <DropdownMenuTrigger as-child>
-        <Button variant="outline" size="sm" :disabled="disabled || exporting">
-          <FileDown />
-          Export
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" class="w-64">
-        <DropdownMenuLabel>Export these results</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="download('text')">
-          <span class="flex flex-col">
-            <span class="font-medium">Card list (.txt)</span>
-            <span class="text-muted-foreground text-xs">
-              {{ textNote }}
-            </span>
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem @select="download('names')">
-          <span class="flex flex-col">
-            <span class="font-medium">Card names (.txt)</span>
-            <span class="text-muted-foreground text-xs">
-              Names only, one per card — printings folded together.
-            </span>
-          </span>
-        </DropdownMenuItem>
-        <!-- Heads-up for a large export: it's the whole result set, so say how big
+  <Popover v-model:open="errorOpen">
+    <PopoverAnchor as-child>
+      <div ref="anchor">
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <Button variant="outline" size="sm" :disabled="disabled || exporting">
+              <FileDown />
+              <span :class="compact ? 'sr-only xl:not-sr-only' : undefined">Export</span>
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-64">
+            <DropdownMenuLabel>Export these results</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem @select="download('text')">
+              <span class="flex flex-col">
+                <span class="font-medium">Card list (.txt)</span>
+                <span class="text-muted-foreground text-xs">
+                  {{ textNote }}
+                </span>
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem @select="download('names')">
+              <span class="flex flex-col">
+                <span class="font-medium">Card names (.txt)</span>
+                <span class="text-muted-foreground text-xs">
+                  Names only, one per card — printings folded together.
+                </span>
+              </span>
+            </DropdownMenuItem>
+            <!-- Heads-up for a large export: it's the whole result set, so say how big
              that is. Absent for ordinary searches — nothing is capped or withheld. -->
-        <template v-if="isLarge">
-          <DropdownMenuSeparator />
-          <p class="text-muted-foreground px-2 py-1.5 text-xs">
-            <TriangleAlert class="mr-1 inline size-3 align-[-2px]" />
-            {{ sizeNote }}
-          </p>
-        </template>
-      </DropdownMenuContent>
-    </DropdownMenu>
-    <p v-if="errorMessage" class="text-destructive mt-2 text-sm" aria-live="polite">
-      {{ errorMessage }}
-    </p>
-  </div>
+            <template v-if="isLarge">
+              <DropdownMenuSeparator />
+              <p class="text-muted-foreground px-2 py-1.5 text-xs">
+                <TriangleAlert class="mr-1 inline size-3 align-[-2px]" />
+                {{ sizeNote }}
+              </p>
+            </template>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </PopoverAnchor>
+    <!-- Portalled, because the toolbar it sits in must keep its height and on a phone is a
+         sideways-scrolling strip that would clip it. It takes no focus on opening (the visitor may
+         have moved on while the request ran) and only a press outside or Escape closes it: the
+         menu handing focus back to its button must not. -->
+    <PopoverContent
+      align="end"
+      class="flex w-max max-w-72 items-start gap-2 py-2 pr-2 pl-3"
+      :collision-padding="8"
+      @open-auto-focus.prevent
+      @close-auto-focus.prevent
+      @focus-outside.prevent
+    >
+      <p class="text-destructive min-w-0 py-1 text-sm" role="alert">{{ errorMessage }}</p>
+      <Button
+        variant="ghost"
+        size="icon"
+        class="size-7 shrink-0 max-md:size-11"
+        aria-label="Dismiss"
+        @click="dismissError"
+      >
+        <X />
+      </Button>
+    </PopoverContent>
+  </Popover>
 </template>

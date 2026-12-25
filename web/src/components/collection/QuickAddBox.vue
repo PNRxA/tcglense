@@ -50,6 +50,10 @@ const props = withDefaults(
     pickOnly?: boolean
     targetLabel?: string
     acceptPick?: (name: string) => boolean | Promise<boolean>
+    /** Sizes and places the suggestion list when the box is narrower than its options need. */
+    listClass?: string
+    /** Overrides the default placeholder where a neighbouring control already says the kind. */
+    placeholder?: string
     /** Each landed write, with the list it went to — a callback, so it still reaches the host
      * when the save lands after this box has unmounted (see below). */
     reportSaved?: (write: QuickAddSaved, list: CardListTarget) => void
@@ -60,6 +64,8 @@ const props = withDefaults(
     pickOnly: false,
     targetLabel: undefined,
     acceptPick: undefined,
+    listClass: 'w-full',
+    placeholder: undefined,
     reportSaved: undefined,
   },
 )
@@ -142,7 +148,9 @@ const pending = computed(
 const showDropdown = computed(() => open.value && trimmedTerm.value.length >= QUICK_ADD_MIN_CHARS)
 
 // Strings that vary by kind, computed once (from the fixed `kind`).
-const placeholder = isProduct ? 'Quick add a sealed product by name…' : 'Quick add a card by name…'
+const defaultPlaceholder = isProduct
+  ? 'Quick add a sealed product by name…'
+  : 'Quick add a card by name…'
 const inputAriaLabel = computed(() => {
   if (isProduct) return `Quick add a sealed product to your ${listName.value}`
   if (props.targetLabel) return `Find a card by name to add to ${props.targetLabel}`
@@ -296,7 +304,7 @@ function onKeydown(event: KeyboardEvent) {
       ref="inputRef"
       v-model="term"
       class="pl-9"
-      :placeholder="placeholder"
+      :placeholder="placeholder ?? defaultPlaceholder"
       :aria-label="inputAriaLabel"
       role="combobox"
       aria-autocomplete="list"
@@ -322,7 +330,8 @@ function onKeydown(event: KeyboardEvent) {
       :id="listboxId"
       role="listbox"
       :aria-label="listboxLabel"
-      class="bg-popover text-popover-foreground absolute z-40 mt-1 max-h-72 w-full overflow-auto rounded-md border p-1 shadow-md"
+      class="bg-popover text-popover-foreground absolute z-40 mt-1 max-h-72 overflow-auto rounded-md border p-1 shadow-md"
+      :class="listClass"
     >
       <button
         v-for="(option, index) in suggestions"

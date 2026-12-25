@@ -281,3 +281,32 @@ describe('CardPagination as links', () => {
     expect(wrapper.emitted('update:page')).toEqual([[3]])
   })
 })
+
+// The count row's small form: icon buttons with names, over the very same links.
+describe('CardPagination compact', () => {
+  it('keeps crawlable links, named for assistive tech', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }],
+    })
+    await router.push('/cards/mtg/cards?q=t:goblin&page=2')
+    const wrapper = mount(CardPagination, {
+      props: { page: 2, pageSize: 60, total: 300, compact: true },
+      global: { plugins: [router] },
+    })
+    const prevLink = wrapper.get('a[rel="prev"]')
+    const nextLink = wrapper.get('a[rel="next"]')
+    expect(prevLink.attributes('href')).toBe('/cards/mtg/cards?q=t:goblin')
+    expect(prevLink.attributes('aria-label')).toBe('Previous page')
+    expect(nextLink.attributes('href')).toBe('/cards/mtg/cards?q=t:goblin&page=3')
+    expect(nextLink.attributes('aria-label')).toBe('Next page')
+    expect(wrapper.text()).toBe('Page 2 of 5')
+  })
+
+  it('still hides on a single page', () => {
+    const wrapper = mount(CardPagination, {
+      props: { page: 1, pageSize: 60, total: 10, compact: true },
+    })
+    expect(wrapper.text()).toBe('')
+  })
+})

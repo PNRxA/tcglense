@@ -129,16 +129,16 @@ usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, u
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="[{ label: 'Releases', to: '/releases' }, { label: gameName }]" />
 
-    <header class="mb-8 flex flex-wrap items-start justify-between gap-4">
-      <div class="max-w-xl">
-        <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
-          <CalendarDays class="size-7" />
+    <header class="mb-5 flex flex-wrap items-start justify-between gap-x-6 gap-y-3 xl:flex-nowrap">
+      <div class="min-w-0 max-w-3xl">
+        <h1 class="flex items-center gap-2 text-2xl font-semibold tracking-tight sm:text-3xl">
+          <CalendarDays class="size-6 shrink-0 sm:size-7" />
           {{ gameName }} release calendar
         </h1>
-        <p class="text-muted-foreground mt-2 max-w-prose">
+        <p class="text-muted-foreground mt-1 text-sm text-pretty">
           What's coming and what landed, month by month: sets with the decks and sealed products
           they ship, and Secret Lair drops. Dates are the catalog's own; Secret Lair queue and sale
           times follow Wizards' usual schedule.
@@ -152,7 +152,7 @@ usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, u
           <template v-if="upcomingCount"> · {{ upcomingCount }} upcoming</template>
         </p>
       </div>
-      <div class="flex flex-col items-start gap-1 sm:items-end">
+      <div class="flex shrink-0 flex-col items-start gap-1 xl:items-end">
         <!-- The bridge to the subscription this page is the face of. Signed out, the route
              prompts for sign-in and returns here — the button doesn't second-guess it. -->
         <RouterLink :to="RELEASE_HEADS_UP_PATH" :class="buttonVariants({ variant: 'default' })">
@@ -163,7 +163,12 @@ usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, u
       </div>
     </header>
 
-    <div ref="navEl" class="scroll-mt-4">
+    <!-- xl and up: the navigator is a column of its own that stays in view beside the months.
+      `navEl` is the whole region, since a stuck navigator never reads as scrolled away. -->
+    <div
+      ref="navEl"
+      class="scroll-mt-4 xl:grid xl:grid-cols-[17rem_minmax(0,1fr)] xl:items-start xl:gap-8"
+    >
       <ReleaseMonthNav
         ref="monthNav"
         :top="nav.top.value"
@@ -175,6 +180,7 @@ usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, u
         :filtered="types.active.value"
         :loaded="!!query.data.value"
         :hidden-months="hiddenMonths"
+        class="mb-6 xl:sticky xl:top-4 xl:mb-0 xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto"
         @go="navigate"
       >
         <ReleaseTypeFilter
@@ -183,89 +189,98 @@ usePageMeta(pageMetaOptions(() => releasesPageMeta(game.value, gameName.value, u
           :counted="!!query.data.value"
         />
       </ReleaseMonthNav>
-    </div>
 
-    <LoadingRow v-if="query.isPending.value" label="Loading releases…" />
-    <p v-else-if="query.isError.value" class="text-destructive py-12">
-      Couldn't load the release calendar. Please retry.
-    </p>
-
-    <template v-else>
-      <!-- Every month of the window hidden as empty: say so rather than leave a blank page. -->
-      <div
-        v-if="!shownMonths.length && hiddenMonths"
-        class="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2 py-12 text-sm"
-        data-test="release-all-hidden"
-      >
-        <p>
-          {{
-            types.active.value
-              ? 'No matching releases in these months.'
-              : 'No releases in these months.'
-          }}
+      <div class="min-w-0">
+        <LoadingRow v-if="query.isPending.value" label="Loading releases…" />
+        <p v-else-if="query.isError.value" class="text-destructive py-12">
+          Couldn't load the release calendar. Please retry.
         </p>
-        <Button variant="outline" size="sm" data-test="release-show-empty" @click="showEmptyMonths">
-          Show empty months
-        </Button>
-      </div>
-      <div v-else class="space-y-10">
-        <section
-          v-for="month in shownMonths"
-          :id="monthAnchorId(month.key)"
-          :key="month.key"
-          :aria-label="month.label"
-          class="scroll-mt-4 outline-none"
-        >
-          <div class="mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b pb-2">
-            <h2 class="text-xl font-semibold tracking-tight">{{ month.label }}</h2>
-            <span
-              v-if="month.current"
-              class="bg-info/15 text-info rounded-md px-1.5 py-0.5 text-xs"
-            >
-              This month
-            </span>
-            <span v-if="month.entries.length" class="text-muted-foreground text-sm">
-              {{ monthCountLabel(month) }}
-            </span>
-          </div>
-          <p
-            v-if="!month.entries.length && month.hidden"
-            class="text-muted-foreground py-2 text-sm"
-          >
-            No matching releases this month.
-          </p>
-          <p v-else-if="!month.entries.length" class="text-muted-foreground py-2 text-sm">
-            Nothing in the catalog for this month yet.
-          </p>
-          <div v-else class="space-y-6">
-            <div
-              v-for="group in month.groups"
-              :key="group.kind"
-              :data-group="group.kind"
-              class="space-y-3"
-            >
-              <h3 class="text-muted-foreground text-xs font-medium tracking-wide uppercase">
-                {{ group.label }}
-                <span class="tabular-nums">· {{ group.entries.length }}</span>
-              </h3>
-              <ReleaseGroupItems
-                :game="game"
-                :entries="group.entries"
-                :tense-at="tenseAt"
-                @started="tenseAt = Date.now()"
-              />
-            </div>
-          </div>
-        </section>
-      </div>
 
-      <div class="mt-10 flex justify-center border-t pt-6">
-        <ReleaseWindowStepper
-          :older="nav.steps.value.older"
-          :newer="nav.steps.value.newer"
-          @go="navigate"
-        />
+        <template v-else>
+          <!-- Every month of the window hidden as empty: say so rather than leave a blank page. -->
+          <div
+            v-if="!shownMonths.length && hiddenMonths"
+            class="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2 py-12 text-sm"
+            data-test="release-all-hidden"
+          >
+            <p>
+              {{
+                types.active.value
+                  ? 'No matching releases in these months.'
+                  : 'No releases in these months.'
+              }}
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              data-test="release-show-empty"
+              @click="showEmptyMonths"
+            >
+              Show empty months
+            </Button>
+          </div>
+          <div v-else class="space-y-8">
+            <section
+              v-for="month in shownMonths"
+              :id="monthAnchorId(month.key)"
+              :key="month.key"
+              :aria-label="month.label"
+              class="scroll-mt-4 outline-none"
+            >
+              <div class="mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b pb-2">
+                <h2 class="text-xl font-semibold tracking-tight">{{ month.label }}</h2>
+                <span
+                  v-if="month.current"
+                  class="bg-info/15 text-info rounded-md px-1.5 py-0.5 text-xs"
+                >
+                  This month
+                </span>
+                <span v-if="month.entries.length" class="text-muted-foreground text-sm">
+                  {{ monthCountLabel(month) }}
+                </span>
+              </div>
+              <p
+                v-if="!month.entries.length && month.hidden"
+                class="text-muted-foreground py-2 text-sm"
+              >
+                No matching releases this month.
+              </p>
+              <p v-else-if="!month.entries.length" class="text-muted-foreground py-2 text-sm">
+                Nothing in the catalog for this month yet.
+              </p>
+              <div v-else class="space-y-6">
+                <div
+                  v-for="group in month.groups"
+                  :key="group.kind"
+                  :data-group="group.kind"
+                  class="grid grid-cols-1 items-start gap-3 2xl:grid-cols-2"
+                >
+                  <h3
+                    class="2xl:col-span-2 text-muted-foreground text-xs font-medium tracking-wide uppercase"
+                  >
+                    {{ group.label }}
+                    <span class="tabular-nums">· {{ group.entries.length }}</span>
+                  </h3>
+                  <ReleaseGroupItems
+                    :game="game"
+                    :entries="group.entries"
+                    :tense-at="tenseAt"
+                    @started="tenseAt = Date.now()"
+                  />
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="mt-10 flex justify-center border-t pt-6">
+            <ReleaseWindowStepper
+              :older="nav.steps.value.older"
+              :newer="nav.steps.value.newer"
+              @go="navigate"
+            />
+          </div>
+        </template>
       </div>
-    </template>
+    </div>
   </div>
 </template>

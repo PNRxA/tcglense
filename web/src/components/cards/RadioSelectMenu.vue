@@ -24,8 +24,10 @@ withDefaults(
     triggerLabel: string
     align?: 'start' | 'center' | 'end'
     contentClass?: string
+    // In a crowded one-row toolbar: icon only below xl (the label stays its accessible name).
+    compact?: boolean
   }>(),
-  { align: 'end', contentClass: undefined },
+  { align: 'end', contentClass: undefined, compact: false },
 )
 
 const model = defineModel<string>({ required: true })
@@ -38,10 +40,17 @@ function onSelect(value: string | undefined) {
 <template>
   <DropdownMenu>
     <DropdownMenuTrigger as-child>
-      <Button variant="outline" size="sm" class="gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        class="gap-2"
+        :title="compact ? `${label}: ${triggerLabel}` : undefined"
+      >
         <component :is="triggerIcon" class="size-4" />
-        <span class="truncate">{{ triggerLabel }}</span>
-        <ChevronDown class="size-4 opacity-60" />
+        <span class="truncate" :class="compact ? 'sr-only xl:not-sr-only' : undefined">
+          {{ triggerLabel }}
+        </span>
+        <ChevronDown class="size-4 opacity-60" :class="compact ? 'max-xl:hidden' : undefined" />
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent :align="align" :class="contentClass">

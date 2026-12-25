@@ -6,6 +6,7 @@ import { useCollectionProductCounts } from '@/composables/useCollection'
 import { useWishlistProductCounts } from '@/composables/useWishlist'
 import ProductGrid from '@/components/products/ProductGrid.vue'
 import CollapsibleSection from '@/components/shared/CollapsibleSection.vue'
+import { ZONE_CARD_SIZE_GRID_CLASS } from '@/lib/cardSize'
 
 // The card-detail "Sealed products" section: which sealed products this card is found
 // in (decks / promos / Secret Lair), can be pulled from (boosters), or may be in
@@ -67,7 +68,7 @@ watch(id, () => {
 </script>
 
 <template>
-  <section v-if="sections.length">
+  <section v-if="sections.length" class="@container">
     <h2 class="mb-3 text-base font-semibold tracking-tight">Sealed products</h2>
     <div class="space-y-3">
       <CollapsibleSection
@@ -78,7 +79,13 @@ watch(id, () => {
         :count="section.products.length"
         :blurb="section.blurb"
       >
-        <ProductGrid :game="game" :products="section.products" :owned="owned" :wanted="wanted" />
+        <ProductGrid
+          :game="game"
+          :products="section.products"
+          :owned="owned"
+          :wanted="wanted"
+          :size-classes="ZONE_CARD_SIZE_GRID_CLASS"
+        />
       </CollapsibleSection>
     </div>
   </section>

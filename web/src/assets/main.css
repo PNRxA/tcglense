@@ -3,6 +3,9 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The sidebar's nav list in a container wide enough for its labels, i.e. not the icon rail. */
+@custom-variant labelled (@container nav (width >= 8rem));
+
 /*
  * TCGLense design system — "Nightfoil" neutrals + a switchable accent.
  *
@@ -100,6 +103,9 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  /* The page width (`max-w-page`): every catalog/library page wrapper; fills a 1920px screen beside the sidebar.
+     Reading and form pages stay on Tailwind's own narrower steps. */
+  --container-page: 105rem;
   /* Elevation utilities (shadow-card, shadow-lift) that swap per theme — light mode
      casts warm ink, dark mode needs true black at higher opacity to read at all. */
   --shadow-card: var(--surface-shadow);
@@ -276,7 +282,30 @@
   --ring: oklch(0.67 0.119 152);
 }
 
+/*
+ * The one offset for anything fixed or stuck to the viewport's bottom: the phone tab bar's
+ * height (`AppTabBar`, which wears `data-app-tab-bar`), or 0 when there is no bar — from md up,
+ * on the full-screen table, in maintenance. On :root so teleported content reads it too.
+ * A dock that needs the thumb zone to itself (the live scanner's) wears
+ * `data-replaces-tab-bar`: the bar leaves and the offset returns to 0 while it is mounted.
+ */
+:root {
+  --app-bottom-offset: 0px;
+}
+@media (width < 48rem) {
+  :root:has([data-app-tab-bar]):not(:has([data-replaces-tab-bar])) {
+    --app-bottom-offset: calc(4rem + env(safe-area-inset-bottom));
+  }
+  :root:has([data-replaces-tab-bar]) [data-app-tab-bar] {
+    display: none;
+  }
+}
+
 @layer base {
+  /* Keyboard focus and scrollIntoView stop above the tab bar rather than under it. */
+  html {
+    scroll-padding-bottom: var(--app-bottom-offset);
+  }
   * {
     @apply border-border outline-ring/50;
   }

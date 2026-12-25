@@ -10,6 +10,7 @@ import {
 // live in localStorage rather than server state and follow the browser they were set in.
 const AUTO_SCROLL_TO_REVIEW_KEY = 'tcglense_scan_auto_scroll_review'
 const HANDS_FREE_KEY = 'tcglense_scan_hands_free'
+const ASSISTANT_TIP_DISMISSED_KEY = 'tcglense_scan_assistant_tip_dismissed'
 const DESTINATION_KEY = 'tcglense_scan_destination'
 
 const isString = (value: unknown): value is string => typeof value === 'string'
@@ -33,6 +34,13 @@ export const useScanPreferencesStore = defineStore('scanPreferences', () => {
     handsFree.value = next
   }
 
+  // The "add cards by voice" tip (ScanAssistantTip), once hidden, stays hidden on this device.
+  const assistantTipDismissed = persistedBoolRef(ASSISTANT_TIP_DISMISSED_KEY, false)
+
+  function dismissAssistantTip() {
+    assistantTipDismissed.value = true
+  }
+
   // Where the last scanning session wrote (`lib/scanDestination.ts`'s key), restored on the
   // next visit when that binder/deck still exists. Only the place is remembered — never the
   // "also add to my collection" switch, which is a per-session yes.
@@ -51,6 +59,8 @@ export const useScanPreferencesStore = defineStore('scanPreferences', () => {
     setAutoScrollToReview,
     handsFree,
     setHandsFree,
+    assistantTipDismissed,
+    dismissAssistantTip,
     lastDestination,
     destination,
     setDestination,

@@ -103,6 +103,7 @@ const loginTo = computed(() => ({ path: '/login', query: { redirect: route.fullP
           <Button
             variant="outline"
             size="icon"
+            class="max-md:size-11"
             :disabled="loading || row.value <= 0"
             :aria-label="`Remove one ${row.label.toLowerCase()} copy`"
             @click="adjust(row.key, -1)"
@@ -113,6 +114,7 @@ const loginTo = computed(() => ({ path: '/login', query: { redirect: route.fullP
           <Button
             variant="outline"
             size="icon"
+            class="max-md:size-11"
             :disabled="loading"
             :aria-label="`Add one ${row.label.toLowerCase()} copy`"
             @click="adjust(row.key, 1)"

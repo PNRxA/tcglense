@@ -31,9 +31,14 @@ const label = computed(
   <div
     role="group"
     :aria-label="label"
-    class="border-info/30 bg-info/5 space-y-2 rounded-2xl border p-2 sm:space-y-3 sm:p-3"
+    class="border-info/30 bg-info/5 grid grid-cols-1 items-start gap-2 rounded-2xl border p-2 sm:gap-3 sm:p-3 2xl:col-span-2 2xl:grid-cols-2"
   >
-    <SaleCountdown :sale="sale" :drop-count="entries.length" @started="emit('started')" />
+    <SaleCountdown
+      class="2xl:col-span-2"
+      :sale="sale"
+      :drop-count="entries.length"
+      @started="emit('started')"
+    />
     <ReleaseEntry
       v-for="entry in entries"
       :key="entry.key"

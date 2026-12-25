@@ -44,7 +44,7 @@ const gapsLine = computed(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <StatsSubpageHeader :game="game" :game-name="gameName" :page="page" />
 
     <StatsUnknownGame v-if="unknownGame" :game="game" />
@@ -63,98 +63,101 @@ const gapsLine = computed(() => {
           foil; unpriced printings are left out of every price, never counted as zero.
         </span>
       </p>
-      <div class="grid gap-6 lg:grid-cols-2 lg:items-start">
-        <ReprintSection
-          title="Most reprinted"
-          caption="Cards with the most printings, basic lands aside."
-          :items="stats.most_reprinted.top"
-          :item-key="cardKey"
-          :count-line="
-            topOfLine(
-              stats.most_reprinted.top.length,
-              stats.most_reprinted.reprinted,
-              'reprinted card',
-            )
-          "
-          empty-text="No card has been reprinted yet."
-        >
-          <template #row="{ item }">
-            <ReprintRankedRow :game="game" :entry="item" variant="printings" />
-          </template>
-        </ReprintSection>
-        <ReprintSection
-          title="Due for a reprint"
-          :caption="`Reprinted cards whose newest printing is oldest, from ${floor} at the cheapest printing. The Reserved List can't be reprinted, so it's left out.`"
-          :items="stats.due_for_reprint.top"
-          :item-key="cardKey"
-          :count-line="
-            topOfLine(stats.due_for_reprint.top.length, stats.due_for_reprint.eligible, 'card')
-          "
-          :empty-text="`No reprinted card from ${floor} yet.`"
-        >
-          <template #row="{ item }">
-            <ReprintRankedRow :game="game" :entry="item" variant="due" />
-          </template>
-        </ReprintSection>
-        <ReprintSection
-          title="Never reprinted"
-          :caption="`Cards with a single printing, from ${floor}, dearest first. The Reserved List is left out.`"
-          :items="stats.never_reprinted.top"
-          :item-key="cardKey"
-          :count-line="
-            topOfLine(stats.never_reprinted.top.length, stats.never_reprinted.eligible, 'card')
-          "
-          :empty-text="`No single-printing card from ${floor}.`"
-        >
-          <template #row="{ item }">
-            <ReprintRankedRow :game="game" :entry="item" variant="single" />
-          </template>
-        </ReprintSection>
-        <ReprintSection
-          title="The Reserved List"
-          caption="Cards Wizards has promised never to reprint, dearest first by their cheapest printing."
-          :items="stats.reserved_list.top"
-          :item-key="cardKey"
-          :count-line="
-            topOfLine(stats.reserved_list.top.length, stats.reserved_list.priced, 'priced card')
-          "
-          :empty-text="
-            stats.reserved_list.cards > 0
-              ? 'No Reserved List card has a price yet.'
-              : 'No Reserved List cards in the catalog.'
-          "
-        >
-          <template #row="{ item }">
-            <ReprintRankedRow :game="game" :entry="item" variant="reserved" />
-          </template>
-        </ReprintSection>
-        <ReprintSection
-          title="Widest price gaps"
-          caption="The biggest dollar gap between a card's cheapest and dearest priced printings."
-          :items="stats.price_gaps.top"
-          :item-key="gapKey"
-          :count-line="gapsLine"
-          empty-text="No card has two printings priced apart yet."
-        >
-          <template #row="{ item }">
-            <PriceGapRow :game="game" :gap="item" />
-          </template>
-        </ReprintSection>
-        <ReprintSection
-          title="Basic lands"
-          caption="Ranked on their own, so they don't swamp the lists above."
-          :items="stats.basic_lands.top"
-          :item-key="cardKey"
-          :count-line="
-            `${countOf(stats.basic_lands.cards, 'basic land')}, ` +
-            `${countOf(stats.basic_lands.printings, 'printing')} in all`
-          "
-          empty-text="No basic lands in the catalog."
-        >
-          <template #row="{ item }">
-            <ReprintRankedRow :game="game" :entry="item" variant="printings" />
-          </template>
-        </ReprintSection>
+      <!-- Columns off the lists' own width: three once each still fits a price beside a name. -->
+      <div class="@container">
+        <div class="grid items-start gap-4 @2xl:grid-cols-2 @min-[68rem]:grid-cols-3">
+          <ReprintSection
+            title="Most reprinted"
+            caption="Cards with the most printings, basic lands aside."
+            :items="stats.most_reprinted.top"
+            :item-key="cardKey"
+            :count-line="
+              topOfLine(
+                stats.most_reprinted.top.length,
+                stats.most_reprinted.reprinted,
+                'reprinted card',
+              )
+            "
+            empty-text="No card has been reprinted yet."
+          >
+            <template #row="{ item }">
+              <ReprintRankedRow :game="game" :entry="item" variant="printings" />
+            </template>
+          </ReprintSection>
+          <ReprintSection
+            title="Due for a reprint"
+            :caption="`Reprinted cards whose newest printing is oldest, from ${floor} at the cheapest printing. The Reserved List can't be reprinted, so it's left out.`"
+            :items="stats.due_for_reprint.top"
+            :item-key="cardKey"
+            :count-line="
+              topOfLine(stats.due_for_reprint.top.length, stats.due_for_reprint.eligible, 'card')
+            "
+            :empty-text="`No reprinted card from ${floor} yet.`"
+          >
+            <template #row="{ item }">
+              <ReprintRankedRow :game="game" :entry="item" variant="due" />
+            </template>
+          </ReprintSection>
+          <ReprintSection
+            title="Never reprinted"
+            :caption="`Cards with a single printing, from ${floor}, dearest first. The Reserved List is left out.`"
+            :items="stats.never_reprinted.top"
+            :item-key="cardKey"
+            :count-line="
+              topOfLine(stats.never_reprinted.top.length, stats.never_reprinted.eligible, 'card')
+            "
+            :empty-text="`No single-printing card from ${floor}.`"
+          >
+            <template #row="{ item }">
+              <ReprintRankedRow :game="game" :entry="item" variant="single" />
+            </template>
+          </ReprintSection>
+          <ReprintSection
+            title="The Reserved List"
+            caption="Cards Wizards has promised never to reprint, dearest first by their cheapest printing."
+            :items="stats.reserved_list.top"
+            :item-key="cardKey"
+            :count-line="
+              topOfLine(stats.reserved_list.top.length, stats.reserved_list.priced, 'priced card')
+            "
+            :empty-text="
+              stats.reserved_list.cards > 0
+                ? 'No Reserved List card has a price yet.'
+                : 'No Reserved List cards in the catalog.'
+            "
+          >
+            <template #row="{ item }">
+              <ReprintRankedRow :game="game" :entry="item" variant="reserved" />
+            </template>
+          </ReprintSection>
+          <ReprintSection
+            title="Widest price gaps"
+            caption="The biggest dollar gap between a card's cheapest and dearest priced printings."
+            :items="stats.price_gaps.top"
+            :item-key="gapKey"
+            :count-line="gapsLine"
+            empty-text="No card has two printings priced apart yet."
+          >
+            <template #row="{ item }">
+              <PriceGapRow :game="game" :gap="item" />
+            </template>
+          </ReprintSection>
+          <ReprintSection
+            title="Basic lands"
+            caption="Ranked on their own, so they don't swamp the lists above."
+            :items="stats.basic_lands.top"
+            :item-key="cardKey"
+            :count-line="
+              `${countOf(stats.basic_lands.cards, 'basic land')}, ` +
+              `${countOf(stats.basic_lands.printings, 'printing')} in all`
+            "
+            empty-text="No basic lands in the catalog."
+          >
+            <template #row="{ item }">
+              <ReprintRankedRow :game="game" :entry="item" variant="printings" />
+            </template>
+          </ReprintSection>
+        </div>
       </div>
     </div>
   </div>

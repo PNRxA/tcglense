@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { Skeleton } from '@/components/ui/skeleton'
+import { SET_TILE_GRID_CLASS } from '@/lib/setTileGrid'
 
 // Placeholder for SetGroupGrid while a set list loads. Reproduces the real grid's
-// static column mechanism (sm:grid-cols-2 lg:grid-cols-3) and SetTile's bordered tile
+// column mechanism (`SET_TILE_GRID_CLASS`) and SetTile's bordered tile
 // shape — icon square + two text lines + the footer-row spacer that keeps childless
 // tiles the same height as collapsible ones — so the incoming layout is reserved.
 withDefaults(defineProps<{ count?: number }>(), { count: 9 })
 </script>
 
 <template>
-  <div class="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+  <div :class="SET_TILE_GRID_CLASS">
     <div v-for="i in count" :key="i" class="rounded-xl border p-3">
       <div class="flex items-center gap-3">
         <Skeleton class="size-10 shrink-0 rounded-lg" />

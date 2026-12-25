@@ -4428,7 +4428,8 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   reorder anything; a list short of `top_k` already holds everything, so no lookup runs.
 - **Detector readiness is explicit.** The npm-bundled OpenCV runtime is a multi-megabyte
   payload that compiles embedded WASM on the main thread. The dedicated scanner route starts
-  warming it as soon as the page mounts, overlapping that cost with reading and camera
+  warming it as soon as its signed-in page (`ScanWorkspace`) mounts — never for a signed-out
+  visitor, whose `/scan` is a static prompt — overlapping that cost with reading and camera
   permission rather than waiting for the live preview. The ordinary warm-up window does not
   run the lightweight detector: letting that weaker algorithm establish a lock and then
   switching geometry underneath it made cold production loads behave differently from warm
@@ -4453,7 +4454,7 @@ freshly synced database the almanac and artists were 1.9–2.4 s — see the vac
   `loadOpenCv` dynamically imports **that wrapper** instead. Because the wrapper is a genuine ES
   module, dynamically importing it yields a normal namespace whose `default` is the real
   promise, and the interop stays local and correct. OpenCV still ends up in its own ~15 MB lazy
-  chunk (the wrapper is reached only via dynamic import from `ScanView`). The same thenable
+  chunk (the wrapper is reached only via dynamic import behind `ScanWorkspace`). The same thenable
   mis-assimilation is why the Node integration spec `require()`s the package directly rather
   than going through `loadOpenCv`. `opencvRuntime.spec.ts` pins the wrapper indirection; don't
   collapse it back to a direct `@techstark/opencv-js` dynamic import (verify a real `vite build`,

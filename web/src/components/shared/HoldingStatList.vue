@@ -11,7 +11,8 @@ import type { MoverWindow } from '@/lib/api'
 // unpriced money value straight through and have just that stat self-hide (matching the old
 // per-`<dl>` `v-if` gates); pass an empty `items` array and the whole list renders nothing.
 // `size="lg"` bumps the value type scale for the combined overview so it reads as the
-// headline above the smaller per-section rows. A money stat may carry a `change` — its
+// headline above the smaller per-section rows; `size="sm"` sits under a headline figure of its
+// own (HoldingOverview). A money stat may carry a `change` — its
 // movement over a window — rendered as a one-line delta beneath the value (the collection's
 // totals do; the wish list, a shopping list, never does). Bind `v-model:change-window` to
 // make every change line's window tag a picker for that shared window; unbound, the tags are
@@ -27,12 +28,14 @@ export interface StatItem {
   value: string | null | undefined
   /** The stat's movement (see `describeValueChange`); absent/null shows the value alone. */
   change?: StatChange | null
+  /** The movement is still loading: hold its line, so its arrival moves nothing below. */
+  changePending?: boolean
 }
 
 const props = withDefaults(
   defineProps<{
     items: StatItem[]
-    size?: 'md' | 'lg'
+    size?: 'sm' | 'md' | 'lg'
   }>(),
   { size: 'md' },
 )
@@ -58,7 +61,10 @@ const shown = computed(() => props.items.filter((item) => item.value != null))
       </dt>
       <!-- The movement lives inside the <dd>: it is part of the value's definition (and a
            <dl> wrapper <div> may hold nothing but <dt>/<dd> children). -->
-      <dd class="font-semibold tabular-nums" :class="size === 'lg' ? 'text-2xl' : 'text-xl'">
+      <dd
+        class="font-semibold tabular-nums"
+        :class="{ sm: 'text-base', md: 'text-xl', lg: 'text-2xl' }[size]"
+      >
         <span>{{ item.value }}</span>
         <StatChangeLine
           v-if="item.change"
@@ -66,6 +72,7 @@ const shown = computed(() => props.items.filter((item) => item.value != null))
           :pickable="changeWindow !== undefined"
           @pick="changeWindow = $event"
         />
+        <div v-else-if="item.changePending" class="mt-0.5 h-5" aria-hidden="true" />
       </dd>
     </div>
   </dl>

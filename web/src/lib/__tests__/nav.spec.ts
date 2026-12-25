@@ -3,9 +3,11 @@ import type { Game } from '@/lib/api'
 import { HeartPulse, Layers, Swords, Trophy, Wrench } from '@lucide/vue'
 import {
   NAV,
+  activeNavLink,
   allNavItems,
   groupWarmTargets,
   itemWarmTargets,
+  landingTabs,
   publicNavItems,
   resolveGroup,
   resolveItem,
@@ -253,7 +255,7 @@ describe('publicNavItems', () => {
   it('is account-free and excludes the bare API link', () => {
     const landings = publicNavItems().map((item) => item.landing)
     expect(publicNavItems().every((item) => !item.auth)).toBe(true)
-    expect(landings).not.toContain('/scan')
+    expect(landings).toContain('/scan')
     // /docs is a `kind: 'link'` root, so it stays in the footer's Project column.
     expect(landings).not.toContain('/docs')
     expect(landings).toContain('/decks')
@@ -324,7 +326,67 @@ describe('the menu roots', () => {
       'decks',
       'binders',
       'wishlist',
+      'scan',
       'tools',
     ])
+  })
+})
+
+describe('activeNavLink', () => {
+  const groups = NAV.flatMap((root) => (root.kind === 'menu' ? root.groups : [])).map((group) =>
+    resolveGroup(group, GAMES),
+  )
+  const cases: Array<[path: string, link: string | null]> = [
+    ['/cards/mtg', '/cards/mtg'],
+    ['/cards/mtg/', '/cards/mtg'],
+    ['/cards/mtg/cards/abc', '/cards/mtg'],
+    ['/cards/pkm/sets/x', '/cards/pkm'],
+    ['/collection/mtg/sets/x', '/collection/mtg'],
+    // The deepest destination wins where one path sits inside another's.
+    ['/decks/mtg/12', '/decks/mtg'],
+    ['/decks/mtg/precons/a-slug', '/decks/mtg/precons'],
+    ['/tools/mtg', '/tools/mtg'],
+    ['/tools/mtg/life/9', '/tools/mtg/life'],
+    ['/scan', '/scan'],
+    // An all-games landing has no row of its own once a game expands the item.
+    ['/cards', '/cards/mtg'],
+    ['/tools', '/tools/mtg'],
+    // Whole segments only, and pages outside the IA light nothing.
+    ['/cards/mtgo', null],
+    ['/', null],
+    ['/profile', null],
+    ['/u/alice-0001/mtg', null],
+  ]
+  it.each(cases)('%s belongs to %s', (path, link) => {
+    expect(activeNavLink(path, groups)).toBe(link)
+  })
+
+  it('matches the landing rows while no game is known', () => {
+    const bare = [resolveGroup(groupById('catalog'), [])]
+    expect(activeNavLink('/cards/mtg/sets/x', bare)).toBe('/cards')
+  })
+})
+
+describe('landingTabs', () => {
+  const library = resolveGroup(groupById('library'), GAMES)
+  const tos = (path: string) => landingTabs(path, library).map((tab) => tab.to)
+
+  it("lists the page's own game's library on a per-game landing, without Scan", () => {
+    expect(tos('/decks/pkm')).toEqual([
+      '/collection/pkm',
+      '/decks/pkm',
+      '/binders/pkm',
+      '/wishlist/pkm',
+    ])
+  })
+
+  it('lists the all-games landings on one of those', () => {
+    expect(tos('/wishlist')).toEqual(['/collection', '/decks', '/binders', '/wishlist'])
+  })
+
+  it('is empty on deeper pages and outside the library', () => {
+    for (const path of ['/decks/mtg/12', '/collection/mtg/cards', '/scan', '/cards/mtg', '/']) {
+      expect(tos(path)).toEqual([])
+    }
   })
 })

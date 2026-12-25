@@ -40,16 +40,16 @@ const listPath = computed(() => ({
 </script>
 
 <template>
-  <p v-if="totals" class="text-muted-foreground flex flex-wrap items-center gap-1.5 text-sm">
+  <p v-if="totals" class="text-muted-foreground text-sm">
     <template v-if="totals.cards === 0">
-      <CircleCheck class="text-success size-3.5 shrink-0" aria-hidden="true" />
+      <CircleCheck class="text-success mr-1.5 inline size-3.5 align-[-2px]" aria-hidden="true" />
       <span>Every card is in your collection</span>
     </template>
     <template v-else>
-      <ShoppingCart class="size-3.5 shrink-0" aria-hidden="true" />
+      <ShoppingCart class="mr-1.5 inline size-3.5 align-[-2px]" aria-hidden="true" />
       <span class="tabular-nums">To finish: {{ line }}</span>
-      <span aria-hidden="true">·</span>
-      <RouterLink :to="listPath" class="hover:text-foreground shrink-0 hover:underline">
+      <span aria-hidden="true"> · </span>
+      <RouterLink :to="listPath" class="hover:text-foreground whitespace-nowrap hover:underline">
         Shopping list
       </RouterLink>
     </template>

@@ -74,7 +74,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <div v-if="notFound" class="py-16 text-center">
       <SearchX class="text-muted-foreground mx-auto size-10" />
       <h1 class="mt-4 text-2xl font-semibold tracking-tight">Rule not found</h1>
@@ -91,87 +91,112 @@ usePageMeta(pageMetaOptions(() => meta.value))
       Couldn't load this rule. Please retry.
     </p>
 
-    <article v-else-if="lookup && rule">
-      <PageBreadcrumbs :items="crumbs" />
+    <!-- xl and up: the way on (previous, contents, next) and the attribution sit beside the text
+      and stay in view; below that they close the page. -->
+    <article
+      v-else-if="lookup && rule"
+      class="xl:grid xl:grid-cols-[minmax(0,1fr)_17rem] xl:items-start xl:gap-x-10"
+    >
+      <PageBreadcrumbs :items="crumbs" class="xl:col-span-2" />
 
-      <header>
-        <p class="text-muted-foreground text-sm">{{ gameName }} Comprehensive Rules</p>
-        <h1 v-if="rule.heading" class="mt-1 text-3xl font-semibold tracking-tight text-balance">
-          <span class="text-muted-foreground mr-2 font-mono tabular-nums">{{ rule.number }}</span>
-          <RuleText :text="rule.text" :game="game" />
-        </h1>
-        <h1 v-else class="mt-1 text-3xl font-semibold tracking-tight">
-          {{ RULE_KIND_LABELS[rule.kind] }}
-          <span class="font-mono tabular-nums">{{ rule.number }}</span>
-        </h1>
-        <RouterLink
-          v-if="parent && !rule.heading"
-          :to="rulePath(game, parent.number)"
-          class="text-muted-foreground hover:text-foreground mt-2 inline-flex items-start gap-1.5 text-sm transition-colors"
+      <div class="min-w-0">
+        <header>
+          <p class="text-muted-foreground text-sm">{{ gameName }} Comprehensive Rules</p>
+          <h1
+            v-if="rule.heading"
+            class="mt-1 text-2xl font-semibold tracking-tight text-balance sm:text-3xl"
+          >
+            <span class="text-muted-foreground mr-2 font-mono tabular-nums">{{ rule.number }}</span>
+            <RuleText :text="rule.text" :game="game" />
+          </h1>
+          <h1 v-else class="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+            {{ RULE_KIND_LABELS[rule.kind] }}
+            <span class="font-mono tabular-nums">{{ rule.number }}</span>
+          </h1>
+          <RouterLink
+            v-if="parent && !rule.heading"
+            :to="rulePath(game, parent.number)"
+            class="text-muted-foreground hover:text-foreground mt-2 inline-flex items-start gap-1.5 text-sm transition-colors"
+          >
+            <ArrowUp class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>Part of {{ ruleLabel(parent, 64) }}</span>
+          </RouterLink>
+        </header>
+
+        <!-- The rule itself, above the fold — a heading's title is already the h1. -->
+        <div
+          v-if="!rule.heading || rule.examples.length"
+          class="bg-card mt-5 max-w-4xl rounded-xl border p-5"
         >
-          <ArrowUp class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>Part of {{ ruleLabel(parent, 64) }}</span>
-        </RouterLink>
-      </header>
+          <p
+            v-if="!rule.heading"
+            class="leading-relaxed sm:text-lg text-pretty whitespace-pre-line"
+          >
+            <RuleText :text="rule.text" :game="game" />
+          </p>
+          <RuleExamples :examples="rule.examples" :game="game" />
+        </div>
 
-      <!-- The rule itself, above the fold — a heading's title is already the h1. -->
-      <div v-if="!rule.heading || rule.examples.length" class="bg-card mt-6 rounded-xl border p-5">
-        <p v-if="!rule.heading" class="leading-relaxed sm:text-lg text-pretty whitespace-pre-line">
-          <RuleText :text="rule.text" :game="game" />
-        </p>
-        <RuleExamples :examples="rule.examples" :game="game" />
+        <section v-if="children.length" class="mt-6" aria-labelledby="rule-children">
+          <h2 id="rule-children" class="mb-3 text-lg font-semibold">{{ childrenHeading }}</h2>
+          <p v-if="lookup.descendants_omitted" class="text-muted-foreground mb-4 text-sm">
+            Each of these opens to read its own subrules.
+          </p>
+          <ol
+            :class="lookup.descendants_omitted ? 'columns-[22rem] gap-x-10' : 'max-w-4xl space-y-4'"
+          >
+            <li
+              v-for="child in children"
+              :key="child.entry.number"
+              :class="[
+                child.depth > 0 ? 'border-l pl-4 sm:ml-4' : '',
+                lookup.descendants_omitted ? 'mb-2 break-inside-avoid' : '',
+              ]"
+            >
+              <RuleEntryBlock
+                :entry="child.entry"
+                :game="game"
+                :expandable="lookup.descendants_omitted"
+              />
+            </li>
+          </ol>
+        </section>
       </div>
 
-      <section v-if="children.length" class="mt-8" aria-labelledby="rule-children">
-        <h2 id="rule-children" class="mb-3 text-lg font-semibold">{{ childrenHeading }}</h2>
-        <p v-if="lookup.descendants_omitted" class="text-muted-foreground mb-4 text-sm">
-          Each of these opens to read its own subrules.
-        </p>
-        <ol :class="lookup.descendants_omitted ? 'space-y-2' : 'space-y-4'">
-          <li
-            v-for="child in children"
-            :key="child.entry.number"
-            :class="child.depth > 0 ? 'border-l pl-4 sm:ml-4' : ''"
+      <div class="xl:bg-card xl:sticky xl:top-4 xl:rounded-xl xl:border xl:p-4">
+        <nav
+          aria-label="Previous and next rule"
+          class="mt-10 flex items-center justify-between gap-4 border-t pt-6 text-sm xl:mt-0 xl:grid xl:grid-cols-2 xl:gap-x-3 xl:gap-y-2 xl:border-t-0 xl:pt-0"
+        >
+          <RouterLink
+            v-if="lookup.previous"
+            :to="rulePath(game, lookup.previous)"
+            class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 font-mono tabular-nums transition-colors"
           >
-            <RuleEntryBlock
-              :entry="child.entry"
-              :game="game"
-              :expandable="lookup.descendants_omitted"
-            />
-          </li>
-        </ol>
-      </section>
+            <ArrowLeft class="size-4" aria-hidden="true" />
+            <span class="sr-only">Previous: rule</span> {{ lookup.previous }}
+          </RouterLink>
+          <span v-else />
+          <RouterLink :to="rulesPath(game)" class="hover:underline xl:order-last xl:col-span-2"
+            >Contents</RouterLink
+          >
+          <RouterLink
+            v-if="lookup.next"
+            :to="rulePath(game, lookup.next)"
+            class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 font-mono tabular-nums transition-colors xl:justify-self-end"
+          >
+            <span class="sr-only">Next: rule</span> {{ lookup.next }}
+            <ArrowRight class="size-4" aria-hidden="true" />
+          </RouterLink>
+          <span v-else />
+        </nav>
 
-      <nav
-        aria-label="Previous and next rule"
-        class="mt-10 flex items-center justify-between gap-4 border-t pt-6 text-sm"
-      >
-        <RouterLink
-          v-if="lookup.previous"
-          :to="rulePath(game, lookup.previous)"
-          class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 font-mono tabular-nums transition-colors"
-        >
-          <ArrowLeft class="size-4" aria-hidden="true" />
-          <span class="sr-only">Previous: rule</span> {{ lookup.previous }}
-        </RouterLink>
-        <span v-else />
-        <RouterLink :to="rulesPath(game)" class="hover:underline">Contents</RouterLink>
-        <RouterLink
-          v-if="lookup.next"
-          :to="rulePath(game, lookup.next)"
-          class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 font-mono tabular-nums transition-colors"
-        >
-          <span class="sr-only">Next: rule</span> {{ lookup.next }}
-          <ArrowRight class="size-4" aria-hidden="true" />
-        </RouterLink>
-        <span v-else />
-      </nav>
-
-      <RulesAttribution
-        :source="lookup.source"
-        :effective-date="lookup.effective_date"
-        class="mt-6"
-      />
+        <RulesAttribution
+          :source="lookup.source"
+          :effective-date="lookup.effective_date"
+          class="mt-6 xl:mt-4 xl:border-t xl:pt-4"
+        />
+      </div>
     </article>
   </div>
 </template>

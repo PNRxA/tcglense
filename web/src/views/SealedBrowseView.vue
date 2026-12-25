@@ -1,16 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, toRef } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import UpdatingCue from '@/components/cards/UpdatingCue.vue'
-import UpdatingOverlay from '@/components/cards/UpdatingOverlay.vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import ProductGrid from '@/components/products/ProductGrid.vue'
 import ProductGridSkeleton from '@/components/products/ProductGridSkeleton.vue'
-import CardPagination from '@/components/cards/CardPagination.vue'
-import CardSearchBox from '@/components/cards/CardSearchBox.vue'
+import BrowseFrame from '@/components/cards/BrowseFrame.vue'
+import BrowseHeader from '@/components/cards/BrowseHeader.vue'
 import CardSizeMenu from '@/components/cards/CardSizeMenu.vue'
 import CardSortMenu from '@/components/cards/CardSortMenu.vue'
-import StickySearchBar from '@/components/cards/StickySearchBar.vue'
 import {
   Select,
   SelectContent,
@@ -138,10 +136,6 @@ const total = computed(() => productsQuery.data.value?.total ?? 0)
 // renders no controls anyway.
 const { ownership: wanted } = useWishlistProductCounts(game, products)
 const { ownership: owned } = useCollectionProductCounts(game, products)
-// The top of the results block — paging scrolls here so the new page starts at the top
-// of the grid, clearing the sticky search bar via its scroll-mt (issue #258).
-const resultsTop = ref<HTMLElement | null>(null)
-
 useClampPage(page, () => ({
   ready: productsQuery.isSuccess.value,
   total: total.value,
@@ -150,7 +144,7 @@ useClampPage(page, () => ({
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-10">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs
       :items="[
         { label: 'Sealed', to: '/sealed' },
@@ -158,21 +152,24 @@ useClampPage(page, () => ({
         { label: heading },
       ]"
     />
+    <BrowseHeader :title="heading" />
 
-    <h1 class="mb-4 text-3xl font-semibold tracking-tight">{{ heading }}</h1>
-
-    <StickySearchBar>
-      <div class="flex flex-wrap items-center gap-2">
-        <CardSearchBox
-          v-model="searchInput"
-          placeholder="Search sealed products…"
-          aria-label="Search sealed products"
-          class="min-w-48 flex-1"
-        />
+    <BrowseFrame
+      v-model:search="searchInput"
+      v-model:page="page"
+      placeholder="Search sealed products…"
+      search-label="Search sealed products"
+      :card-syntax="false"
+      :page-size="PRODUCT_PAGE_SIZE"
+      :total="total"
+      :loading="productsQuery.isPlaceholderData.value"
+      :has-results="products.length > 0 && !productsQuery.isError.value"
+    >
+      <template #actions>
         <!-- The set filter is an in-page filter on the all-products view; the set-scoped view is
              pinned to its set, so it hides the select entirely. -->
         <Select v-if="!scoped" v-model="setSelect">
-          <SelectTrigger size="sm" class="w-40" aria-label="Filter by set">
+          <SelectTrigger class="w-28 xl:w-36" aria-label="Filter by set">
             <SelectValue placeholder="All sets" />
           </SelectTrigger>
           <SelectContent>
@@ -183,7 +180,7 @@ useClampPage(page, () => ({
           </SelectContent>
         </Select>
         <Select v-model="typeSelect">
-          <SelectTrigger size="sm" class="w-44" aria-label="Filter by product type">
+          <SelectTrigger class="w-28 xl:w-36" aria-label="Filter by product type">
             <SelectValue placeholder="All types" />
           </SelectTrigger>
           <SelectContent>
@@ -193,63 +190,31 @@ useClampPage(page, () => ({
             </SelectItem>
           </SelectContent>
         </Select>
-      </div>
-    </StickySearchBar>
-
-    <p class="text-muted-foreground mt-4 mb-6 text-sm">
-      <template v-if="productsQuery.isFetching.value && !products.length">Searching…</template>
-      <!-- Refetching over stale results (page/filter change held by keepPreviousData):
-           an honest in-flight cue rather than silently showing the old total. -->
-      <template v-else-if="productsQuery.isFetching.value && productsQuery.isPlaceholderData.value">
-        <UpdatingCue />
-      </template>
-      <template v-else
-        >{{ total.toLocaleString() }} {{ total === 1 ? 'product' : 'products' }}</template
-      >
-      <template v-if="query"> matching “{{ query }}”</template>
-    </p>
-
-    <ProductGridSkeleton v-if="productsQuery.isPending.value" />
-    <p v-else-if="productsQuery.isError.value" class="text-destructive py-12">
-      Couldn't load sealed products. Please retry.
-    </p>
-    <p v-else-if="!products.length" class="text-muted-foreground py-12">
-      No sealed products found.
-    </p>
-
-    <template v-else>
-      <!-- scroll-mt clears the sticky filter bar on a page change (#258). That bar wraps its
-           search + up to two selects to as many as three rows on a narrow phone (~140px), so the
-           mobile offset is taller; from sm up it's a single ~60px row, hence the tight sm: value. -->
-      <div
-        ref="resultsTop"
-        class="mb-4 flex scroll-mt-40 flex-wrap justify-end gap-2 sm:scroll-mt-24"
-      >
-        <CardSizeMenu />
         <CardSortMenu v-model="sort" :options="PRODUCT_SORT_OPTIONS" />
-      </div>
-      <!-- Top pager mirrors the one below (#264) so a long grid can be paged from the top too. -->
-      <div class="mb-6">
-        <CardPagination
-          v-model:page="page"
-          :page-size="PRODUCT_PAGE_SIZE"
-          :total="total"
-          :loading="productsQuery.isPlaceholderData.value"
-          :scroll-target="resultsTop"
+        <CardSizeMenu compact />
+      </template>
+
+      <template #count>
+        <template v-if="productsQuery.isFetching.value && !products.length">Searching…</template>
+        <!-- Refetching over stale results (page/filter change held by keepPreviousData):
+             an honest in-flight cue rather than silently showing the old total. -->
+        <UpdatingCue
+          v-else-if="productsQuery.isFetching.value && productsQuery.isPlaceholderData.value"
         />
-      </div>
-      <UpdatingOverlay :loading="productsQuery.isPlaceholderData.value">
-        <ProductGrid :game="game" :products="products" :owned="owned" :wanted="wanted" />
-      </UpdatingOverlay>
-      <div class="mt-10">
-        <CardPagination
-          v-model:page="page"
-          :page-size="PRODUCT_PAGE_SIZE"
-          :total="total"
-          :loading="productsQuery.isPlaceholderData.value"
-          :scroll-target="resultsTop"
-        />
-      </div>
-    </template>
+        <template v-else
+          >{{ total.toLocaleString() }} {{ total === 1 ? 'product' : 'products' }}</template
+        >
+        <span v-if="query" class="text-muted-foreground font-normal"> matching “{{ query }}”</span>
+      </template>
+
+      <ProductGridSkeleton v-if="productsQuery.isPending.value" />
+      <p v-else-if="productsQuery.isError.value" class="text-destructive py-12">
+        Couldn't load sealed products. Please retry.
+      </p>
+      <p v-else-if="!products.length" class="text-muted-foreground py-12">
+        No sealed products found.
+      </p>
+      <ProductGrid v-else :game="game" :products="products" :owned="owned" :wanted="wanted" />
+    </BrowseFrame>
   </div>
 </template>

@@ -63,7 +63,7 @@ usePageMeta({
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <!-- Signed-out: prompt in place rather than bouncing to /login. -->
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"
@@ -89,13 +89,13 @@ usePageMeta({
     <template v-else>
       <RouterLink
         :to="`/decks/${game}`"
-        class="text-muted-foreground hover:text-foreground mb-3 inline-flex items-center gap-1 text-sm"
+        class="text-muted-foreground hover:text-foreground mb-3 inline-flex md:hidden items-center gap-1 text-sm"
       >
         <ArrowLeft class="size-4" /> All decks
       </RouterLink>
 
       <header class="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div class="max-w-2xl">
+        <div class="min-w-0 flex-1 basis-80 max-w-3xl">
           <h1 class="flex items-center gap-2 text-2xl font-semibold tracking-tight">
             <ArrowLeftRight class="size-6" aria-hidden="true" /> Shared between decks
           </h1>
@@ -196,7 +196,7 @@ usePageMeta({
         <p class="text-muted-foreground mb-4 text-sm tabular-nums">
           {{ summaryLine }}<template v-if="folderName"> in {{ folderName }}</template>
         </p>
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
           <div v-for="entry in shared" :key="entry.card.id">
             <CardTile :game="game" :card="entry.card">
               <template #badge>

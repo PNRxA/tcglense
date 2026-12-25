@@ -198,7 +198,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <LoadingRow v-if="preconQuery.isPending.value" label="Loading deck…" />
     <div v-else-if="preconQuery.isError.value" class="py-20 text-center">
       <div class="bg-muted mx-auto flex size-12 items-center justify-center rounded-lg">
@@ -256,7 +256,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
             >
           </p>
         </div>
-        <div class="flex shrink-0 flex-col items-end gap-1">
+        <div class="flex flex-col items-start gap-1 sm:shrink-0 sm:items-end">
           <div class="flex flex-wrap items-center gap-2">
             <!-- The sealed product it ships in, when the catalog has it: its price is what
               the deck costs to buy, next to what its singles are worth. -->
@@ -334,29 +334,37 @@ usePageMeta(pageMetaOptions(() => meta.value))
         description="Format legality, the estimated bracket, deck analytics, card roles, the mana base and a test hand."
         @collapse="filterRole = null"
       >
-        <p v-if="legalityQuery.isPending.value" class="text-muted-foreground mb-4 text-sm">
+        <p
+          v-if="legalityQuery.isPending.value"
+          class="text-muted-foreground col-span-full mb-4 text-sm"
+        >
           <UpdatingCue label="Checking format legality…" />
         </p>
-        <DeckLegalityBanner v-else-if="legality" :legality="legality" class="mb-4" />
-        <DeckBracket :game="game" :precon-slug="slug" :format="precon.format" class="mb-4" />
-        <DeckStats :game="game" :precon-slug="slug" :sections="sections" class="mb-4" />
-        <DeckRoles
-          v-model:role="filterRole"
-          :game="game"
-          :roles="roles"
-          :pending="rolesQuery.isPending.value"
-          :failed="rolesQuery.isLoadingError.value"
-          :stale="rolesQuery.isRefetchError.value"
-        />
-        <DeckMana v-if="entries.length > 0" :game="game" :precon-slug="slug" class="mb-4" />
-        <DeckGoldfish :game="game" :precon-slug="slug" class="mb-6" />
+        <DeckLegalityBanner v-else-if="legality" :legality="legality" class="col-span-full mb-4" />
+        <div>
+          <DeckBracket :game="game" :precon-slug="slug" :format="precon.format" class="mb-4" />
+          <DeckStats :game="game" :precon-slug="slug" :sections="sections" class="mb-4" />
+          <DeckRoles
+            v-model:role="filterRole"
+            :game="game"
+            :roles="roles"
+            :pending="rolesQuery.isPending.value"
+            :failed="rolesQuery.isLoadingError.value"
+            :stale="rolesQuery.isRefetchError.value"
+          />
+        </div>
+
+        <div>
+          <DeckMana v-if="entries.length > 0" :game="game" :precon-slug="slug" class="mb-4" />
+          <DeckGoldfish :game="game" :precon-slug="slug" class="mb-6" />
+        </div>
       </DeckOverview>
 
       <!-- Card list controls, the same set the deck pages carry. -->
       <div v-if="entries.length > 0" class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
         <CardSearchBox
           v-model="filterQuery"
-          class="w-full sm:w-60"
+          class="w-full sm:w-60 lg:w-44 xl:w-60"
           placeholder="Filter cards…"
           aria-label="Filter cards by name, type, text, set, number, rarity, or language"
         />
@@ -380,10 +388,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
         No cards in this deck match your filter.
       </p>
 
-      <div
-        v-if="visibleSections.length > 0"
-        class="xl:grid xl:grid-cols-[12rem_minmax(0,1fr)] xl:gap-6"
-      >
+      <div v-if="visibleSections.length > 0">
         <DeckSectionNav :items="sectionNavItems" />
         <div class="min-w-0">
           <section

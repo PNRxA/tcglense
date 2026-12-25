@@ -34,7 +34,7 @@ const decksText = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'deck' : 'de
       No card appears in {{ decksText(minDecks) }} or more yet.
     </p>
     <template v-else>
-      <ol class="mt-3 grid gap-x-8 md:grid-cols-2">
+      <ol class="mt-3 grid grid-cols-1 gap-x-8 md:grid-cols-2">
         <li v-for="staple in shown" :key="staple.card.id">
           <PreconStatsCardRow :game="game" :card="staple.card">
             <div class="mt-1 flex items-center gap-2">

@@ -90,13 +90,19 @@ describe('clearAuthedQueries', () => {
 describe('useAuthCacheReset', () => {
   let qc: QueryClient
   let auth: ReturnType<typeof useAuthStore>
+  let reset: ReturnType<typeof useAuthCacheReset>
 
   beforeEach(() => {
     setActivePinia(createPinia())
     localStorage.clear()
     auth = useAuthStore()
     qc = new QueryClient()
-    const host = defineComponent({ setup: () => useAuthCacheReset(), render: () => null })
+    const host = defineComponent({
+      setup() {
+        reset = useAuthCacheReset()
+        return () => null
+      },
+    })
     mounted.push(mount(host, { global: { plugins: [[VueQueryPlugin, { queryClient: qc }]] } }))
   })
 
@@ -142,6 +148,21 @@ describe('useAuthCacheReset', () => {
     await flushPromises()
 
     expect(qc.getQueryData(['collection', 'mtg'])).toBe('private-collection')
+  })
+
+  it('changes the account key only when one account replaces another', async () => {
+    const steps: Array<[User | null, number]> = [
+      [USER_A, 0], // boot restore
+      [{ ...USER_A }, 0], // token refresh of the same account
+      [USER_B, 1], // another tab signed in as someone else
+      [null, 1], // logout
+      [USER_A, 1], // login
+    ]
+    for (const [user, expected] of steps) {
+      auth.user = user
+      await flushPromises()
+      expect(reset.accountKey.value).toBe(expected)
+    }
   })
 
   it("forgets the play table's seat tokens on an identity change", async () => {

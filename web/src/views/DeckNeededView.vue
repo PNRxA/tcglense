@@ -120,7 +120,7 @@ const addLabel = computed(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <!-- Signed-out: prompt in place rather than bouncing to /login. -->
     <div
       v-if="auth.sessionResolved && !auth.isAuthenticated"
@@ -147,12 +147,13 @@ const addLabel = computed(() => {
       <RouterLink
         :to="deckId !== null ? `/decks/${game}/${deckId}` : `/decks/${game}`"
         class="text-muted-foreground hover:text-foreground mb-3 inline-flex items-center gap-1 text-sm"
+        :class="deckId === null ? 'md:hidden' : ''"
       >
         <ArrowLeft class="size-4" /> {{ deckId !== null ? 'Back to deck' : 'All decks' }}
       </RouterLink>
 
       <header class="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div class="min-w-0 flex-1 basis-96">
           <h1 class="flex items-center gap-2 text-2xl font-semibold tracking-tight">
             <ShoppingCart class="size-6" aria-hidden="true" /> {{ title }}
           </h1>

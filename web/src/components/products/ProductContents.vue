@@ -99,7 +99,7 @@ function rowTag(row: { link: unknown; scrolls: boolean }): string {
     <p class="text-muted-foreground mb-4 text-xs">
       The products and extras this sealed product contains.
     </p>
-    <ul class="grid gap-2 sm:grid-cols-2">
+    <ul class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-1 xl:grid-cols-2">
       <li v-for="(row, i) in rows" :key="i">
         <component
           :is="rowTag(row)"

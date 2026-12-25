@@ -5,6 +5,8 @@ import RadioSelectMenu from '@/components/cards/RadioSelectMenu.vue'
 import { CARD_SIZE_OPTIONS, isCardSize } from '@/lib/cardSize'
 import { useCardSizeStore } from '@/stores/cardSize'
 
+defineProps<{ compact?: boolean }>()
+
 // Self-contained like ThemeToggle: it reads and writes the shared preference store
 // directly, so a view only has to drop <CardSizeMenu /> into its toolbar.
 const cardSize = useCardSizeStore()
@@ -31,5 +33,6 @@ const model = computed({
     :trigger-icon="LayoutGrid"
     :trigger-label="activeLabel"
     content-class="w-44"
+    :compact="compact"
   />
 </template>

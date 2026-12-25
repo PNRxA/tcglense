@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   CHANGE_WINDOW_OPTIONS,
+  DEFAULT_CHANGE_WINDOW,
   changeWindowLabel,
   changeWindowSentence,
   formatAsOfDate,
@@ -36,13 +37,26 @@ import type { MoverWindow } from '@/lib/api'
 // picking on any of them moves them all. A line that can't be changed (a surface with no
 // window state) renders the tag as plain text.
 //
+// A null `change` keeps the line, and so the picker, with a note in place of the figures: the
+// chosen window is stored, so a line that vanished for a window with no captures (or while one
+// loads) would take the only way back to another window with it. Pass `window` alongside.
+//
 // The root is a `<div>` so it can sit inside the stat's `<dd>` — flow content is valid there,
 // whereas a `<p>` beside the `<dd>` is not a legal child of a `<dl>`'s wrapper `<div>`.
-const props = defineProps<{ change: StatChange; pickable?: boolean }>()
+const props = defineProps<{
+  change: StatChange | null
+  /** The window asked for, which a null `change` can't say itself. */
+  window?: MoverWindow
+  /** A null `change` is still loading, rather than missing. */
+  pending?: boolean
+  pickable?: boolean
+}>()
 const emit = defineEmits<{ pick: [window: MoverWindow] }>()
 
+const activeWindow = computed(() => props.change?.window ?? props.window ?? DEFAULT_CHANGE_WINDOW)
+
 const toneClass = computed(() => {
-  switch (props.change.direction) {
+  switch (props.change?.direction) {
     case 'up':
       return 'text-success'
     case 'down':
@@ -52,7 +66,7 @@ const toneClass = computed(() => {
   }
 })
 const chipClass = computed(() => {
-  switch (props.change.direction) {
+  switch (props.change?.direction) {
     case 'up':
       return 'bg-success/15 text-success'
     case 'down':
@@ -62,7 +76,7 @@ const chipClass = computed(() => {
   }
 })
 const Icon = computed(() => {
-  switch (props.change.direction) {
+  switch (props.change?.direction) {
     case 'up':
       return TrendingUp
     case 'down':
@@ -71,16 +85,20 @@ const Icon = computed(() => {
       return Minus
   }
 })
-const windowLabel = computed(() => changeWindowLabel(props.change.window))
+const windowLabel = computed(() => changeWindowLabel(activeWindow.value))
+const text = computed(
+  () => props.change?.text ?? (props.pending ? 'Loading change…' : 'No change data'),
+)
 const description = computed(() => {
-  const asOf = props.change.asOf ? ` (as of ${formatAsOfDate(props.change.asOf)})` : ''
-  const pct = props.change.pctText ? `, ${props.change.pctText}` : ''
-  return `${props.change.text}${pct} ${changeWindowSentence(props.change.window)}${asOf}`
+  const { change } = props
+  const asOf = change?.asOf ? ` (as of ${formatAsOfDate(change.asOf)})` : ''
+  const pct = change?.pctText ? `, ${change.pctText}` : ''
+  return `${text.value}${pct} ${changeWindowSentence(activeWindow.value)}${asOf}`
 })
 
 // The menu's radio group hands back a string; only a known token moves the window.
 function onPick(value: string | undefined) {
-  if (isChangeWindow(value) && value !== props.change.window) emit('pick', value)
+  if (isChangeWindow(value) && value !== activeWindow.value) emit('pick', value)
 }
 </script>
 
@@ -91,10 +109,10 @@ function onPick(value: string | undefined) {
     :title="description"
   >
     <span class="sr-only">{{ description }}</span>
-    <component :is="Icon" class="size-3.5 shrink-0" aria-hidden="true" />
-    <span aria-hidden="true">{{ change.text }}</span>
+    <component :is="Icon" v-if="change" class="size-3.5 shrink-0" aria-hidden="true" />
+    <span aria-hidden="true">{{ text }}</span>
     <span
-      v-if="change.pctText"
+      v-if="change?.pctText"
       class="rounded-md px-1.5 py-0.5 text-[0.65rem] leading-none font-semibold"
       :class="chipClass"
       aria-hidden="true"
@@ -116,7 +134,7 @@ function onPick(value: string | undefined) {
       <DropdownMenuContent align="start" class="w-56">
         <DropdownMenuLabel>Change over</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuRadioGroup :model-value="change.window" @update:model-value="onPick">
+        <DropdownMenuRadioGroup :model-value="activeWindow" @update:model-value="onPick">
           <DropdownMenuRadioItem
             v-for="opt in CHANGE_WINDOW_OPTIONS"
             :key="opt.value"

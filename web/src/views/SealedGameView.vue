@@ -4,14 +4,17 @@ import { LayoutGrid } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import { buttonVariants } from '@/components/ui/button'
+import BrowseHeader from '@/components/cards/BrowseHeader.vue'
 import CardSearchBox from '@/components/cards/CardSearchBox.vue'
 import SetGridSkeleton from '@/components/cards/SetGridSkeleton.vue'
 import StickySearchBar from '@/components/cards/StickySearchBar.vue'
 import SetCountTile from '@/components/shared/SetCountTile.vue'
+import SetSections from '@/components/shared/SetSections.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { useProductFacetsQuery } from '@/composables/useProducts'
 import { useSetTileSections } from '@/composables/useSetTileSections'
 import { usePageMeta } from '@/lib/seo'
+import { SET_TILE_GRID_CLASS } from '@/lib/setTileGrid'
 
 // The per-game sealed-product landing — the sealed mirror of the card catalog's GameView. It
 // lists the sets that have sealed products as set tiles (grouped into release-year sections)
@@ -67,21 +70,17 @@ const { filter, trimmedFilter, filtering, filteredSets, catalogSetByCode, sectio
 </script>
 
 <template>
-  <div v-if="!redirecting" class="mx-auto max-w-6xl px-4 py-10">
+  <div v-if="!redirecting" class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="[{ label: 'Sealed', to: '/sealed' }, { label: gameName }]" />
 
-    <header class="mb-4">
-      <h1 class="text-3xl font-semibold tracking-tight">{{ gameName }} sealed products</h1>
-      <p class="text-muted-foreground mt-1">
-        {{ filteredSets.length }} {{ filteredSets.length === 1 ? 'set' : 'sets' }}
-        <template v-if="filtering"> matching “{{ trimmedFilter }}”</template>
-      </p>
-    </header>
+    <BrowseHeader :title="`${gameName} sealed products`">
+      {{ filteredSets.length }} {{ filteredSets.length === 1 ? 'set' : 'sets' }}
+      <template v-if="filtering"> matching “{{ trimmedFilter }}”</template>
+    </BrowseHeader>
 
     <!-- The filter bar sticks to the top of the viewport so it stays reachable while scrolling
-         the set list; its fixed height is what the year headings below offset against (their
-         sticky `top-15`) so the two never overlap. -->
-    <StickySearchBar class="mb-6 flex items-center gap-3">
+         the set list; its fixed height is what the year headings below offset against (`SetSections`) so the two never overlap. -->
+    <StickySearchBar class="mb-5 flex items-center gap-3">
       <CardSearchBox
         v-if="facetSets.length"
         v-model="filter"
@@ -110,19 +109,9 @@ const { filter, trimmedFilter, filtering, filteredSets, catalogSetByCode, sectio
       No sets match “{{ trimmedFilter }}”.
     </p>
 
-    <div v-else class="space-y-10">
-      <section v-for="section in sections" :key="section.key">
-        <!-- Stuck below the sticky filter bar above (top-15 = its height) so the two stack
-             rather than overlap at the top of the viewport. -->
-        <div
-          class="bg-background/85 sticky top-15 z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur"
-        >
-          <h2 class="text-xl font-semibold tracking-tight">{{ section.label }}</h2>
-          <span class="text-muted-foreground text-sm">
-            {{ section.sets.length }} {{ section.sets.length === 1 ? 'set' : 'sets' }}
-          </span>
-        </div>
-        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <SetSections v-else :sections="sections" :count="(section) => section.sets.length">
+      <template #default="{ section }">
+        <div :class="SET_TILE_GRID_CLASS">
           <SetCountTile
             v-for="set in section.sets"
             :key="set.code"
@@ -134,7 +123,7 @@ const { filter, trimmedFilter, filtering, filteredSets, catalogSetByCode, sectio
             :to="`/sealed/${game}/sets/${set.code}`"
           />
         </div>
-      </section>
-    </div>
+      </template>
+    </SetSections>
   </div>
 </template>

@@ -62,9 +62,14 @@ const buySource = computed<BuyListSource>(() => ({
 <template>
   <Card class="mb-6 gap-3 py-4" data-testid="precon-to-finish">
     <CardHeader class="flex flex-row items-center justify-between gap-3 space-y-0 pb-0">
-      <CardTitle class="flex items-center gap-2 text-base">
-        <ShoppingCart class="size-4" aria-hidden="true" /> To finish from your collection
-      </CardTitle>
+      <div class="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-1">
+        <CardTitle class="flex items-center gap-2 text-base">
+          <ShoppingCart class="size-4 shrink-0" aria-hidden="true" /> To finish from your collection
+        </CardTitle>
+        <p v-if="!open" class="text-muted-foreground text-xs">
+          The cards this deck still needs beyond what your collection holds, and what they cost.
+        </p>
+      </div>
       <button
         type="button"
         class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex shrink-0 items-center gap-1 rounded-sm text-xs font-medium outline-none focus-visible:ring-3"
@@ -80,11 +85,8 @@ const buySource = computed<BuyListSource>(() => ({
         />
       </button>
     </CardHeader>
-    <CardContent>
-      <p v-if="!open" class="text-muted-foreground text-xs">
-        The cards this deck still needs beyond what your collection holds, and what they cost.
-      </p>
-      <div v-else :id="bodyId" class="space-y-3">
+    <CardContent v-if="open">
+      <div :id="bodyId" class="space-y-3">
         <LoadingRow v-if="detail.isPending.value" label="Checking your collection…" />
         <p v-else-if="detail.isError.value" class="text-destructive text-sm">
           Couldn't compare this deck with your collection. Please retry.

@@ -10,7 +10,7 @@ import PlayLobby from '@/components/play/PlayLobby.vue'
 import { useGameName } from '@/composables/useCatalog'
 import { usePlayRoomSession } from '@/composables/usePlayRoomSession'
 import { useDeletePlayRoom, useLeavePlaySeat } from '@/composables/usePlayRooms'
-import { playPath, playRoomPath, toolsPath } from '@/lib/tools'
+import { playPath, playRoomPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
 import { useAuthStore } from '@/stores/auth'
 import { usePlayRoomStore } from '@/stores/playRoom'
@@ -87,8 +87,6 @@ async function removeSeat(seatId: number) {
 }
 
 const crumbs = computed(() => [
-  { label: 'Tools', to: '/tools' },
-  { label: gameName.value, to: toolsPath(game.value) },
   { label: 'Play online', to: playPath(game.value) },
   { label: session.room.value?.label || code.value },
 ])
@@ -116,7 +114,7 @@ usePageMeta({
     />
   </div>
 
-  <div v-else class="mx-auto max-w-5xl px-4 py-8">
+  <div v-else class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="crumbs" />
 
     <!-- A room the server closed under us: say so, and offer the only useful next step. -->

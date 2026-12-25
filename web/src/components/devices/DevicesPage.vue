@@ -5,6 +5,7 @@ import { RouterLink } from 'vue-router'
 import { buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import StaleNotice from '@/components/cards/StaleNotice.vue'
 import { usePublicConfigQuery } from '@/composables/usePublicConfig'
 
@@ -34,23 +35,16 @@ const atLimit = computed(() => props.count >= props.max)
 </script>
 
 <template>
-  <div class="mx-auto max-w-2xl px-4 py-12">
+  <div class="mx-auto max-w-page px-4 pt-6 pb-10">
     <PageBreadcrumbs :items="[{ label: 'API & apps', to: '/integrations' }, { label: title }]" />
-    <div class="mb-8 flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 class="flex items-center gap-2 text-3xl font-semibold tracking-tight">
-          <component :is="icon" class="size-7" /> {{ title }}
-        </h1>
-        <p class="text-muted-foreground mt-2"><slot name="intro" /></p>
-      </div>
-      <RouterLink
-        v-if="enabled && !atLimit"
-        :to="pairTo"
-        :class="buttonVariants({ variant: 'outline', size: 'sm' })"
-      >
-        <Plus class="size-4" /> Pair a {{ noun }}
-      </RouterLink>
-    </div>
+    <PageHeader :title="title" :icon="icon">
+      <slot name="intro" />
+      <template v-if="enabled && !atLimit" #actions>
+        <RouterLink :to="pairTo" :class="buttonVariants({ variant: 'outline', size: 'sm' })">
+          <Plus class="size-4" /> Pair a {{ noun }}
+        </RouterLink>
+      </template>
+    </PageHeader>
 
     <div v-if="config.isPending.value" class="grid gap-3">
       <Skeleton class="h-32 w-full rounded-xl" />
@@ -82,7 +76,7 @@ const atLimit = computed(() => props.count >= props.max)
       </div>
 
       <template v-else>
-        <slot />
+        <div class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start"><slot /></div>
         <p v-if="atLimit" class="text-muted-foreground text-sm">
           You've paired the most {{ nounPlural }} an account can have ({{ max }}). Unpair one to add
           another.

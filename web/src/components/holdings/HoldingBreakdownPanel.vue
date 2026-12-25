@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import BreakdownBars from '@/components/holdings/BreakdownBars.vue'
 import TopHoldingRow from '@/components/holdings/TopHoldingRow.vue'
-import CollapsibleSection from '@/components/shared/CollapsibleSection.vue'
 import type { HoldingBreakdown } from '@/lib/api'
 import { BREAKDOWN_FACETS, hasBreakdown, type BreakdownFacet } from '@/lib/holdingBreakdown'
 import type { CountNoun } from '@/lib/ownership'
@@ -16,22 +15,19 @@ import type { CountNoun } from '@/lib/ownership'
 // `GET …/breakdown` response, read through `useHoldingsLanding`; the panel itself is
 // presentational so the two landings can't compute it differently.
 //
-// It **rests collapsed** behind the shared `CollapsibleSection` disclosure, like the movers
-// and value-chart panels above it: the body mounts only while open, and the landing engine
-// gates the (whole-holdings) query on the bound `expanded` state, so a collapsed panel
-// fetches nothing. Per-mount state, deliberately not remembered (see `DeckStats`).
+// One section of the landings' insights card, which owns the open state (the landing engine gates
+// the whole-holdings query on it): closed, this draws nothing but keeps the facet picked.
 const props = defineProps<{
   game: string
+  /** Whether the section is showing. */
+  open: boolean
   breakdown: HoldingBreakdown | undefined
   pending: boolean
   error: boolean
-  /** The copy noun — `owned` (collection) or `wanted` (wish list); the panel's surface
-   * wording (the title, the blurb, the top list's heading) derives from it. */
+  /** The copy noun — `owned` (collection) or `wanted` (wish list); the top list's
+   * heading derives from it. */
   countNoun: CountNoun
 }>()
-
-/** Whether the body is open — bound by the landing so it can gate the query on it. */
-const expanded = defineModel<boolean>('expanded', { default: false })
 
 const facet = ref<BreakdownFacet>('rarity')
 const buckets = computed(() => props.breakdown?.[facet.value] ?? [])
@@ -39,22 +35,13 @@ const top = computed(() => props.breakdown?.top ?? [])
 const unpriced = computed(() => props.breakdown?.unpriced_cards ?? 0)
 const empty = computed(() => !hasBreakdown(props.breakdown))
 
-// A wish list is a shopping list, so its wording is cost, not holdings; every string comes
-// off the one noun so the two landings can't pass a mismatched set.
-const wanted = computed(() => props.countNoun === 'wanted')
-const title = computed(() => (wanted.value ? 'Where the cost is' : 'Where the value is'))
-const blurb = computed(() =>
-  wanted.value
-    ? 'Cost and copies by rarity, colour, type and finish, and your most expensive wanted cards.'
-    : 'Value and copies by rarity, colour, type and finish, and your most valuable holdings.',
-)
 const topTitle = computed(() =>
-  wanted.value ? 'Most expensive wanted cards' : 'Top holdings by value',
+  props.countNoun === 'wanted' ? 'Most expensive wanted cards' : 'Top holdings by value',
 )
 </script>
 
 <template>
-  <CollapsibleSection v-model:expanded="expanded" :title="title" :blurb="blurb" heading="h3">
+  <div v-if="open">
     <div class="mb-4 flex flex-wrap items-center justify-end gap-2">
       <div
         class="bg-muted/50 flex max-w-full flex-wrap items-center justify-end gap-1 rounded-lg p-0.5"
@@ -75,13 +62,13 @@ const topTitle = computed(() =>
         </Button>
       </div>
     </div>
-    <div v-if="pending" class="grid gap-x-8 gap-y-4 sm:grid-cols-2" aria-hidden="true">
-      <div class="space-y-3">
-        <Skeleton v-for="row in 4" :key="row" class="h-6 w-full" />
+    <div v-if="pending" class="grid gap-x-8 gap-y-6 sm:grid-cols-2" aria-hidden="true">
+      <div class="space-y-2.5">
+        <Skeleton v-for="row in 4" :key="row" class="h-7 w-full" />
       </div>
-      <div class="space-y-2">
-        <Skeleton class="h-4 w-24" />
-        <Skeleton v-for="row in 3" :key="row" class="h-12 w-full" />
+      <div class="space-y-1">
+        <Skeleton class="mb-2 h-4 w-24" />
+        <Skeleton v-for="row in 10" :key="row" class="h-17 w-full" />
       </div>
     </div>
     <p v-else-if="error" class="text-muted-foreground py-12 text-sm">
@@ -101,9 +88,9 @@ const topTitle = computed(() =>
         </p>
       </section>
       <section class="min-w-0">
-        <h4 class="text-muted-foreground text-xs font-semibold tracking-wide uppercase">
+        <h3 class="text-muted-foreground text-xs font-semibold tracking-wide uppercase">
           {{ topTitle }}
-        </h4>
+        </h3>
         <ul v-if="top.length" class="mt-2 space-y-1">
           <li v-for="holding in top" :key="holding.card.id">
             <TopHoldingRow :game="game" :holding="holding" :count-noun="countNoun" />
@@ -112,5 +99,5 @@ const topTitle = computed(() =>
         <p v-else class="text-muted-foreground mt-2 text-sm">Nothing priced yet.</p>
       </section>
     </div>
-  </CollapsibleSection>
+  </div>
 </template>

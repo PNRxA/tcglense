@@ -60,12 +60,12 @@ describe('router catch-all (404)', () => {
     expect(router.getRoutes().filter((r) => r.path.startsWith('/api'))).toEqual([])
   })
 
-  it('keeps the card scanner on an authenticated route', async () => {
+  it('opens the card scanner to a signed-out visitor, who gets the page’s own prompt', async () => {
     const router = (await import('@/router')).default
     const resolved = router.resolve('/scan')
 
     expect(resolved.name).toBe('scan')
-    expect(resolved.matched[resolved.matched.length - 1]?.meta.requiresAuth).toBe(true)
+    expect(resolved.matched[resolved.matched.length - 1]?.meta.requiresAuth).toBeUndefined()
   })
 })
 
