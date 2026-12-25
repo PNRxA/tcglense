@@ -55,6 +55,7 @@ pub(crate) const ROUTES: &[(&str, Page)] = &[
     ("/sealed/:game/:id", Page::SealedProduct),
     ("/collection", Page::ShellOnly),
     ("/collection/:game", Page::ShellOnly),
+    ("/collection/:game/set-progress", Page::ShellOnly),
     ("/collection/:game/cards", Page::ShellOnly),
     ("/collection/:game/sets/:code", Page::ShellOnly),
     ("/collection/:game/products", Page::ShellOnly),

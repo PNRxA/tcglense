@@ -115,6 +115,13 @@ const router = createRouter({
       component: () => import('@/views/GameCollectionView.vue'),
       props: true,
     },
+    // How complete every held set is: the landing's "Set progress" strip in full.
+    {
+      path: '/collection/:game/set-progress',
+      name: 'game-collection-set-progress',
+      component: () => import('@/views/CollectionSetProgressView.vue'),
+      props: true,
+    },
     // Every owned card in a game, or scoped to one set — the collection's browse grids,
     // mirroring the catalog's /cards/:game/cards and /cards/:game/sets/:code split.
     {

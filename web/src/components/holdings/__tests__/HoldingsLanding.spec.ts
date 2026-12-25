@@ -313,6 +313,37 @@ describe('HoldingsLanding', () => {
     expect(hrefs(wrapper).filter((href) => href?.includes('alice'))).toEqual([])
   })
 
+  it('links every set’s progress from the reader’s own collection, once some are left out', async () => {
+    const held = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({ ...HELD, code: `s${i}`, name: `Set ${i}` }))
+    const link = (wrapper: Wrapper) => wrapper.find('a[aria-label="Show all set progress"]')
+    state.sets = held(7)
+    const own = (await render()).wrapper
+    expect(own.text()).toContain('Top 6 of 7 sets')
+    expect(link(own).attributes('href')).toBe('/collection/mtg/set-progress')
+    expect(link(own).text()).toBe('Show all')
+
+    const wishlist = await render('/wishlist/mtg', {
+      list: 'wishlist',
+      basePath: '/wishlist',
+      countNoun: 'wanted',
+      withBulk: false,
+    })
+    const mirror = await render('/u/alice-0001/mtg', {
+      handle: 'alice-0001',
+      basePath: '/u/alice-0001',
+    })
+    for (const { wrapper } of [wishlist, mirror]) {
+      expect(wrapper.text()).toContain('Top 6 of 7 sets')
+      expect(link(wrapper).exists()).toBe(false)
+    }
+
+    state.sets = held(6)
+    const all = (await render()).wrapper
+    expect(all.text()).toContain('Set progress')
+    expect(link(all).exists()).toBe(false)
+  })
+
   it('opens one insight at a time under a row that never changes', async () => {
     const { wrapper } = await render(undefined, {}, false, ALL)
     const titles = ['Where the value is', 'Biggest movers', 'What can I build?']
