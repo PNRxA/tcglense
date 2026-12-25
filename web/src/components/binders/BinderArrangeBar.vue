@@ -34,7 +34,7 @@ const none = computed(() => count.value === 0 || props.busy)
 
 <template>
   <div
-    class="bg-background/95 sticky top-2 z-30 mb-3 rounded-md border px-3 py-2 shadow-sm backdrop-blur"
+    class="bg-background/95 top-safe-2 sticky z-30 mb-3 rounded-md border px-3 py-2 shadow-sm backdrop-blur"
     role="toolbar"
     aria-label="Rearrange pockets"
     data-testid="binder-arrange-bar"

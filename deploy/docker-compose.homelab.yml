@@ -34,6 +34,14 @@ services:
       # .env and recreate the container (see docs/self-hosting.md § OAuth and remote MCP).
       OAUTH_ENABLED: ${OAUTH_ENABLED:-false}
       MCP_ENABLED: ${MCP_ENABLED:-false}
+      # Oldest packaged mobile app version supported (e.g. 1.2.3). Blank = no minimum.
+      MIN_APP_VERSION: ${MIN_APP_VERSION:-}
+      # Extra origins that may call the API cross-origin: the packaged mobile app's webview
+      # (comma-separated, exact). Blank = none. See docs/operations.md.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      # The packaged mobile app's sign-in callbacks (comma-separated, exact). Blank = its
+      # sign-in is off. See docs/operations.md.
+      APP_AUTH_REDIRECT_URIS: ${APP_AUTH_REDIRECT_URIS:-}
       # Required before opening signups on a public HTTPS origin. Blank values keep
       # the service safely closed. Configure ONE provider — Resend or the Cloudflare
       # Email Service pair; EMAIL_FROM must use a domain verified with that provider.

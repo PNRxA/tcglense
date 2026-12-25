@@ -32,7 +32,8 @@ pub(super) type KeyedLimiter = RateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr
 /// and tight for a script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum IpRoute {
-    /// Credential submission — the brute-force / credential-stuffing surface.
+    /// Credential submission — the brute-force / credential-stuffing surface: login, and the
+    /// password typed again to delete an account (one budget, so it is no second way to guess).
     Login,
     /// Account creation — bot-signup surface.
     Register,
@@ -137,7 +138,7 @@ impl IpRoute {
     /// images/icons and the status poll are legitimate high-frequency reads).
     pub(super) fn from_path(path: &str) -> Option<Self> {
         match path {
-            "/api/auth/login" => return Some(Self::Login),
+            "/api/auth/login" | "/api/auth/account/delete" => return Some(Self::Login),
             "/api/auth/register" => return Some(Self::Register),
             "/api/auth/forgot-password" | "/api/auth/resend-verification" => {
                 return Some(Self::EmailSend);
@@ -551,6 +552,11 @@ mod tests {
             IpRoute::from_path("/api/auth/cli/token"),
             Some(IpRoute::Token)
         );
+
+        // Re-proving the password to delete an account shares login's budget.
+        for path in ["/api/auth/login", "/api/auth/account/delete"] {
+            assert_eq!(IpRoute::from_path(path), Some(IpRoute::Login), "{path}");
+        }
 
         // Account creation and the email-sending endpoints keep their own classes.
         assert_eq!(

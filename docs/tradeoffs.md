@@ -49,6 +49,38 @@ catalog) is planned but not implemented.
   Account
   recovery therefore invalidates *all* credential classes together, not just the browser
   session.
+- **Account deletion is immediate and hard — no soft delete, no grace period.** Both app stores
+  require deletion to be reachable in the app and to really delete. A "deactivated" state would
+  put a filter in front of every per-user read, public page and background evaluator, and one
+  missed filter is a privacy bug; a grace period needs that state *and* a job that must not
+  fail. The cost is that a mistake can't be undone, which is what the retyped password and the
+  dialog's wording are for. The other choices:
+  - **The password, not an emailed code.** Only an account with a password can hold a session
+    (a pending registration has none), so there is no password-less case to design for, and it
+    works offline and with no email provider. Someone who forgot it resets it first.
+  - **`POST …/delete`, not `DELETE`**, because it needs a body, which intermediaries may drop
+    from a `DELETE`.
+  - **Explicit deletes over cascades.** Most tables cascade from `users`; the play tables
+    don't, and a cascade that a future table forgets fails silently. The cascades stay as the
+    backstop for a grandchild (a card into a deck) inserted by a request already in flight.
+  - **The deletion gives way, not the other writers.** On Postgres some writers insert a row
+    first and lock a second one after (the import); others lock first and insert after (a
+    binder placement that adds to the collection). Inserting needs the account row, so whatever
+    order the deletion locked things in, it could deadlock with one kind, and Postgres might
+    then fail the *import*. Having every write path take the account lock first would fix that
+    by serializing an account's ordinary edits for the sake of an event that happens once.
+    Instead the deletion takes the account row, waits briefly for anything else, and starts
+    over when it can't have it.
+  - **Such a request may answer 500.** One that had passed authentication and writes a table
+    with a foreign key to `users` fails on that key. Nothing is written, and only the
+    account's own owner can be holding it, so it isn't worth a lock on every write path.
+  - **What outlives the account:** the display name and cards of a seat at **somebody else's**
+    started game (their table's record, the same as a guest's, until that host closes it —
+    rewriting names inside another player's log was not worth a second writer of `RoomState`);
+    registered OAuth clients (never tied to a user); in-process leftovers keyed by the dead id
+    (analytics bodies, rate-limit buckets, a finished import job) until they expire, readable
+    by nobody; public pages in a shared cache until their `max-age`; the server's log lines and
+    the operator's own backups.
 - **Refresh-token pruning:** a background task deletes rows past `expires_at` every
   6h so the table can't grow unbounded; revoked-but-unexpired rows are retained so
   reuse detection still works.
@@ -56,6 +88,91 @@ catalog) is planned but not implemented.
   runtime; this crate pins `default-features = false, features = ["aws_lc_rs"]`,
   sharing rustls's provider and avoiding unused RSA dependencies. Don't enable a
   second provider or drop this one when bumping it.
+
+## Cross-origin access (CORS)
+
+- **Extra origins are opt-in and never get credentials.** The packaged mobile app is this SPA
+  loaded from `capacitor://localhost` (iOS) or `https://localhost` (Android), so its API calls
+  are cross-origin. `CORS_ALLOWED_ORIGINS` lets it read the REST API, but
+  `Access-Control-Allow-Credentials` goes to the Vite dev origin alone. That makes the grant
+  safe even though those origins aren't exclusive to our app (any Capacitor app shares them,
+  and `https://localhost` is whatever the user runs locally): the only ambient credential is
+  the refresh cookie, and without that header a browser discards the answer to any request that
+  carried it, so such a page can't turn a visitor's session into an access token. A bearer
+  token is not ambient — the page must already hold one, and whoever holds one needs no
+  browser. What is left to read anonymously is the public catalog, which `curl` reads too.
+  The consequence for the app: it must call with `credentials: 'omit'` (an `include` request
+  fails outright) and keep its own credential rather than rely on the cookie.
+- **Unset, the headers are the old constant.** Without the setting every response carries the
+  dev origin's headers whatever its `Origin`, exactly as before (a browser rejects them for any
+  other page). With it, the origin is matched per request, an unlisted one gets nothing, and
+  every answer carries `Vary: Origin` (the constant needs none). Cloudflare's default cache
+  key includes `Origin`, so an answer cached for the site isn't replayed to the app; a custom
+  cache key or another CDN must keep it. `PATCH` joins the allowed methods only with the setting on, since binders, leagues
+  and devices use it, and so does a 10-minute `Access-Control-Max-Age`: without one a browser
+  forgets a preflight after about 5 seconds, and most of the app's calls would pay a second
+  round trip on a phone's connection.
+- **The play socket needs no entry.** CORS doesn't apply to WebSockets, and the room socket
+  checks no `Origin`: its credential is the seat token in the first frame, never a cookie, so a
+  foreign page that opens it is only a spectator with the room code.
+
+## App sign-in
+
+The packaged mobile app can't use the site's own login: Turnstile only answers on
+`PUBLIC_SITE_URL`'s host, and the refresh cookie is `SameSite=Lax` on another origin. So it signs in
+through the system browser, by the CLI's flow, and keeps the refresh token itself. All of it is off
+until `APP_AUTH_REDIRECT_URIS` is set: a `redirect_uri` is then a 422, a token in a body is
+ignored, and the CLI and the site behave as they always did.
+
+- **Not an OAuth `tcgo_` token.** That is a delegated credential: price alerts, play rooms, device
+  pairing, API keys and account deletion refuse it (`session_required`). The app is the first-party
+  client and needs those (the stores require in-app deletion), and widening `tcgo_` to cover them
+  would widen it for every third-party client.
+- **The system browser, not an embedded webview** (RFC 8252 §8.12). The user sees the real address,
+  has their password manager and existing session, and the app never sees the password. A webview
+  gives none of that, and Turnstile wouldn't run in it.
+- **The server checks the callback; before this, only the page did.** For the CLI that is enough:
+  the page accepts loopback alone, and a program on the user's machine is outside what the server
+  can judge. A callback into another app is worth a list, a binding to the code, and a second
+  check at the exchange.
+- **Custom scheme now, claimed https link later.** Any installed app may register a custom scheme,
+  and which one opens is the OS's choice; a claimed link is tied to the app's signing identity
+  through a file on the host. That file needs an Apple Team ID and an Android signing fingerprint
+  we don't have yet. When we do, it is a new entry in the setting (and the file on that host),
+  with no protocol change. The link must be on **another host** than the site: with the app
+  missing, the browser just loads the URL, and on our own origin the code would reach the SPA's
+  JavaScript.
+  - **What PKCE stops:** an app that hijacks the scheme gets a code it can't redeem, because only
+    the app that started the sign-in holds the verifier. A wrong verifier doesn't spend the code
+    either, so the thief can't lock the real app out.
+  - **What PKCE doesn't stop:** a malicious app that registers our scheme and starts **its own**
+    sign-in, with its own verifier, and gets the user to approve it. Any local program can do the
+    same with the CLI's loopback today. What stands in the way is the user's click on a page that
+    says it grants full access and to continue only if they just tapped "Sign in" in the app. iOS's
+    `ASWebAuthenticationSession` also returns the callback to the app that opened it, whoever else
+    registered the scheme. Only a claimed link closes this.
+  - **A remote attacker gains nothing:** a link sent to a victim can only deliver the code to the
+    app on the victim's own device, which has no matching `state` or verifier.
+- **A refresh token in a body.** `HttpOnly` protects a token from scripts in a page; an app's
+  equivalent is the Keychain / Keystore, and it can only store what it can read. The cost is real:
+  JavaScript in the webview handles the token for the length of a call, so an XSS there could take
+  a long-lived credential, which on the site it can't. The shell must keep it in native secure
+  storage — never `localStorage`, IndexedDB or a store that outlives the call.
+  - **No new power for an XSS on the site.** One can already authorize a CLI code with its own
+    verifier and have the exchange made elsewhere. It still can't read the cookie's token, which is
+    why no route turns a cookie into a body: a script could call it with the visitor's cookie.
+  - **No CSRF.** The body's token is not ambient: a page that can send it already has it. Body mode
+    ignores the cookie and sets none, so it can't be used to act on, or replace, a visitor's
+    session.
+  - **A lost answer is a lost session.** If the rotation commits and the app never receives the
+    new token, the old one answers `refresh token superseded` and the user signs in again. The
+    site has the same gap, but a phone drops requests more often. The rule is kept anyway: an
+    unused successor looks the same when a thief holds it.
+- **Turning it off** stops the app's sessions from refreshing but revokes nothing; turning it on
+  again revives them. To end sessions, revoke them (password reset, sign-out).
+- **Self-hosted servers** are not in v1. The protocol names no host: a server opts in by listing
+  the app's callback and origins, and the app would need a server picker, remembering which server
+  a pending sign-in belongs to.
 
 ## Public API keys (issue #284)
 
@@ -1040,10 +1157,12 @@ page of its own). Two choices to keep:
   (the tool states it explicitly for such a rematch, since the core would otherwise inherit the
   source's — a 4-seat `pinwheel` on two players is a table the SPA never offers); a rematch that
   copies the seats keeps the earlier game's layout and rotations.
-- **No CORS, so no browser-based clients.** Beyond the app-wide Vite dev-origin allowance
-  (`router::cors_layer` admits only `http://localhost:5173`, on every route), nothing sends
-  `Access-Control-Allow-Origin`, so a page on any real origin can't call the MCP or OAuth
-  endpoints. Every client that matters calls server-side or
+- **No CORS on the MCP and OAuth client endpoints, so no browser-based clients.** Beyond the
+  app-wide Vite dev-origin allowance (`router::cors_layer` admits `http://localhost:5173` on
+  every route), nothing lets a page on another origin read them. `CORS_ALLOWED_ORIGINS` (the
+  packaged app's origins — see [Cross-origin access](#cross-origin-access-cors)) deliberately
+  skips `/api/mcp`, OAuth discovery, registration, token and revocation, so a page on any real
+  origin can't call those endpoints. Every client that matters calls server-side or
   natively (claude.ai and ChatGPT from their servers, Claude Code and the MCP Inspector's CLI
   mode or local proxy as native processes), and none of them sends cookies or needs a
   preflight answered. Opening CORS on the MCP and OAuth endpoints would add a cross-origin
@@ -1334,7 +1453,7 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   (`ratelimit/per_user.rs`'s `UserRateLimiters` + the `user_rate_limit` middleware), keyed by
   the access-token user id rather than the IP, so it caps what a single account can
   do no matter how many IPs it comes from — the per-user complement to the per-IP
-  auth limits above. Three classes (`ratelimit/per_user.rs`'s `UserRoute`): a generous
+  auth limits above. Four classes (`ratelimit/per_user.rs`'s `UserRoute`): a generous
   `general` bucket (reads/edits/batch lookups, ~300/min); a middle `analytics` bucket
   (~30/min) for the whole-collection × full-price-history reads, the whole-holdings
   `breakdown` fold (issue #680, the wish-list twin included) and the CSV export —
@@ -1343,8 +1462,9 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   window; the movers/cutoff anchors are per-item point seeks since the 2026-07 rewrite —
   §Price history) and are `no-store` (no CDN shields them), so one account
   can't sustain full-history revaluation scans against the weak prod Postgres, while a
-  human flipping chart ranges in a burst still fits; and a tight `import` bucket (the
-  expensive import/CSV-upload endpoints, ~10/min). Over-limit is `429` +
+  human flipping chart ranges in a burst still fits; a tight `import` bucket (the
+  expensive import/CSV-upload endpoints, ~10/min); and a `credential` bucket (~5/min) for the
+  one signed-in route that checks the password, account deletion. Over-limit is `429` +
   `Retry-After` + `no-store`. It gates on
   the same `RATE_LIMIT_ENABLED` switch and shares the per-IP limiter's caveats:
   in-memory by default, or Redis-backed via `REDIS_URL` (shared across instances, same

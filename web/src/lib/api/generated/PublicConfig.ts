@@ -24,6 +24,24 @@ maintenance_mode: boolean,
  */
 turnstile_site_key: string | null, 
 /**
+ * The site's public origin (`PUBLIC_SITE_URL`, no trailing slash), which the SPA builds
+ * share links, invite links and canonical URLs from — or `null` when it names a loopback
+ * host (the unset default), in which case the SPA uses the origin it was loaded from.
+ */
+public_site_url: string | null, 
+/**
+ * The oldest packaged-app version this deployment supports (`MIN_APP_VERSION`, e.g.
+ * `1.2.0`), or `null` for no minimum (the default). An older app build tells its user to
+ * update; the web SPA, always the deployed version, ignores it.
+ */
+min_app_version: string | null, 
+/**
+ * The packaged app's sign-in callbacks (`APP_AUTH_REDIRECT_URIS`), empty when the app
+ * sign-in is off. The `/cli-login` page navigates to one of these only on an exact match;
+ * `POST /api/auth/cli/authorize` checks the same list, and is the source of truth.
+ */
+app_auth_redirect_uris: Array<string>, 
+/**
  * Whether new-account registration is currently accepted. Closed by default;
  * when `false`, the SPA shows
  * `signups_disabled_message` and disables the signup form. The API is the

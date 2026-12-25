@@ -70,7 +70,7 @@ const tabClass =
   <nav
     data-app-tab-bar
     aria-label="Tab bar"
-    class="bg-background fixed inset-x-0 bottom-0 z-40 flex h-(--app-bottom-offset) border-t px-1 pb-[env(safe-area-inset-bottom)] md:hidden"
+    class="bg-background fixed inset-x-0 bottom-0 z-40 flex h-(--app-bottom-offset) border-t px-safe-1 pb-safe-0 md:hidden"
   >
     <RouterLink
       v-for="tab in tabs"

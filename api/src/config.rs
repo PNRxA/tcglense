@@ -2,6 +2,8 @@ use std::{env, net::IpAddr, path::PathBuf};
 
 use url::{Host, Url};
 
+use crate::auth::app_redirect::parse_app_redirect_uris;
+
 /// Application configuration, sourced from environment variables.
 ///
 /// `Debug` is implemented manually so the signing secret is never printed.
@@ -28,6 +30,19 @@ pub struct Config {
     /// real site origin in production. Trailing slashes are trimmed so URL joins
     /// never double up.
     pub public_site_url: String,
+    /// The oldest version of the packaged mobile app this API still supports
+    /// (`MIN_APP_VERSION`, e.g. `1.2.0`), served through `GET /api/config` so an older build
+    /// can ask its user to update. Unset = no minimum. Advisory: the API refuses nothing on it.
+    pub min_app_version: Option<String>,
+    /// Extra origins whose pages may call the REST API cross-origin (`CORS_ALLOWED_ORIGINS`,
+    /// comma-separated), meant for the packaged app's webview (`capacitor://localhost`,
+    /// `https://localhost`). They never get `Access-Control-Allow-Credentials` and don't apply
+    /// to the MCP or OAuth client endpoints — see `router::cors_layer`. Default empty.
+    pub cors_allowed_origins: Vec<String>,
+    /// The packaged app's sign-in callbacks (`APP_AUTH_REDIRECT_URIS`, comma-separated): the
+    /// only non-loopback places `/cli-login` may send a one-time code, matched as exact strings.
+    /// Default empty, which turns the app sign-in off — see [`Self::app_sign_in_enabled`].
+    pub app_auth_redirect_uris: Vec<String>,
     /// Base directory for downloaded assets; card images live under `images/`.
     pub data_dir: PathBuf,
     /// `User-Agent` sent to Scryfall (their API guidelines require a descriptive one).
@@ -317,6 +332,9 @@ impl std::fmt::Debug for Config {
             .field("port", &self.port)
             .field("maintenance_mode", &self.maintenance_mode)
             .field("public_site_url", &self.public_site_url)
+            .field("min_app_version", &self.min_app_version)
+            .field("cors_allowed_origins", &self.cors_allowed_origins)
+            .field("app_auth_redirect_uris", &self.app_auth_redirect_uris)
             .field("data_dir", &self.data_dir)
             .field("scryfall_user_agent", &self.scryfall_user_agent)
             .field("tcgcsv_user_agent", &self.tcgcsv_user_agent)
@@ -811,6 +829,58 @@ fn normalize_public_site_url(raw: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// `MIN_APP_VERSION` must be one to three dot-separated numbers (`2`, `1.4`, `1.2.3`) — the
+/// shape app-store versions take and the one `web/src/lib/appVersion.ts` compares. A value the
+/// app couldn't read would silently disable the update prompt, so it refuses to boot instead.
+fn validate_min_app_version(raw: &str) -> Result<String, String> {
+    let parts: Vec<&str> = raw.split('.').collect();
+    let numeric = |part: &&str| {
+        // The length bound keeps every part exact in the app's JavaScript numbers.
+        (1..=9).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())
+    };
+    if parts.len() > 3 || !parts.iter().all(numeric) {
+        return Err(format!(
+            "MIN_APP_VERSION must be a dotted numeric version such as 1.2.3, got {raw:?}"
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+/// Parse `CORS_ALLOWED_ORIGINS`: comma-separated origins, each spelled exactly as a browser
+/// sends it in `Origin` (`scheme://host[:port]`, lowercase, no default port, no trailing slash).
+/// The router compares bytes, so any other spelling would never match — and `*` or `null` would
+/// open the API to every page or every sandboxed frame — hence a refusal to boot for all of them.
+fn parse_cors_allowed_origins(raw: &str) -> Result<Vec<String>, String> {
+    let mut origins: Vec<String> = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        if entry.contains('*') || bare_origin(entry).as_deref() != Some(entry) {
+            return Err(format!(
+                "CORS_ALLOWED_ORIGINS entries must be bare origins exactly as a browser sends \
+                 them (scheme://host[:port], e.g. capacitor://localhost), with no wildcard, \
+                 path or default port; got {entry:?}"
+            ));
+        }
+        if !origins.iter().any(|o| o == entry) {
+            origins.push(entry.to_string());
+        }
+    }
+    Ok(origins)
+}
+
+/// The origin of an absolute URL as a browser serialises it, or `None` without a host.
+fn bare_origin(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str().filter(|h| !h.is_empty())?;
+    // `Url::origin` is opaque (`null`) for an app scheme such as `capacitor`, so it is built
+    // from the parts; `port` is already `None` for a scheme's default port.
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!(
+        "{}://{}{port}",
+        url.scheme(),
+        host.to_ascii_lowercase()
+    ))
+}
+
 /// Internet-facing deployments must not inherit development auth behavior. Keep
 /// the convenient local bypasses, but fail startup before serving a public app
 /// whose signup links cannot prove mailbox ownership or whose cookies ride HTTP.
@@ -941,6 +1011,20 @@ impl Config {
             env_trimmed("PUBLIC_SITE_URL").unwrap_or_else(|| "http://localhost:5173".to_string());
         let public_site_url = normalize_public_site_url(&public_site_url_raw)
             .unwrap_or_else(|message| panic!("{message}"));
+
+        let min_app_version = env_trimmed("MIN_APP_VERSION").map(|raw| {
+            validate_min_app_version(&raw).unwrap_or_else(|message| panic!("{message}"))
+        });
+
+        let cors_allowed_origins =
+            parse_cors_allowed_origins(&env_trimmed("CORS_ALLOWED_ORIGINS").unwrap_or_default())
+                .unwrap_or_else(|message| panic!("{message}"));
+
+        let app_auth_redirect_uris = parse_app_redirect_uris(
+            &env_trimmed("APP_AUTH_REDIRECT_URIS").unwrap_or_default(),
+            &public_site_url,
+        )
+        .unwrap_or_else(|message| panic!("{message}"));
 
         let data_dir = env_trimmed("DATA_DIR")
             .map(PathBuf::from)
@@ -1136,6 +1220,9 @@ impl Config {
             port,
             maintenance_mode,
             public_site_url,
+            min_app_version,
+            cors_allowed_origins,
+            app_auth_redirect_uris,
             data_dir,
             scryfall_user_agent,
             tcgcsv_user_agent,
@@ -1198,6 +1285,30 @@ impl Config {
     /// which is already a normalised bare origin (no path, no trailing slash).
     pub fn oauth_issuer(&self) -> &str {
         &self.public_site_url
+    }
+
+    /// The public site origin to hand to clients that build links for *other people* (the
+    /// SPA's share and invite links, through `GET /api/config`), or `None` when
+    /// `PUBLIC_SITE_URL` names this machine only. The setting defaults to the Vite dev origin
+    /// (and the homelab compose file to `http://localhost:8080`), so a loopback value means
+    /// "not configured": a self-host reached over its LAN address must keep sharing links to
+    /// the address the visitor is on, never to `localhost`. A private LAN address is a real
+    /// choice and is returned.
+    pub fn shareable_site_url(&self) -> Option<&str> {
+        let url = Url::parse(&self.public_site_url).ok()?;
+        let this_machine_only = match url.host()? {
+            Host::Domain(domain) => domain == "localhost" || domain.ends_with(".localhost"),
+            Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+            Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
+        };
+        (!this_machine_only).then_some(self.public_site_url.as_str())
+    }
+
+    /// Whether the packaged app can sign in on this deployment (`APP_AUTH_REDIRECT_URIS` names
+    /// at least one callback). It gates both halves of the app lane: a sign-in code for an app
+    /// callback, and `/api/auth/refresh` + `/api/auth/logout` reading a token from the body.
+    pub fn app_sign_in_enabled(&self) -> bool {
+        !self.app_auth_redirect_uris.is_empty()
     }
 
     /// Whether the OAuth 2.1 authorization server is on: `OAUTH_ENABLED` **or**
@@ -1558,6 +1669,104 @@ mod tests {
         assert!(normalize_public_site_url("https://user:pass@example.com").is_err());
         assert!(normalize_public_site_url("https://example.com/app").is_err());
         assert!(normalize_public_site_url("https://example.com/?next=evil").is_err());
+    }
+
+    #[test]
+    fn min_app_version_accepts_only_a_dotted_numeric_version() {
+        for good in ["1", "1.4", "1.2.3", "10.0.12"] {
+            assert_eq!(validate_min_app_version(good).as_deref(), Ok(good));
+        }
+        for bad in [
+            "",
+            "v1.2.3",
+            "1.2.3-beta",
+            "1.2.3+4",
+            "1..3",
+            ".1",
+            "1.",
+            "1.2.3.4",
+            "latest",
+            "1.-2",
+            "1. 2",
+            "1.9999999999",
+            "١.٢",
+        ] {
+            assert!(validate_min_app_version(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn cors_allowed_origins_are_exact_bare_origins() {
+        assert_eq!(parse_cors_allowed_origins(""), Ok(vec![]));
+        assert_eq!(
+            parse_cors_allowed_origins(
+                " capacitor://localhost, https://localhost,http://localhost,\
+                 https://app.example:8443,,https://localhost "
+            ),
+            Ok([
+                "capacitor://localhost",
+                "https://localhost",
+                "http://localhost",
+                "https://app.example:8443",
+            ]
+            .map(str::to_string)
+            .to_vec())
+        );
+        for bad in [
+            "*",
+            "null",
+            "localhost",
+            "https://*",
+            "https://*.example.com",
+            "capacitor://*",
+            "https://",
+            "capacitor://",
+            "file:///",
+            "file://localhost",
+            "https://app.example/",
+            "https://app.example/path",
+            "https://app.example?q=1",
+            "https://app.example#top",
+            "https://user@app.example",
+            "https://user:pass@app.example",
+            // Spellings no browser sends, which would silently never match.
+            "https://app.example:443",
+            "HTTPS://app.example",
+            "https://App.Example",
+            "capacitor://LocalHost",
+            "https://app.example https://other.example",
+        ] {
+            assert!(parse_cors_allowed_origins(bad).is_err(), "{bad:?}");
+            // One bad entry refuses the whole list.
+            let list = format!("https://localhost,{bad}");
+            assert!(parse_cors_allowed_origins(&list).is_err(), "{list:?}");
+        }
+    }
+
+    #[test]
+    fn a_loopback_site_url_is_not_shareable() {
+        let shareable = |site: &str| {
+            Config {
+                public_site_url: site.to_string(),
+                ..crate::test_support::test_config()
+            }
+            .shareable_site_url()
+            .map(str::to_string)
+        };
+        // The unset default, the homelab compose default and their numeric spellings.
+        for local in [
+            "http://localhost:5173",
+            "http://localhost:8080",
+            "http://app.localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+            "http://0.0.0.0:8080",
+        ] {
+            assert_eq!(shareable(local), None, "{local}");
+        }
+        for public in ["https://cards.example", "http://192.168.1.20:8080"] {
+            assert_eq!(shareable(public).as_deref(), Some(public));
+        }
     }
 
     #[test]

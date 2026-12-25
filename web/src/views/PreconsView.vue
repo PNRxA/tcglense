@@ -149,7 +149,7 @@ const sectionHasGroup = (section: { sets: { children: unknown[] }[] }) =>
         <!-- Stuck below the sticky filter bar above (top-15 = its height) so the two stack
              rather than overlap at the top of the viewport. -->
         <div
-          class="bg-background/85 sticky top-15 z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur"
+          class="bg-background/85 top-safe-15 sticky z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur"
         >
           <h2 class="text-xl font-semibold tracking-tight">{{ section.label }}</h2>
           <span class="text-muted-foreground text-sm">

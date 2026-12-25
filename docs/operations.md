@@ -330,7 +330,7 @@ Repo-root `scripts/`:
 | Script | What it does |
 |--------|--------------|
 | `web/scripts/gen-og-image.mjs` | Regenerate `web/public/og-image.png` — the branded 1200×630 social/link-unfurl banner used as the site-wide default OG/Twitter image (card pages override it with card art). Rendered from an inline HTML/SVG template via Playwright's bundled Chromium and screenshotted at exactly 1200×630, so the committed PNG is reproducible without a design tool. Re-run after a brand/wordmark/tagline change |
-| `web/scripts/gen-favicons.mjs` | Regenerate the raster favicon assets (`favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`) from the one hand-authored source `web/public/favicon.svg`, so a brand tweak only needs editing the SVG + re-running this. Each PNG is rendered from the SVG via Playwright's bundled Chromium at its exact size, transparent corners preserved; `favicon.ico` is assembled from the 16px + 32px PNGs |
+| `web/scripts/gen-favicons.mjs` | Regenerate the raster favicon assets (`favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, and the manifest's `icon-maskable-192.png` / `icon-maskable-512.png`) from the one hand-authored source `web/public/favicon.svg`, so a brand tweak only needs editing the SVG + re-running this. Each PNG is rendered from the SVG via Playwright's bundled Chromium at its exact size, transparent corners preserved (the maskable pair is instead full-bleed with the mark scaled into the 40%-radius safe zone); `favicon.ico` is assembled from the 16px + 32px PNGs |
 
 Both `web/scripts/*` require the Playwright browsers installed
 (`npx playwright install chromium`).
@@ -480,8 +480,8 @@ seal; tools and wire shapes: `docs/api-contracts.md` § *MCP server*).
   is also reachable by just asking — the tools are the same.
 - **Browser-based clients are not supported.** There is no CORS for `/api/mcp` or the OAuth
   endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which admits
-  only `http://localhost:5173`, on every route), so an MCP client running in a web page on
-  any real origin that calls them directly is blocked by the browser (the loopback-`Origin` allowance below does
+  `http://localhost:5173` on every route; `CORS_ALLOWED_ORIGINS` doesn't apply to them), so an
+  MCP client running in a web page on any real origin that calls them directly is blocked by the browser (the loopback-`Origin` allowance below does
   not change that). To debug with the **MCP Inspector**, use its CLI mode or its local proxy
   (which call the endpoint server-side), not a direct browser connection.
 
@@ -519,8 +519,35 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   jobs stay off, liveness remains healthy, and readiness/application traffic return 503;
   restart or recreate the API container after changing it),
   `PUBLIC_SITE_URL` (`http://localhost:5173`; bare public SPA origin used for the sitemap
-  `<loc>`s **and** every emailed link — completion/verify/reset — so set it to the real
-  HTTPS origin in prod; credentials, paths, queries, and fragments are rejected),
+  `<loc>`s, every emailed link — completion/verify/reset — **and** the SPA's share links,
+  invite links and canonical URLs (served to it as `/api/config`'s `public_site_url`; a loopback
+  value counts as not configured there, and the SPA then uses the address the visitor is on),
+  so set it to the real HTTPS origin in prod; credentials, paths, queries, and
+  fragments are rejected),
+  `MIN_APP_VERSION` (unset; the oldest packaged mobile app version this deployment supports,
+  one to three dot-separated numbers such as `1.2.3` — anything else refuses to boot. Served as
+  `/api/config`'s `min_app_version` so an older app can ask its user to update; the website
+  ignores it and the API refuses no request on it),
+  `CORS_ALLOWED_ORIGINS` (unset; comma-separated extra origins whose pages may call the REST
+  API cross-origin, for the packaged mobile app: `capacitor://localhost,https://localhost`, plus
+  `http://localhost` for an Android build using the `http` scheme. They never get
+  `Access-Control-Allow-Credentials`, so the refresh cookie is useless to them, and they don't
+  apply to `/api/mcp` or the OAuth client endpoints. Each entry must be spelled exactly as a
+  browser sends it — `scheme://host[:port]`, lowercase, no trailing slash, path or default
+  port — and `*`, `null` or anything else refuses to boot. Unset = the CORS headers cover the
+  Vite dev origin only. Behind a CDN, keep `Origin` in the cache key (Cloudflare's default
+  does). Why: `docs/tradeoffs.md` § Cross-origin access),
+  `APP_AUTH_REDIRECT_URIS` (unset; comma-separated callbacks the packaged mobile app signs in
+  through, e.g. `app.tcglense.mobile:/auth/callback`. Setting it turns the app sign-in on:
+  `/cli-login` may send a one-time code to exactly these URIs, the exchange then answers the
+  refresh token in the body, and `/api/auth/refresh` + `/api/auth/logout` read one from the body.
+  Each entry is the app's own reverse-DNS scheme — two or more dot-separated lowercase labels —
+  or a claimed `https://` link on a public host that isn't `PUBLIC_SITE_URL`'s, in normal form
+  with no user, port, query, fragment, wildcard or escape; anything else refuses to boot. The
+  app also needs `CORS_ALLOWED_ORIGINS`. Removing an entry stops codes in flight to it;
+  unsetting it also stops the app's sessions from refreshing, without revoking them. A
+  self-hosted server opts in with the app's callback here; nothing else names the hosted site.
+  Why: `docs/tradeoffs.md` § App sign-in),
   `RUST_LOG` (`info`; at `info` the image proxy still warns on an abnormal upstream
   refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
   snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's
@@ -737,7 +764,9 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `VITE_SITE_URL` (public site origin, default `http://localhost:5173`) — used at
   **build time** for the absolute URLs in the site-root discovery files (`robots.txt`'s
   `Sitemap:` line and `llms.txt`'s spec/docs/sitemap links); in the browser, canonical
-  and OG URLs are resolved at runtime from the live origin, while the server-rendered page
+  and OG URLs are built at runtime from the API's `PUBLIC_SITE_URL` (`/api/config`'s
+  `public_site_url`), or from the page's own origin until that answers and when it is unset or
+  a loopback address, while the server-rendered page
   documents and the sitemap are API-served (so the API's `PUBLIC_SITE_URL` builds their
   absolute URLs and `<loc>`s). Set it in
   production CI (alongside the API's matching `PUBLIC_SITE_URL`).

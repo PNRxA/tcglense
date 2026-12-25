@@ -28,6 +28,57 @@
  * docs/design-system.md. Change values there and here together.
  */
 
+/*
+ * Safe areas. index.html sets viewport-fit=cover, so on a device with a notch, rounded
+ * corners or a home indicator the page draws underneath them; these tokens say how much of
+ * each edge is covered. They are 0 everywhere else, where every utility below is exactly
+ * its plain twin (`pb-safe-3` = `pb-3`, `top-safe-15` = `top-15`).
+ *
+ * Padding takes the LARGER of the spacing step and the inset (the inset already is
+ * breathing room); an offset ADDS the inset (a pinned box keeps its gap from the visible
+ * edge). `p-safe` is the bare insets, for a full-screen surface whose children bring their
+ * own padding. tailwind-merge doesn't know these names, so `cn('pb-safe-3', 'pb-0')` keeps
+ * both — don't rely on overriding one.
+ */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+@utility p-safe {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+@utility px-safe-* {
+  padding-left: max(--spacing(--value(integer)), var(--safe-left));
+  padding-right: max(--spacing(--value(integer)), var(--safe-right));
+}
+@utility pt-safe-* {
+  padding-top: max(--spacing(--value(integer)), var(--safe-top));
+}
+@utility pr-safe-* {
+  padding-right: max(--spacing(--value(integer)), var(--safe-right));
+}
+@utility pb-safe-* {
+  padding-bottom: max(--spacing(--value(integer)), var(--safe-bottom));
+}
+@utility pl-safe-* {
+  padding-left: max(--spacing(--value(integer)), var(--safe-left));
+}
+@utility top-safe-* {
+  top: calc(--spacing(--value(integer)) + var(--safe-top));
+}
+@utility right-safe-* {
+  right: calc(--spacing(--value(integer)) + var(--safe-right));
+}
+@utility left-safe-* {
+  left: calc(--spacing(--value(integer)) + var(--safe-left));
+}
+@utility bottom-safe-* {
+  bottom: calc(--spacing(--value(integer)) + var(--safe-bottom));
+}
+
 @theme inline {
   /* Inter (self-hosted variable font, imported in main.ts) as the app's sans font,
      ahead of the system-UI stack; headings use Bricolage Grotesque via --font-heading
@@ -294,7 +345,7 @@
 }
 @media (width < 48rem) {
   :root:has([data-app-tab-bar]):not(:has([data-replaces-tab-bar])) {
-    --app-bottom-offset: calc(4rem + env(safe-area-inset-bottom));
+    --app-bottom-offset: calc(4rem + var(--safe-bottom));
   }
   :root:has([data-replaces-tab-bar]) [data-app-tab-bar] {
     display: none;
@@ -302,9 +353,11 @@
 }
 
 @layer base {
-  /* Keyboard focus and scrollIntoView stop above the tab bar rather than under it. */
+  /* Keyboard focus and scrollIntoView (every `scroll-mt-*`) stop below the status bar and
+     above the tab bar or home indicator, rather than under them. */
   html {
-    scroll-padding-bottom: var(--app-bottom-offset);
+    scroll-padding-top: var(--safe-top);
+    scroll-padding-bottom: max(var(--app-bottom-offset), var(--safe-bottom));
   }
   * {
     @apply border-border outline-ring/50;

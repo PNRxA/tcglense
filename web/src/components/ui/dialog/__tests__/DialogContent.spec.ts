@@ -40,7 +40,7 @@ describe('DialogContent placement', () => {
   it('pins the top edge (and drops the centring transform) with anchor="top"', async () => {
     const classes = await contentClasses('top')
     // The panel hangs from a fixed top inset, so growth extends downward only...
-    expect(classes).toContain('top-[max(0.75rem,5svh)]')
+    expect(classes).toContain('top-[max(0.75rem,5svh,var(--safe-top))]')
     // ...and neither half of the centring survives — either one left behind would keep the
     // panel drifting as its content lands.
     expect(classes).not.toContain('top-1/2')

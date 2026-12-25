@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Check, CircleDollarSign, LayoutGrid, Palette, Wallet } from '@lucide/vue'
 import PageHeader from '@/components/PageHeader.vue'
+import DeleteAccountCard from '@/components/account/DeleteAccountCard.vue'
 import BulkThresholdField from '@/components/shared/BulkThresholdField.vue'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -198,6 +199,9 @@ function onCardSize(value: unknown) {
           <BulkThresholdField />
         </CardContent>
       </Card>
+
+      <!-- On a row of its own, apart from the display preferences. -->
+      <DeleteAccountCard class="xl:col-span-2" />
     </div>
   </div>
 </template>

@@ -21,6 +21,7 @@ use sea_orm::{
 };
 
 use crate::auth::extractor::MaybeUser;
+use crate::auth::refresh::require_live_account;
 use crate::db::is_unique_violation;
 use crate::entities::prelude::PlaySeat;
 use crate::entities::{play_room, play_seat, user};
@@ -105,6 +106,11 @@ pub async fn join_room(
     };
 
     let txn = state.db.begin().await?;
+    // The seat has no foreign key to `users`: hold the account lock so a deletion racing this
+    // join either sweeps the seat or is seen here.
+    if let Some(user) = user.as_ref() {
+        require_live_account(&txn, user.id).await?;
+    }
     // Re-read inside the transaction: the lobby gate and the seat count must be evaluated
     // against the state this insert lands in, not the one the read above saw.
     let room = load_room_on(&txn, &game, &code).await?;

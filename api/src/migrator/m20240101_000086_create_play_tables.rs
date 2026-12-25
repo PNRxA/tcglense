@@ -24,9 +24,9 @@ impl MigrationTrait for Migration {
                     // carries the uniqueness constraint the minting loop retries against.
                     .col(ColumnDef::new(PlayRooms::Code).string().not_null())
                     .col(ColumnDef::new(PlayRooms::Game).string().not_null())
-                    // FK-less and orphan-tolerant like `life_session_players.deck_id`: the host
-                    // is the account that opened the table, and a deleted account must not take
-                    // a game in progress down with it mid-turn.
+                    // FK-less like `life_session_players.deck_id`: the host is the account that
+                    // opened the table. Deleting an account closes the tables it hosts
+                    // explicitly (`handlers::tools::play::account`), never by a cascade.
                     .col(ColumnDef::new(PlayRooms::HostUserId).integer().not_null())
                     .col(
                         ColumnDef::new(PlayRooms::Label)

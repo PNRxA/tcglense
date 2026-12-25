@@ -39,8 +39,8 @@ watch(
 </script>
 
 <template>
-  <header class="border-b">
-    <div class="flex min-h-14 flex-wrap items-center gap-x-2 px-4 md:gap-x-4">
+  <header class="pt-safe-0 border-b">
+    <div class="px-safe-4 flex min-h-14 flex-wrap items-center gap-x-2 md:gap-x-4">
       <!-- The wordmark's column is the sidebar's width, so the search starts on the page's own
            left edge. -->
       <RouterLink

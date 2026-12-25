@@ -1,8 +1,8 @@
 // Regenerates the raster favicon assets from `web/public/favicon.svg` — the one
 // hand-authored source of the app mark (black rounded-square with a white
 // card + magnifying-glass). Keeps `favicon.ico`, `apple-touch-icon.png`,
-// `icon-192.png`, and `icon-512.png` in sync with the SVG so a brand tweak only
-// needs editing the SVG and re-running this:
+// `icon-192.png`, `icon-512.png` and the `icon-maskable-*.png` pair in sync with the
+// SVG so a brand tweak only needs editing the SVG and re-running this:
 //
 //   node web/scripts/gen-favicons.mjs
 //
@@ -31,12 +31,32 @@ const PNGS = [
 ]
 const ICO_SIZES = [16, 32]
 
-async function renderPng(page, size) {
+// The manifest's `purpose: maskable` icons: the launcher crops these to its own shape, so
+// the tile colour runs full-bleed (opaque, no rounded corners) and the whole mark sits
+// inside the guaranteed safe zone, a centred circle of 40% radius (12.8 of the SVG's 32
+// units). The mark spans 4.5..30.2 on both axes, so it is centred on its own middle
+// (17.35), not the tile's; its furthest point is 17.5 units from there, and 0.7 brings
+// that to 12.3. A redrawn mark needs these three numbers re-measured.
+const MASKABLE_PNGS = [
+  [192, 'icon-maskable-192.png'],
+  [512, 'icon-maskable-512.png'],
+]
+const TILE = '#0a0a0a'
+const MARK_CENTRE = 17.35
+const MARK_SCALE = 0.7
+const MARK_OFFSET = 16 - MARK_CENTRE * MARK_SCALE
+const MASKABLE_SVG =
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">` +
+  `<rect width="32" height="32" fill="${TILE}"/>` +
+  `<g transform="translate(${MARK_OFFSET} ${MARK_OFFSET}) scale(${MARK_SCALE})">` +
+  `${SVG.replace(/^\s*<svg[^>]*>|<\/svg>\s*$/g, '')}</g></svg>`
+
+async function renderPng(page, size, svg = SVG) {
   await page.setViewportSize({ width: size, height: size })
   await page.setContent(
     `<!doctype html><meta charset="utf-8"><style>*{margin:0;padding:0}
      html,body{width:${size}px;height:${size}px}
-     svg{width:${size}px;height:${size}px;display:block}</style>${SVG}`,
+     svg{width:${size}px;height:${size}px;display:block}</style>${svg}`,
   )
   return page.locator('svg').screenshot({ omitBackground: true })
 }
@@ -73,6 +93,11 @@ try {
   for (const [size, name] of PNGS) {
     writeFileSync(join(PUBLIC, name), await renderPng(page, size))
     console.log(`Wrote ${name} (${size}x${size})`)
+  }
+
+  for (const [size, name] of MASKABLE_PNGS) {
+    writeFileSync(join(PUBLIC, name), await renderPng(page, size, MASKABLE_SVG))
+    console.log(`Wrote ${name} (${size}x${size}, maskable)`)
   }
 
   const icoEntries = []

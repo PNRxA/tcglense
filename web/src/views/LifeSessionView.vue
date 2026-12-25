@@ -237,7 +237,7 @@ const finishedDuration = computed(() =>
     v-else-if="session"
     :class="
       focused
-        ? 'bg-background fixed inset-0 z-50 flex flex-col'
+        ? 'bg-background p-safe fixed inset-0 z-50 flex flex-col'
         : 'mx-auto flex max-w-page flex-col px-4 pt-6 pb-10'
     "
   >

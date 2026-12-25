@@ -19,7 +19,7 @@ defineSlots<{ default: (props: { section: T }) => unknown }>()
       class="xl:grid xl:grid-cols-[6.5rem_minmax(0,1fr)] xl:gap-x-4 xl:not-first:border-t xl:not-first:pt-5"
     >
       <div
-        class="bg-background/85 sticky top-15 z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur xl:top-20 xl:mx-0 xl:mb-0 xl:block xl:self-start xl:border-b-0 xl:bg-transparent xl:p-0 xl:pt-2 xl:backdrop-blur-none"
+        class="bg-background/85 top-safe-15 sticky z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur xl:top-safe-20 xl:mx-0 xl:mb-0 xl:block xl:self-start xl:border-b-0 xl:bg-transparent xl:p-0 xl:pt-2 xl:backdrop-blur-none"
       >
         <h2 class="text-xl font-semibold tracking-tight">{{ section.label }}</h2>
         <p class="text-muted-foreground text-sm">

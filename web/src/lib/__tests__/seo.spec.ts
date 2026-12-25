@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { defineComponent, effectScope, h, nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
-import { absoluteUrl, DEFAULT_OG_IMAGE, SITE_DESCRIPTION, SITE_NAME, usePageMeta } from '../seo'
+import { DEFAULT_OG_IMAGE, SITE_DESCRIPTION, SITE_NAME, usePageMeta } from '../seo'
+import { absoluteUrl, setPublicSiteUrl } from '../siteUrl'
 
 // Read the current value of a managed head tag, or null if absent.
 function meta(attr: 'name' | 'property', key: string): string | null {
@@ -29,16 +30,6 @@ afterEach(() => {
   document.title = ''
 })
 
-describe('absoluteUrl', () => {
-  it('passes through absolute URLs and makes paths absolute', () => {
-    expect(absoluteUrl('https://cdn.example.com/x.png')).toBe('https://cdn.example.com/x.png')
-    expect(absoluteUrl('/cards/mtg')).toBe(`${window.location.origin}/cards/mtg`)
-    expect(absoluteUrl('cards/mtg')).toBe(`${window.location.origin}/cards/mtg`)
-    expect(absoluteUrl(undefined)).toBeUndefined()
-    expect(absoluteUrl('')).toBeUndefined()
-  })
-})
-
 describe('usePageMeta', () => {
   it('sets the title, description, canonical, and og/twitter tags', () => {
     run({ title: 'All cards', description: 'Every card', canonicalPath: '/cards/mtg' })
@@ -57,6 +48,19 @@ describe('usePageMeta', () => {
     expect(meta('name', 'twitter:card')).toBe('summary_large_image')
     expect(meta('property', 'og:image')).toBe(absoluteUrl(DEFAULT_OG_IMAGE))
     expect(meta('name', 'twitter:image')).toBe(absoluteUrl(DEFAULT_OG_IMAGE))
+  })
+
+  it('moves the canonical and og URLs to the public site URL once the config names one', async () => {
+    run({ title: 'All cards', canonicalPath: '/cards/mtg' })
+    try {
+      setPublicSiteUrl('https://cards.example')
+      await nextTick()
+      expect(canonical()).toBe('https://cards.example/cards/mtg')
+      expect(meta('property', 'og:url')).toBe('https://cards.example/cards/mtg')
+      expect(meta('property', 'og:image')).toBe(`https://cards.example${DEFAULT_OG_IMAGE}`)
+    } finally {
+      setPublicSiteUrl(null)
+    }
   })
 
   it('falls back to the site name and description when omitted', () => {

@@ -301,6 +301,16 @@ pull — and especially the ~900-day first-run archive walk of the price backfil
 your origin, which then re-fetches each file from the upstream under *your* User-Agent and
 IP. Cached, the edge absorbs those repeats and the upstream is hit about once per file.
 
+#### The packaged mobile app (`APP_AUTH_REDIRECT_URIS` / `CORS_ALLOWED_ORIGINS` / `MIN_APP_VERSION`)
+
+All three are unset by default, and the site doesn't need them. To let the packaged app use
+your instance, list its sign-in callback in `APP_AUTH_REDIRECT_URIS` and its webview origins in
+`CORS_ALLOWED_ORIGINS`; `MIN_APP_VERSION` asks older builds to update. The formats, and what
+refuses to boot, are in [`operations.md`](./operations.md). The reference compose stacks pass
+all three through from your `.env`, where a blank value counts as unset; `.do/app.yaml` carries
+them commented out. With a compose file of your own, add them to the api service's
+`environment:` yourself.
+
 #### OAuth and remote MCP (`OAUTH_ENABLED` / `MCP_ENABLED`)
 
 With `OAUTH_ENABLED=true` the API also serves an OAuth 2.1 authorization server, so apps

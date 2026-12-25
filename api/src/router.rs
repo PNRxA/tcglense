@@ -11,15 +11,21 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, delete, get, patch, post, put},
 };
-use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
+use tower_http::{
+    cors::{AllowCredentials, AllowOrigin, CorsLayer},
+    services::ServeDir,
+    trace::TraceLayer,
+};
 
 use crate::handlers::catalog::{
     almanac_color_pie, almanac_function_tags, almanac_records, almanac_timeline,
 };
 
 use crate::{
+    config::Config,
     error::AppError,
     handlers::{
+        account::delete_account,
         alerts::{
             create_alert, delete_alert, get_alert_channels, list_alerts, set_alert_channels,
             test_alert_channels, update_alert,
@@ -179,20 +185,28 @@ use crate::{
     state::AppState,
 };
 
-/// CORS layer: allow the Vite dev origin with the required methods and headers.
-/// `allow_credentials` is required because the browser sends the refresh cookie
-/// (`credentials: 'include'`) on cross-origin refresh/logout; it is valid here
-/// because the origin is an explicit value, never a wildcard.
-fn cors_layer() -> CorsLayer {
-    CorsLayer::new()
-        .allow_origin(HeaderValue::from_static("http://localhost:5173"))
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::DELETE,
-            Method::OPTIONS,
-        ])
+/// The Vite dev server's origin: the one origin allowed to send the refresh cookie.
+const DEV_ORIGIN: HeaderValue = HeaderValue::from_static("http://localhost:5173");
+
+/// How long the packaged app may reuse a preflight answer. Without it a browser forgets one
+/// after about 5 seconds, so most of the app's calls would cost a second round trip. 10 minutes
+/// is the most Safari's engine honours, and as long as a removed origin can keep a stale answer.
+const PREFLIGHT_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// CORS layer: the Vite dev origin with credentials, plus any `CORS_ALLOWED_ORIGINS`
+/// (the packaged app's webview origins) **without** them.
+///
+/// `allow_credentials` is required for the dev origin because the browser sends the refresh
+/// cookie (`credentials: 'include'`) on cross-origin refresh/logout; it is valid there
+/// because the origin is an explicit value, never a wildcard. A configured origin never gets
+/// `Access-Control-Allow-Credentials`: it authenticates with a bearer token it holds itself,
+/// so the browser refuses it any response to a request that carried the user's cookie.
+///
+/// With nothing configured the layer is a constant, so every response keeps the exact headers
+/// it had before the setting existed. With origins configured, the origin and the credentials
+/// are decided per request, and an unlisted origin is told nothing.
+fn cors_layer(config: &Config) -> CorsLayer {
+    let layer = CorsLayer::new()
         // `X-Play-Seat` is the play table's per-seat credential (`tokens::SEAT_HEADER`): a
         // guest's seat is proved by a header, not a cookie or a bearer, so the direct
         // cross-origin dev mode (`VITE_API_URL` at a different origin — see
@@ -202,8 +216,49 @@ fn cors_layer() -> CorsLayer {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             HeaderName::from_static("x-play-seat"),
-        ])
-        .allow_credentials(true)
+        ]);
+    let mut methods = vec![
+        Method::GET,
+        Method::POST,
+        Method::PUT,
+        Method::DELETE,
+        Method::OPTIONS,
+    ];
+
+    if config.cors_allowed_origins.is_empty() {
+        return layer
+            .allow_methods(methods)
+            .allow_origin(DEV_ORIGIN)
+            .allow_credentials(true);
+    }
+
+    // The app calls every route the site does, and binders, leagues and devices use `PATCH`.
+    methods.push(Method::PATCH);
+    let app_origins = config.cors_allowed_origins.clone();
+    layer
+        .max_age(PREFLIGHT_MAX_AGE)
+        .allow_methods(methods)
+        .allow_origin(AllowOrigin::predicate(move |origin, request| {
+            origin == DEV_ORIGIN
+                || (open_to_app_origins(request.uri.path())
+                    && app_origins
+                        .iter()
+                        .any(|o| o.as_bytes() == origin.as_bytes()))
+        }))
+        .allow_credentials(AllowCredentials::predicate(|origin, _| {
+            origin == DEV_ORIGIN
+        }))
+}
+
+/// Whether `CORS_ALLOWED_ORIGINS` applies to `path`: the first-party REST API only. The MCP
+/// endpoint and the OAuth endpoints third-party clients call (discovery under `/.well-known`,
+/// registration, token, revocation) stay closed to browser pages, as do the page documents.
+fn open_to_app_origins(path: &str) -> bool {
+    path.starts_with("/api/")
+        && !matches!(
+            path,
+            "/api/mcp" | "/api/oauth/register" | "/api/oauth/token" | "/api/oauth/revoke"
+        )
 }
 
 /// Minimal router used during planned maintenance. It deliberately does not merge
@@ -218,7 +273,7 @@ fn build_maintenance_router(state: AppState) -> Router {
         .route("/api/config", get(public_config))
         .fallback(maintenance)
         .layer(map_response(no_store_layer))
-        .layer(cors_layer())
+        .layer(cors_layer(&state.config))
         .layer(TraceLayer::new_for_http())
         .layer(from_fn(security_headers_middleware))
         .with_state(state)
@@ -288,6 +343,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/resend-verification", post(resend_verification))
         .route("/api/auth/forgot-password", post(forgot_password))
         .route("/api/auth/reset-password", post(reset_password))
+        // Delete the account and everything it owns. Session-only, the password typed again;
+        // the login route's per-IP class plus the per-user Credential class.
+        .route("/api/auth/account/delete", post(delete_account))
         .route("/api/games/{game}/status", get(ingest_status))
         // Visual card scanner: identify a photographed card from its client-computed
         // perceptual hash (only the 32-byte fingerprint is uploaded, never the image).
@@ -1801,7 +1859,7 @@ pub fn build_router(state: AppState) -> Router {
     // drains, and everything else is the non-cacheable maintenance 503 — so no handler
     // touches a half-migrated schema. A pure pass-through once the gate opens.
     app.layer(from_fn_with_state(state.clone(), startup_gate_middleware))
-        .layer(cors_layer())
+        .layer(cors_layer(&state.config))
         .layer(TraceLayer::new_for_http())
         .layer(from_fn(security_headers_middleware))
         .with_state(state)

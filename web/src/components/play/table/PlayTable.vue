@@ -141,7 +141,8 @@ const ghostStyle = computed(() => {
     >
       <SheetContent
         :side="table.compact.value ? 'bottom' : 'right'"
-        :class="table.compact.value ? 'h-[70dvh] p-0' : 'w-[min(90vw,22rem)] p-0'"
+        :class="table.compact.value ? 'px-safe-0 h-[70dvh]' : 'w-[min(90vw,22rem)]'"
+        class="pb-safe-0"
         data-play-log-sheet
       >
         <SheetTitle class="sr-only">Game log</SheetTitle>
@@ -152,7 +153,7 @@ const ghostStyle = computed(() => {
       v-if="!table.compact.value"
       variant="outline"
       size="icon"
-      class="fixed right-3 bottom-3 z-30 rounded-full shadow-lg lg:hidden"
+      class="right-safe-3 bottom-safe-3 fixed z-30 rounded-full shadow-lg lg:hidden"
       aria-label="Open the log"
       @click="table.logSheetOpen.value = true"
     >

@@ -26,8 +26,8 @@ and add the one-line summary to `AGENTS.md`.
   only — neither a key nor an OAuth token can mint/list/revoke keys or approve consents).
   Those two refusals are `AppError::CredentialRefused`, whose body adds a stable `code`
   (`read_only_credential` / `session_required`) beside the unchanged message — clients
-  branch on it, so the strings are a wire contract and every other error keeps the plain
-  `{"error"}` body. A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
+  branch on it, so the strings are a wire contract (as are a refused refresh's, below); an
+  error without a documented code keeps the plain `{"error"}` body. A bad/expired/revoked key or token is **401**. Keep the per-user rate limiter aware of
   both delegated labels (`ratelimit/per_user.rs` resolves `tcgl_` and — when OAuth is on —
   `tcgo_` → user, stashing the outcome for the consumer: the live pre-resolution, or an
   `UnresolvedDelegated` marker for a definitive miss, so a junk delegated bearer costs one
@@ -41,6 +41,86 @@ and add the one-line summary to `AGENTS.md`.
   generation under it before the cap count and the insert — like refresh issuance and the
   OAuth code exchange — so a key minted while a password reset commits never outlives it
   (a key carries no generation of its own).
+- **Deleting an account empties every per-user table, in one transaction, or does nothing.**
+  `POST /api/auth/account/delete` (`handlers/account/`) is `SessionUser` with the current
+  password in the body, so no API key, OAuth grant or device token can reach it — which is why
+  neither `oauthConsent.ts` nor the MCP tool list mentions it, and why it must never move to
+  `WritableUser` or become an MCP tool. A wrong password is **403**, never 401 (a 401 would make
+  the SPA refresh and resubmit it). It asks for no CAPTCHA; guesses are bounded by the per-IP
+  `Login` class (one budget with login) **and** the per-user `Credential` class (5/min).
+  - **The sweep is explicit** (`handlers/account/sweep.rs`): every table is deleted by name,
+    never left to a cascade — the play tables have no foreign key to `users`. **A new per-user
+    table must be added there.** `sweep_tests` reads the migrated schema, seeds every table
+    that names an account or hangs off one by a foreign key (a row that names the account under
+    a parent it must have gets somebody else's, so only its own column can lead to it), runs the
+    sweep with foreign keys off, and fails on a leftover; every other table must be listed in
+    its `SHARED_TABLES` with a reason. A child of a user-owned row should therefore declare its
+    foreign key.
+  - **The account row first, and stronger than the reset's lock.** Its first statement locks
+    the `users` row — on Postgres `SELECT … FOR UPDATE`, which excludes both the holders of the
+    reset's lock (`auth::refresh::lock_user_session_state`) and every insert whose foreign key
+    points at `users`; on SQLite the reset's own no-op `UPDATE`, i.e. the writer lock — and the
+    generation the request was authorized under is judged on that row. So an insert in flight
+    (an import, say) commits first and is swept, and none can follow. Every later row lock is
+    waited for only 250 ms on Postgres (`lock_timeout`): some writers hold a container or a
+    holding and *then* insert a row that needs the account row, so the deletion backs off
+    (rolls back) and starts again rather than deadlock with them; after 60 s of that it answers
+    503 with nothing deleted (`sweep.rs` module docs;
+    `integration_pg::account_deletion_never_deadlocks_a_writer_on_pg`). A transaction that
+    takes the reset's lock must take it **before** inserting any row that references `users`,
+    or it would deadlock with a deletion waiting on that row.
+  - **What it ends.** Everything a reset
+    revokes is removed outright (refresh tokens, API keys, OAuth grants / codes / tokens, every
+    kind of paired device with its pairings and its kind's own rows — print jobs, remembered
+    `change_id`s, a card display's state), plus CLI codes and emailed tokens; an
+    access JWT dies because its user is gone, and ids are never reused (`AUTOINCREMENT` / a
+    Postgres sequence), so an old JWT can't resolve to a later account. Writers that take the
+    lock find no row and answer **401**. A writer of a per-user table **without** a foreign key
+    to `users` must take it too (`auth::refresh::require_live_account` — opening a play room,
+    both seat joins, the deck-seal tombstone); one with a foreign key waits at it, and is
+    refused by it once the `users` row is gone.
+  - **It runs to the end without its caller.** The transaction and what follows it are one
+    spawned task the handler awaits (`account::remove`), so a client that disconnects can't
+    cancel the work between the commit and the last of it.
+  - **After the commit:** device long polls are woken, hosted play tables close and seats at
+    other tables are given up (§ Tools: the online table), a receipt is emailed (fail-open, no
+    link) and the refresh cookie is cleared as logout clears it.
+- **Credentialed CORS is the Vite dev origin's alone.** `router::cors_layer` sends
+  `Access-Control-Allow-Credentials` for `http://localhost:5173` and never for a
+  `CORS_ALLOWED_ORIGINS` entry: those (the packaged app's webview origins) are shared with other
+  apps and local pages, and that header is all that would let one read `/api/auth/refresh`'s
+  answer with the visitor's cookie. The entries are exact bare origins (`*` and `null` refuse to
+  boot), cover only `/api/` minus the MCP and OAuth client endpoints
+  (`router::open_to_app_origins`), and unset leaves every header exactly as it was. Pinned by
+  `security_tests::cors`; why: `docs/tradeoffs.md` § Cross-origin access.
+- **App sign-in: a refresh token is in a cookie or in a body, never moved between them.** The
+  packaged app signs in through `/cli-login` like the CLI, with a callback instead of a loopback
+  listener, only when `APP_AUTH_REDIRECT_URIS` is set (`Config::app_sign_in_enabled`; unset = the
+  behaviour before it existed).
+  - **The callback is an exact allowlist entry, checked by the server.** `auth/app_redirect.rs`
+    validates entries at boot (reverse-DNS scheme, or an https link off `PUBLIC_SITE_URL`'s
+    host); `cli_authorize` refuses any other `redirect_uri` with a 422 (never ignores one, so a
+    code can't leave for an unchecked target) and stores it on the code; `consume_code` wants the
+    same string back and spends the code on a mismatch, after the verifier check, which spends
+    nothing. The exchange re-checks the live list. A code with no `redirect_uri` is the CLI's.
+  - **Only a bound code answers `refresh_token` in a body**, and then sets no cookie.
+    `handlers/app_session.rs` is the only code that puts one in a body and touches no cookie; the
+    cookie path never does. The cookie is `HttpOnly` so page JavaScript can't read the token — an
+    endpoint that echoed it would undo that. Don't add a cookie → body (or body → cookie) route.
+  - **Body mode is decided by `auth/body_token.rs`**: a JSON body naming `refresh_token` wins and
+    the cookie is left alone, whatever the token is worth. The extractor never rejects — the SPA's
+    own refresh is an empty body labelled `application/json`. Both modes use `auth::refresh`'s one
+    `rotate` / `revoke_one`.
+  - **A refused refresh carries a `code`** (`error::RefreshRefusal`: `refresh_missing`,
+    `refresh_invalid`, `refresh_superseded`), in both modes, beside the unchanged message.
+    Installed apps branch on it and can't be updated in step with the server, so a string is
+    never renamed or given another meaning. The superseded message is matched too, by the SPA.
+  - **The page** (`CliLoginView.vue`) navigates only to `loopbackRedirectUri` or
+    `appCallbackRedirectUri` (exact match with `/api/config`'s list), only after a click, and
+    never shows the link's own `name` for the app.
+
+  Pinned by `security_tests::app_sign_in` and `CliLoginView.spec.ts`; why: `docs/tradeoffs.md`
+  § App sign-in.
 - Rate limiting **fails open** (Redis outage, unresolvable IP); CAPTCHA fails
   **closed**. `TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites
   `X-Forwarded-For` (else clients spoof their IP).
@@ -215,8 +295,8 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   in-flight exchange nor a code minted between the approve's session check and the reset's
   commit outlives the reset (`integration_pg::password_reset_and_code_exchange_are_serialized_on_pg`,
   `oauth::tests::a_code_minted_before_a_password_reset_cannot_be_exchanged`). Account
-  deletion is covered by the `ON DELETE CASCADE` from `users` to `oauth_grants` /
-  `oauth_codes` (and grants → tokens).
+  deletion removes the user's tokens, codes and grants outright under the same lock (§ Auth);
+  the registered client, which is nobody's, stays.
 - **Rate limiting.** `/api/oauth/register` and `/api/oauth/token` have their own per-IP
   classes (`IpRoute::OAuthRegister` 30/min, `IpRoute::OAuthToken` 120/min — deliberately
   loose, see `tradeoffs.md`; `/api/oauth/revoke` shares the token endpoint's); the
@@ -1464,8 +1544,11 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   reverse proxy must forward the public `Host`, and `PUBLIC_SITE_URL` must be the host
   clients use (the API & apps page shows that URL from `GET /api/config`'s `mcp_url`, never one
   composed from the page's origin). There is **no CORS** for `/api/mcp` or the OAuth
-  endpoints beyond the app-wide Vite dev-origin allowance (`router::cors_layer`, which
-  admits only `http://localhost:5173` and wraps every route in every build), so
+  client endpoints (discovery, register, token, revoke) beyond the app-wide Vite dev-origin
+  allowance (`router::cors_layer`, which admits `http://localhost:5173` on every route in
+  every build): `CORS_ALLOWED_ORIGINS` never applies to them (`router::open_to_app_origins` —
+  a new endpoint for third-party clients goes on its closed list; pinned by
+  `security_tests::cors`), and `mcp::allowed_origins` doesn't read it either. So
   browser-based clients calling them from a page on any real origin are unsupported — the
   loopback `Origin` allowance is for local tools, not browsers; don't describe it as
   browser support (the MCP Inspector works in CLI mode or through its local proxy).
@@ -3032,7 +3115,7 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   wake a waiting long poll (the sweep returns the removed printer ids, which the reset
   handler wakes once its transaction commits), which re-checks the printer and answers
   **401**. Account
-  deletion is the `ON DELETE CASCADE` from `users`.
+  deletion runs the same sweep (§ Auth).
 - **Delivery is at most once; the TTL is enforced where jobs are read.** The claim
   (`jobs::claim_next`) is a conditional `UPDATE … SET status = 'sent' WHERE status =
   'queued' AND created_at > now − JOB_TTL` — oldest first, one winner per job, never
@@ -3265,8 +3348,8 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
 - **The long poll is the shared one.** `state?wait=` (≤ 25 s, clamped) runs
   `devices::long_poll::long_poll` like the printer's and the life counter's: the device's
   `device_signals` handle armed **before** each look, a look at least every 5 s, no DB connection
-  held, **401** once the device is gone. Send, clear, unpair and the password reset wake it, after
-  their commit.
+  held, **401** once the device is gone. Send, clear, unpair, the password reset and an account
+  deletion wake it, after their commit.
 - **Rate limiting.** Four per-IP classes (failing open): `CardDisplayPair` (10/min),
   `CardDisplayToken` (120/min), `CardDisplayDevice` (the three frame routes, 300/min) and
   `CardDisplayClaim` (pairing preview/approve, 30/min) on top of the per-user bucket. The raster
@@ -3970,6 +4053,11 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
   that card" / "nobody may look at that card already") — no version, no log line. (`set_face_down`
   to the face it already shows is not a no-op refusal, on the battlefield or in exile alike.) One rule, no shared string: a new total-changing arm
   refuses its no-op the same way. Every new key is `#[serde(default)]`, so an older persisted table loads.
+- **The room socket checks no `Origin`, because it reads no cookie.** Its one credential is the
+  seat token in the `hello` frame, so a page on any origin that opens it is a spectator like
+  anybody with the code, and the packaged app connects from its own origin. Anything that ever
+  authenticates the handshake itself by cookie must add an `Origin` check
+  (`play_ws::a_foreign_origin_changes_nothing_about_who_the_socket_is`).
 - **A seat, not an account, is the unit of authorization — and the invite code is not a
   credential.** A guest joins with nothing but a display name, so everything a seat does is
   proved by its **seat token**: 32 CSPRNG bytes through `auth::secret`, stored only as a
@@ -4044,6 +4132,14 @@ by default; the shared device seam `api/src/devices/`, domain `api/src/card_disp
   (a kick, its account's seat leaving, the room closed — but **not** the assistant's own MCP
   leave, which leaves a lobby-only tombstone) or a game ending lifts the seal on it — keep `deck_ref` the deck id for a `deck` load, and the room's `updated_at` bumped by
   every write and every sweep of a changed table (the seal's 12 h idle bound reads it).
+- **Deleting an account closes the tables it hosts and gives up its seats elsewhere**
+  (`handlers/tools/play/account.rs`). None of the play tables has a foreign key to `users`, so
+  both halves are explicit: on the deletion's transaction the hosted rooms go with everything
+  in them, and the account's own and assistant seats and tombstones go from every other room,
+  whatever its state; after the commit the hosted rooms close like a host's delete, a lobby is
+  re-pushed, and at a running game the seat **concedes through the engine**
+  (`registry::apply_for_caller`), so a turn never waits for a player who can't return. The other
+  host's table state keeps the seat's display name and cards, as it does a guest's.
 - **The live table is in memory; the row is a debounced snapshot.** `registry::PlayRegistry`
   (`AppState.play`) holds one `Room` per live table behind a `tokio::sync::Mutex`; the socket
   loop mutates it directly, because a tap that fans out to four players must not cost a
@@ -4962,7 +5058,10 @@ Rationale: [`tradeoffs.md` § Comprehensive Rules](./tradeoffs.md#comprehensive-
 - **A document is a pure function of the URL.** The path, plus `?q=` for the rules contents
   (`load::searching`), and nothing else: the one request header read is `If-None-Match` —
   never `Cookie`, `Authorization` or `Host` — and every absolute URL (canonical, `og:url`,
-  `og:image`, JSON-LD ids) is built from `PUBLIC_SITE_URL` (`structured::absolute_url`). That
+  `og:image`, JSON-LD ids) is built from `PUBLIC_SITE_URL` (`structured::absolute_url`; the SPA's
+  `lib/siteUrl.ts` uses the same value, from `/api/config`'s `public_site_url`, so the head it
+  re-renders agrees — and every share / invite link goes through that seam, never
+  `window.location.origin`, which is not a web address inside a packaged app). That
   is what makes the shared-cacheable `public, no-cache` honest and lets Caddy strip
   credentials upstream; pinned by `spa_html::the_document_ignores_host_cookies_and_authorization`.
   Never add anything per-viewer to a document (a signed-in flag, a currency, a price in the

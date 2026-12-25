@@ -199,7 +199,7 @@ function onOpenChange(value: boolean) {
     <DialogContent
       v-if="game && itemId"
       anchor="top"
-      class="bg-background max-h-[90svh] w-[min(96vw,64rem)] overflow-y-auto rounded-xl border p-5 shadow-lg sm:p-8"
+      class="bg-background max-h-[min(90svh,calc(100svh-max(5svh,var(--safe-top))-var(--safe-bottom)))] w-[min(96vw,64rem)] overflow-y-auto rounded-xl border p-5 shadow-lg sm:p-8"
       @keydown="onKeydown"
     >
       <DialogTitle class="sr-only">{{ capitalizedNoun }} details</DialogTitle>

@@ -9,6 +9,9 @@
 //! loopback redirect URL is useless to anyone without the verifier (RFC 8252
 //! §8.1). It also records the account's session generation, so a password reset
 //! landing inside the (~5 min) window invalidates any outstanding code.
+//!
+//! A code for the packaged app is also bound to the callback it was authorized for
+//! (`redirect_uri`), which the exchange must repeat exactly.
 
 use chrono::{Duration, Utc};
 use sea_orm::{
@@ -27,23 +30,27 @@ use crate::{
 pub const CODE_TTL: Duration = Duration::minutes(5);
 
 /// A consumed code's owner plus the session generation it was minted under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliAuthClaim {
     pub user_id: i32,
     pub session_version: i64,
+    /// The app callback the code was bound to; `None` for a CLI code.
+    pub redirect_uri: Option<String>,
 }
 
 /// Issue a fresh authorization code for `user_id`, bound to `code_challenge` (the
 /// SHA-256 hex of the CLI's verifier) and the account's current `session_version`.
 /// Persists only the code's SHA-256 hash; returns the PLAINTEXT code — the only
 /// time it leaves this module (the SPA relays it to the CLI via the loopback
-/// redirect).
+/// redirect). `redirect_uri` is `Some` only for an app callback the caller has
+/// already checked against the allowlist.
 pub async fn issue_code(
     db: &DatabaseConnection,
     user_id: i32,
     session_version: i64,
     code_challenge: &str,
     client_name: Option<&str>,
+    redirect_uri: Option<&str>,
 ) -> Result<String, AppError> {
     let plaintext = super::secret::generate_secret();
     let now = Utc::now();
@@ -56,6 +63,7 @@ pub async fn issue_code(
         expires_at: Set(now + CODE_TTL),
         consumed_at: Set(None),
         created_at: Set(now),
+        redirect_uri: Set(redirect_uri.map(str::to_string)),
         ..Default::default()
     }
     .insert(db)
@@ -72,10 +80,15 @@ pub async fn issue_code(
 /// valid redemptions can't both win. Any failure — unknown / consumed / expired
 /// code, or a challenge mismatch — is the same generic `Unauthorized`, so the
 /// endpoint is no oracle for which held.
+///
+/// `redirect_uri` must equal the one the code was bound to, and be absent for a code bound to
+/// none. It is compared **after** the claim, so a mismatch spends the code: whoever got that
+/// far holds the verifier, and is redeeming the code for a target its user didn't approve.
 pub async fn consume_code<C>(
     db: &C,
     presented_code: &str,
     code_verifier: &str,
+    redirect_uri: Option<&str>,
 ) -> Result<CliAuthClaim, AppError>
 where
     C: ConnectionTrait,
@@ -115,9 +128,14 @@ where
         return Err(invalid());
     }
 
+    if row.redirect_uri.as_deref() != redirect_uri {
+        return Err(invalid());
+    }
+
     Ok(CliAuthClaim {
         user_id: row.user_id,
         session_version: row.session_version,
+        redirect_uri: row.redirect_uri,
     })
 }
 
@@ -161,17 +179,19 @@ mod tests {
         let user_id = insert_user(&db, "cli@example.com").await;
         let (verifier, challenge) = pkce();
 
-        let code = issue_code(&db, user_id, 0, &challenge, Some("laptop"))
+        let code = issue_code(&db, user_id, 0, &challenge, Some("laptop"), None)
             .await
             .expect("issue");
         assert_eq!(code.len(), 64); // 32 bytes -> 64 hex chars
 
-        let claim = consume_code(&db, &code, &verifier).await.expect("consume");
+        let claim = consume_code(&db, &code, &verifier, None)
+            .await
+            .expect("consume");
         assert_eq!(claim.user_id, user_id);
         assert_eq!(claim.session_version, 0);
 
         // Single-use: a second redemption of the same code is rejected.
-        let err = consume_code(&db, &code, &verifier).await.unwrap_err();
+        let err = consume_code(&db, &code, &verifier, None).await.unwrap_err();
         assert!(matches!(err, AppError::Unauthorized(_)));
     }
 
@@ -180,18 +200,20 @@ mod tests {
         let db = setup_db().await;
         let user_id = insert_user(&db, "pkce@example.com").await;
         let (verifier, challenge) = pkce();
-        let code = issue_code(&db, user_id, 0, &challenge, None)
+        let code = issue_code(&db, user_id, 0, &challenge, None, None)
             .await
             .expect("issue");
 
         // A wrong verifier fails...
-        let err = consume_code(&db, &code, "not-the-verifier")
+        let err = consume_code(&db, &code, "not-the-verifier", None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Unauthorized(_)));
 
         // ...and does NOT consume the code — the real verifier still redeems it.
-        let claim = consume_code(&db, &code, &verifier).await.expect("consume");
+        let claim = consume_code(&db, &code, &verifier, None)
+            .await
+            .expect("consume");
         assert_eq!(claim.user_id, user_id);
     }
 
@@ -201,7 +223,7 @@ mod tests {
         let user_id = insert_user(&db, "expired@example.com").await;
         let (verifier, challenge) = pkce();
 
-        let err = consume_code(&db, "not-a-real-code", &verifier)
+        let err = consume_code(&db, "not-a-real-code", &verifier, None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Unauthorized(_)));
@@ -224,7 +246,9 @@ mod tests {
         .await
         .expect("plant expired code");
 
-        let err = consume_code(&db, &plaintext, &verifier).await.unwrap_err();
+        let err = consume_code(&db, &plaintext, &verifier, None)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::Unauthorized(_)));
     }
 
@@ -233,13 +257,13 @@ mod tests {
         let db = setup_db().await;
         let user_id = insert_user(&db, "race@example.com").await;
         let (verifier, challenge) = pkce();
-        let code = issue_code(&db, user_id, 0, &challenge, None)
+        let code = issue_code(&db, user_id, 0, &challenge, None, None)
             .await
             .expect("issue");
 
         let (a, b) = tokio::join!(
-            consume_code(&db, &code, &verifier),
-            consume_code(&db, &code, &verifier),
+            consume_code(&db, &code, &verifier, None),
+            consume_code(&db, &code, &verifier, None),
         );
         let wins = [a, b].into_iter().filter(Result::is_ok).count();
         assert_eq!(wins, 1, "exactly one concurrent redemption may win");
@@ -253,7 +277,7 @@ mod tests {
         let now = Utc::now();
 
         // A live code (unconsumed, unexpired) — must survive.
-        let live = issue_code(&db, user_id, 0, &challenge, None)
+        let live = issue_code(&db, user_id, 0, &challenge, None, None)
             .await
             .expect("live");
 

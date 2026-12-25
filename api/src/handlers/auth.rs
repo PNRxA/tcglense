@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     auth::{
+        body_token::BodyRefreshToken,
         cookie::{REFRESH_COOKIE_NAME, build_refresh_cookie, removal_cookie},
         email_token::{
             EmailTokenPurpose, consume, invalidate_all_for_user, issue_with_cooldown, preflight,
@@ -29,8 +30,9 @@ use crate::{
     client_ip::ClientIp,
     email::{OutgoingEmail, password_reset_email, registration_email, verification_email},
     entities::{prelude::User, user},
-    error::AppError,
+    error::{AppError, RefreshRefusal},
     extract::{JsonBody, Query},
+    handlers::app_session::refresh_in_body,
     state::AppState,
 };
 
@@ -157,8 +159,9 @@ pub struct RegisterResponse {
     pub completion_token: Option<String>,
 }
 
-/// Body returned by `/api/auth/refresh` (the rotated refresh token rides in the
-/// `Set-Cookie` header, never in the JSON body).
+/// Body returned by `/api/auth/refresh` to a cookie (the rotated refresh token rides in the
+/// `Set-Cookie` header, never in this body; a token presented in the body is answered by
+/// `AppSessionResponse`).
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export, rename = "RefreshResponse"))]
 pub struct AccessTokenResponse {
@@ -210,9 +213,9 @@ fn validate_password(password: &str) -> Result<(), AppError> {
     validate_password_max(password)
 }
 
-/// The maximum applies to both password creation and login. Keeping its message
-/// here prevents the two endpoints' validation contract from drifting.
-fn validate_password_max(password: &str) -> Result<(), AppError> {
+/// The maximum applies to password creation, login and the account-deletion confirmation.
+/// Keeping its message here prevents the endpoints' validation contract from drifting.
+pub(crate) fn validate_password_max(password: &str) -> Result<(), AppError> {
     (password.len() <= MAX_PASSWORD_LEN)
         .then_some(())
         .ok_or_else(|| {
@@ -262,7 +265,7 @@ fn spa_link(state: &AppState, path: &str, token: &str, redirect: Option<&str>) -
 /// must not). One residual remains: token issuance is a DB write that runs on-path
 /// only when the account exists, a sub-millisecond timing difference that sits behind
 /// the CAPTCHA + per-IP limit (see docs/tradeoffs.md, §Transactional email).
-fn spawn_send(state: &AppState, email: OutgoingEmail) {
+pub(crate) fn spawn_send(state: &AppState, email: OutgoingEmail) {
     let emailer = state.email.clone();
     tokio::spawn(async move {
         if let Err(err) = emailer.send(email).await {
@@ -580,11 +583,22 @@ pub async fn login(
 /// Reads the `tcglense_refresh` cookie, rotates it, and returns a new access
 /// token. A definitive 401 clears the cookie; a benign `Superseded` 401 and any
 /// 5xx keep it (see `refresh_error_response` and `RotateOutcome`).
-pub async fn refresh(State(state): State<AppState>, jar: CookieJar) -> Response {
+///
+/// The packaged app presents its token in the body instead (only with
+/// `APP_AUTH_REDIRECT_URIS` set). The body wins over a cookie, which is then neither read,
+/// set nor cleared — see [`crate::handlers::app_session`].
+pub async fn refresh(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    BodyRefreshToken(in_body): BodyRefreshToken,
+) -> Response {
+    if let Some(presented) = in_body {
+        return refresh_in_body(&state, &presented).await;
+    }
     let Some(cookie) = jar.get(REFRESH_COOKIE_NAME) else {
         return (
             jar.remove(removal_cookie()),
-            AppError::Unauthorized("missing refresh token".to_string()),
+            AppError::RefreshRefused(RefreshRefusal::Missing),
         )
             .into_response();
     };
@@ -622,7 +636,7 @@ pub async fn refresh(State(state): State<AppState>, jar: CookieJar) -> Response 
         // every tab out (the intermittent "randomly signed out" bug). The SPA
         // retries once after a short delay and picks up the winner's cookie.
         Ok(RotateOutcome::Superseded) => {
-            AppError::Unauthorized("refresh token superseded".to_string()).into_response()
+            AppError::RefreshRefused(RefreshRefusal::Superseded).into_response()
         }
         Err(err) => refresh_error_response(jar, err),
     }
@@ -638,7 +652,7 @@ pub async fn refresh(State(state): State<AppState>, jar: CookieJar) -> Response 
 /// cookie in place: otherwise a brief infra blip during a refresh would wipe the
 /// cookie and turn a recoverable hiccup into a permanent, browser-wide logout.
 fn refresh_error_response(jar: CookieJar, err: AppError) -> Response {
-    if matches!(err, AppError::Unauthorized(_)) {
+    if matches!(err, AppError::RefreshRefused(_) | AppError::Unauthorized(_)) {
         (jar.remove(removal_cookie()), err).into_response()
     } else {
         err.into_response()
@@ -648,17 +662,26 @@ fn refresh_error_response(jar: CookieJar, err: AppError) -> Response {
 /// `POST /api/auth/logout`
 ///
 /// Revokes the presented refresh token's login family (best-effort) and clears the cookie.
-/// Always 204, even when no/invalid cookie is present.
-pub async fn logout(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
-    if let Some(cookie) = jar.get(REFRESH_COOKIE_NAME) {
-        let presented = cookie.value().to_string();
+/// Always 204, even when no/invalid cookie is present. Like [`refresh`], a token in the body
+/// is the one revoked, and the cookie is then left alone.
+pub async fn logout(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    BodyRefreshToken(in_body): BodyRefreshToken,
+) -> Response {
+    let body_mode = in_body.is_some();
+    let presented = in_body.or_else(|| Some(jar.get(REFRESH_COOKIE_NAME)?.value().to_string()));
+    if let Some(presented) = presented {
         // Best-effort: logout must remain idempotent and always succeed.
         if let Err(err) = revoke_one(&state.db, &presented).await {
             tracing::warn!(error = %err, "failed to revoke refresh-token family on logout");
         }
     }
 
-    (StatusCode::NO_CONTENT, jar.remove(removal_cookie()))
+    if body_mode {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    (StatusCode::NO_CONTENT, jar.remove(removal_cookie())).into_response()
 }
 
 /// `GET /api/auth/me`
