@@ -437,7 +437,8 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
         reasons.push(if decides(rungs.fast_mana) {
             format!(
                 "{game_changers} Game {changers} in all — {names}. Counted without the \
-                 fast-mana limit, they would make this bracket {}.",
+                 fast-mana limit, {} would make this bracket {}.",
+                plural(game_changers, "it", "they"),
                 rungs.game_changers
             )
         } else {
@@ -450,8 +451,9 @@ fn estimate_bracket(format_key: &str, input: &DeckAnalysisInput) -> DeckBracketE
                 format!(", {fast_mana} of them fast mana")
             };
             format!(
-                "Also {game_changers} Game {changers}{fast} — {names}. On their own they would \
-                 make this bracket {}.",
+                "Also {game_changers} Game {changers}{fast} — {names}. {} would make this \
+                 bracket {}.",
+                plural(game_changers, "On its own it", "On their own they"),
                 rungs.game_changers.max(rungs.fast_mana)
             )
         });
@@ -726,7 +728,7 @@ mod tests {
             one.reasons,
             [
                 "1 fast-mana Game Changer — Ancient Tomb. Bracket 3 allows none; bracket 4 allows up to three.",
-                "1 Game Changer in all — Ancient Tomb. Counted without the fast-mana limit, they would make this bracket 3.",
+                "1 Game Changer in all — Ancient Tomb. Counted without the fast-mana limit, it would make this bracket 3.",
             ]
         );
 
@@ -811,7 +813,7 @@ mod tests {
         assert!(!category(&one, DeckBracketSignal::FastMana).decisive);
         assert_eq!(
             one.reasons[1],
-            "Also 1 Game Changer, which is fast mana — Ancient Tomb. On their own they would make this bracket 4."
+            "Also 1 Game Changer, which is fast mana — Ancient Tomb. On its own it would make this bracket 4."
         );
 
         let mut entries = fast_mana_cards(1);
@@ -864,7 +866,7 @@ mod tests {
         assert!(!category(&one, DeckBracketSignal::GameChanger).decisive);
         assert_eq!(
             one.reasons[1],
-            "Also 1 Game Changer — Game Changer 1. On their own they would make this bracket 3."
+            "Also 1 Game Changer — Game Changer 1. On its own it would make this bracket 3."
         );
 
         let five = with_changers(5);
