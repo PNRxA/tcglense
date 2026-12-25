@@ -2,17 +2,19 @@
 //! cut into clauses, the land vocabulary, the table-wide / self-scoped / targeted tests, the
 //! bounded quantifier scan and the library-search descriptor.
 //!
-//! Two consumers, one grammar. [`bracket`] holds the four categories the Commander bracket
-//! estimate reports (issue #596) — the three Wizards' ladder is written in terms of (Game
-//! Changers, mass land denial, extra turns) plus tutors, reported as information; [`roles`]
-//! holds the deckbuilding roles a Commander list is counted in — ramp, draw, removal, wipes,
-//! counters, tutors, recursion, protection (issue #671). Both are grammars over the
-//! **printed text, not curated lists of ids** (a card printed after this code was written is
-//! classified the day the catalog ingests it), both read that text through
-//! [`super::rules`]'s `ability_lines`/`has_word` rather than a second copy of them, and both
-//! take the same stance: **a predicate declines when it isn't sure**, and every counted card
-//! rides the response so the number can be audited. This module is what stops a third copy of "does this clause say X" growing
-//! beside the first two — the rule of three, applied before the third arrived.
+//! Two consumers, one grammar. [`bracket`] holds the five categories the Commander
+//! bracket estimate reports (issue #596) — the four Wizards' ladder is written in terms
+//! of (Game Changers, the fast-mana ones among them, mass land denial, extra turns) plus
+//! tutors, reported as information; [`roles`] holds the deckbuilding roles a Commander
+//! list is counted in — ramp, draw, removal, wipes, counters, tutors, recursion,
+//! protection (issue #671). Both are grammars over the **printed text, not curated lists
+//! of ids** (bar the two lists Wizards curates, see [`bracket`]; a card printed after
+//! this code was written is classified the day the catalog ingests it), both read that
+//! text through [`super::rules`]'s `ability_lines`/`has_word` rather than a second copy
+//! of them, and both take the same stance: **a predicate declines when it isn't sure**,
+//! and every counted card rides the response so the number can be audited. This module is
+//! what stops a third copy of "does this clause say X" growing beside the first two — the
+//! rule of three, applied before the third arrived.
 //!
 //! Everything here is `pub(super)`-or-private: the predicates are the surface, the grammar
 //! is their shared implementation.

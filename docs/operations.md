@@ -369,13 +369,17 @@ no sync. Wizards has scheduled check-ins on 2027-03-08, 2027-06-21, 2027-10-04 a
 (plus any unscheduled change); after each, read the announcement and, if the brackets moved:
 
 1. Edit `bracket.rs`: the `LADDER` labels/descriptions, the `SIGNALS` descriptions, the
-   thresholds (`BRACKET_THREE_GAME_CHANGERS`, `BRACKET_FOUR_GAME_CHANGERS`) and verdict in
-   `estimate_bracket`, the reason sentences, `caveats`, `exhibition_possible`, the module doc
-   and the unit tests. Keep the four categories and the floor contract unless the change is
+   thresholds (`BRACKET_THREE_GAME_CHANGERS`, `BRACKET_FOUR_GAME_CHANGERS`,
+   `BRACKET_FOUR_FAST_MANA`), the verdict (`Rungs`), the reason sentences, `caveats`,
+   `exhibition_possible`, the module doc and the unit tests. Keep the five categories and the floor contract unless the change is
    deliberate (`docs/invariants.md` § Decks, `docs/tradeoffs.md`).
 2. If a category's *definition* changed (what counts as mass land denial, an extra turn, a
    tutor), update its grammar in `analysis/signals/bracket.rs` and its tests. Game Changers
-   themselves need nothing: the `game_changer` flag refreshes with the daily card sync.
+   themselves need nothing: the `game_changer` flag refreshes with the daily card sync. The
+   **fast-mana ones do**: on every revision, compare `PERMANENT_FAST_MANA` in
+   `analysis/signals/bracket.rs` with the announcement's "Permanent Fast Mana" category card by
+   card and copy any change (and its pinning test) exactly — nothing else refreshes it, and a
+   card moved out of the category while still a Game Changer would over-count.
    **On every revision**, definition change or not, re-check the comments in
    `analysis/signals/bracket.rs` and `analysis/signals/mod.rs` that say which rungs forbid
    each category (and which categories the ladder is written in terms of).

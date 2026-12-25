@@ -180,9 +180,9 @@ pub(crate) async fn owned_deck_legality(
 /// Estimated Commander bracket
 ///
 /// `GET /api/decks/{game}/{deck_id}/bracket` -> where the deck sits on Wizards' 1–5
-/// Commander bracket ladder, estimated from its cards: the Game Changers, mass land denial,
-/// extra turns, and tutors it holds, the reasons the estimate landed where it did, and what
-/// it could not check. `data` is **null** unless the deck's format is Commander — the one
+/// Commander bracket ladder, estimated from its cards: the Game Changers (and the
+/// fast-mana ones among them), mass land denial, extra turns, and tutors it holds, the
+/// reasons the estimate landed where it did, and what it could not check. `data` is **null** unless the deck's format is Commander — the one
 /// format the ladder is defined for. `404` if the deck isn't the caller's.
 #[utoipa::path(
     get,

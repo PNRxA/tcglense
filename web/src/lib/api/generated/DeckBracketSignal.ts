@@ -2,7 +2,7 @@
 
 /**
  * A category of card the bracket estimate reports. The ladder is written in terms of the
- * first three (Game Changers, mass land denial, extra turns); tutors are reported as
- * information — no bracket limits them.
+ * first four (Game Changers, the fast-mana ones among them, mass land denial, extra turns);
+ * tutors are reported as information — no bracket limits them.
  */
-export type DeckBracketSignal = "game_changer" | "mass_land_denial" | "extra_turn" | "tutor";
+export type DeckBracketSignal = "game_changer" | "fast_mana" | "mass_land_denial" | "extra_turn" | "tutor";

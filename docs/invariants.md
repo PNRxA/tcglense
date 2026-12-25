@@ -2052,22 +2052,29 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   never 1** — bracket 1 (Exhibition) shares bracket 2's card restrictions and differs only in
   *intent*, so asserting it from a list would be inventing a fact, while bracket 5 (Unlimited)
   is "no restrictions" and a list *can* establish it. It answers `null` for every format but
-  `commander`, the one the ladder is defined for. Only two categories decide the number: any
-  mass land denial or more than six Game Changers is bracket 5, four to six Game Changers is
-  4, one to three is 3, none of either is 2 (`exhibition_possible` is exactly `bracket == 2`).
+  `commander`, the one the ladder is defined for. Three categories decide the number, each
+  reaching a rung of its own and the highest winning: Game Changers (one to three is 3, four
+  to six is 4, more is 5), the **fast-mana** ones among them (one to three is 4, more is 5) and
+  mass land denial (any is 5); none of them is 2 (`exhibition_possible` is exactly
+  `bracket == 2`), and a category is `decisive` when its own rung is the estimate.
   Extra turns and tutors are **reported and never decisive** — the extra-turn rule is about
   *intent* to take more than one (a caveat flags more than one such card), and no bracket
-  limits tutors. **Fast mana is not modelled**: brackets 3 and 4 cap fast-mana Game Changers,
-  but `game_changer` is a plain boolean and a hard-coded name list would reproduce Wizards'
-  curation, so a caveat says so instead — unseen fast mana can only push a deck higher, so the
-  floor holds. The rules version is on the wire: `BRACKET_RULES_AS_OF` + `BRACKET_RULES_SOURCE`
+  limits tutors. **Fast mana is Wizards' published category, never our judgment**
+  (`signals::bracket::PERMANENT_FAST_MANA`, twelve names transcribed from the announcement in
+  `BRACKET_RULES_SOURCE`, since the catalog's flag is a plain boolean): a card counts only with
+  the `game_changer` flag **and** a name on the list (through `rules::answers_to`), so a card
+  Wizards delists stops counting with the daily sync, and one added since is missed until the
+  list is updated — a floor either way. Re-check the list on every upstream revision; a card
+  moved out of the category while still a Game Changer over-counts until then. The rules
+  version is on the wire: `BRACKET_RULES_AS_OF` + `BRACKET_RULES_SOURCE`
   ride every estimate as `rules_as_of`/`rules_source` — the date and URL of the Wizards
   announcement the encoded rules come from — and **are bumped together with the encoded rules
   whenever Wizards publishes a revision**; a pure rewording of our own descriptions or caveats
   with no upstream change does not bump them (`docs/operations.md` § Updating the Commander
   bracket rules).
   Game Changers are read off the catalog's `game_changer` column (Wizards' curated list,
-  published on the card); the other three are a **grammar over oracle text**
+  published on the card), fast mana off that plus the transcribed category; the other three
+  are a **grammar over oracle text**
   (`analysis/signals/bracket.rs`) built on `rules`'s `ability_lines`/`has_word` rather than a second
   copy of them — same stance as the construction rules, since a false positive can cost a player
   three brackets (one mass land denial card is 2 → 5): every predicate declines when unsure, and every counted card rides the

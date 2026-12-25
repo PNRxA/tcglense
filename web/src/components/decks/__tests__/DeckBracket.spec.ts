@@ -68,7 +68,6 @@ function makeEstimate(over: Partial<DeckBracketEstimate> = {}): DeckBracketEstim
     ladder: LADDER,
     reasons: ['2 Game Changers — Rhystic Study and Smothering Tithe.'],
     caveats: [
-      "This estimate can't tell which Game Changers are fast mana.",
       "Combos aren't counted here — the deck's combos read lists the ones it can assemble. " +
         'Brackets 1 to 3 allow no two-card combos, so a deck with one is at least bracket 4.',
       'The brackets are also about intent.',
@@ -84,6 +83,14 @@ function makeEstimate(over: Partial<DeckBracketEstimate> = {}): DeckBracketEstim
           { card_id: 'rs', name: 'Rhystic Study', quantity: 1 },
           { card_id: 'st', name: 'Smothering Tithe', quantity: 2 },
         ],
+      },
+      {
+        signal: 'fast_mana',
+        label: 'Fast-mana Game Changers',
+        description: 'Bracket 3 allows none.',
+        count: 0,
+        decisive: false,
+        cards: [],
       },
       {
         signal: 'mass_land_denial',
@@ -172,11 +179,12 @@ describe('DeckBracket', () => {
   it('summarizes every category while collapsed, zeroes included', () => {
     const wrapper = mountPanel()
 
-    // The condensed view still names all four counts — an absent category would otherwise
+    // The condensed view still names all five counts — an absent category would otherwise
     // have to be inferred from silence, and "0 mass land denial" is half the point.
     const chips = wrapper.findAll('ul > li')
     expect(chips.map((chip) => chip.findAll('span').map((part) => part.text()))).toEqual([
       ['Game Changers', '2'],
+      ['Fast-mana Game Changers', '0'],
       ['Mass land denial', '0'],
       ['Extra turns', '0'],
       ['Tutors', '0'],
@@ -214,10 +222,16 @@ describe('DeckBracket', () => {
     const wrapper = await mountExpanded()
     const sections = wrapper.findAll('section')
 
-    // Four categories plus the caveats section.
-    expect(sections.length).toBe(5)
+    // Five categories plus the caveats section.
+    expect(sections.length).toBe(6)
     const text = wrapper.text()
-    for (const label of ['Game Changers', 'Mass land denial', 'Extra turns', 'Tutors']) {
+    for (const label of [
+      'Game Changers',
+      'Fast-mana Game Changers',
+      'Mass land denial',
+      'Extra turns',
+      'Tutors',
+    ]) {
       expect(text).toContain(label)
     }
   })
@@ -231,6 +245,25 @@ describe('DeckBracket', () => {
     expect(links[0]!.text()).toBe('Rhystic Study')
     // Copies are shown only where there's more than one — a "×1" on every chip is noise.
     expect(links[1]!.text()).toBe('Smothering Tithe ×2')
+  })
+
+  it('tones the fast-mana count when it decided the bracket, and lists its cards', async () => {
+    const estimate = makeEstimate({ bracket: 4, label: 'High-Power' })
+    const card = { card_id: 'mv', name: 'Mana Vault', quantity: 1 }
+    Object.assign(estimate.categories[0]!, { count: 1, decisive: false, cards: [card] })
+    Object.assign(estimate.categories[1]!, { count: 1, decisive: true, cards: [card] })
+    query.estimate = estimate
+    const wrapper = await mountExpanded()
+
+    const [changers, fastMana] = wrapper.findAll('ul')[0]!.findAll('li')
+    expect(fastMana!.text()).toContain('Fast-mana Game Changers')
+    expect(fastMana!.findAll('span')[1]!.classes()).toContain('bg-amber-500/15')
+    expect(changers!.findAll('span')[1]!.classes()).toContain('bg-muted')
+
+    const section = wrapper.findAll('section')[1]!
+    expect(section.get('h3').text()).toBe('Fast-mana Game Changers')
+    expect(section.get('a').attributes('href')).toBe('/cards/mtg/cards/mv')
+    expect(section.get('a').text()).toBe('Mana Vault')
   })
 
   it('says how many cards a capped list left out', async () => {

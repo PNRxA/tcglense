@@ -2762,18 +2762,22 @@ bracket 1 out). `rules_as_of` (`YYYY-MM-DD`) and `rules_source` (the Wizards art
 the revision of the bracket definitions the estimate applies. The whole `ladder` (`DeckBracketLevel[] = { bracket, label,
 description }`, all five rungs) ships **with every response** rather than being mirrored
 client-side — unlike the format table, the panel that draws it doesn't exist until the
-response lands. `categories` is always all four `DeckBracketCategory = { signal, label,
-description, count, decisive, cards }` in a fixed order (`game_changer`, `mass_land_denial`,
-`extra_turn`, `tutor`), where `count` is distinct card **names** and `cards`
+response lands. `categories` is always all five `DeckBracketCategory = { signal, label,
+description, count, decisive, cards }` in a fixed order (`game_changer`, `fast_mana`,
+`mass_land_denial`, `extra_turn`, `tutor`; `fast_mana` is a subset of `game_changer`), where
+`count` is distinct card **names** and `cards`
 (`{ card_id, name, quantity }`) is that list capped at 50 — so a count can always be audited
-against the cards it was made of. Only the first two decide the number: **any** mass land
-denial or **more than six** Game Changers is bracket 5, four to six Game Changers is bracket 4,
-one to three is bracket 3, none of either is bracket 2. Extra turns and tutors are reported and
+against the cards it was made of. Only the first three decide the number, each reaching a
+rung of its own and the highest winning: Game Changers (one to three is bracket 3, four to six
+bracket 4, **more than six** bracket 5), fast-mana Game Changers (one to three is bracket 4,
+**more than three** bracket 5) and **any** mass land denial (bracket 5); none of them is
+bracket 2. Extra turns and tutors are reported and
 never decide: the extra-turn rule is about *intent* to take more than one, and no bracket
-limits tutors. Fast mana among the Game Changers is not modelled (a caveat says so). `reasons`
+limits tutors. `fast_mana` is a card flagged as a Game Changer that is
+also in Wizards' "Permanent Fast Mana" category as of `rules_as_of` (Sol Ring is not). `reasons`
 and `caveats` are ready-to-render sentences; `caveats` is never empty, since a floor is only
-honest alongside what it couldn't see (fast mana, two-card combos, an extra-turn plan,
-intent) — at bracket 5 it is the one sentence saying nothing above it remains to rule out.
+honest alongside what it couldn't see (two-card combos, an extra-turn plan, intent) — at
+bracket 5 it is the one sentence saying nothing above it remains to rule out.
 `GoldfishHand = { seed, mulligans, opening, draws, to_bottom, hand, bottomed, library_size,
 library_total, section_ids }`, where `hand`/`bottomed` are full `Card` payloads and `hand` is
 in draw order (opening first, then each draw-step card).
