@@ -159,14 +159,13 @@ impl<H: HoldingCounts> BreakdownRow for (H, Option<card::Model>) {
 }
 
 /// The breakdown's narrow projection: the summary's [`HoldingSummaryRow`] columns
-/// (nested, so the two projections share one column list) plus the four facet columns.
+/// (nested, so the two projections share one column list) plus the three facet columns.
 /// Every facet is `Option` because the LEFT JOIN yields NULLs when the card row is gone;
 /// the nested row's `set_code` stays the row-present sentinel.
 #[derive(FromQueryResult)]
 pub(crate) struct HoldingBreakdownRow {
     #[sea_orm(nested)]
     summary: HoldingSummaryRow,
-    card_id: Option<i32>,
     rarity: Option<String>,
     color_identity: Option<String>,
     type_line: Option<String>,
@@ -190,9 +189,9 @@ impl BreakdownRow for HoldingBreakdownRow {
     fn breakdown_facts(&self) -> Option<CardBreakdownFacts<'_>> {
         // The summary row's presence rule (a NULL `set_code` is a vanished card) decides
         // for the facets too, so a row is either in every fold or in none.
-        self.summary.card_facts()?;
+        let card = self.summary.card_facts()?;
         Some(CardBreakdownFacts {
-            card_id: self.card_id?,
+            card_id: card.card_id,
             rarity: self.rarity.as_deref(),
             color_identity: self.color_identity.as_deref(),
             type_line: self.type_line.as_deref(),
@@ -209,7 +208,6 @@ pub(crate) fn narrow_breakdown_rows<E: EntityTrait, C: ColumnTrait>(
     foil_quantity: C,
 ) -> Selector<SelectModel<HoldingBreakdownRow>> {
     select_summary_columns(query, quantity, foil_quantity)
-        .column_as(card::Column::Id, "card_id")
         .column_as(card::Column::Rarity, "rarity")
         .column_as(card::Column::ColorIdentity, "color_identity")
         .column_as(card::Column::TypeLine, "type_line")

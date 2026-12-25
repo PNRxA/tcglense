@@ -132,7 +132,7 @@ usePageMeta({
             />
             <Select v-model="sort">
               <SelectTrigger
-                class="w-47 shrink-0 data-[size=default]:h-11 sm:ml-auto sm:w-52 md:data-[size=default]:h-9"
+                class="w-47 shrink-0 data-[size=default]:h-11 max-[359px]:w-32 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate sm:ml-auto sm:w-52 md:data-[size=default]:h-9"
                 aria-label="Sort sets by"
               >
                 <SelectValue />

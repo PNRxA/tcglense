@@ -430,6 +430,13 @@ pub(crate) fn not_folded_foil_variant() -> Condition {
     Condition::all().add(card::Column::FoldedOntoId.is_null())
 }
 
+/// The grid row a printing is shown as: `COALESCE(folded_onto_id, id)` — a foil-★ is its base's
+/// row (always of the same set). What a holding *covers* of a set is counted by this id, so a
+/// held base and its held ★ are one card, as they are in the count [`FoldedSetCounts`] adjusts.
+pub(crate) fn grid_id(id: i32, folded_onto_id: Option<i32>) -> i32 {
+    folded_onto_id.unwrap_or(id)
+}
+
 /// How many foil-★ variants are folded out of each set's grid, keyed by set code — and the one
 /// place a stored `card_count` is reconciled with them.
 ///
