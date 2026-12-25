@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, toRef } from 'vue'
-import { Bell } from '@lucide/vue'
+import { Bell, CalendarDays } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import HomePanel from '@/components/home/HomePanel.vue'
 import { buttonVariants } from '@/components/ui/button'
@@ -70,15 +70,20 @@ const releases = computed(() =>
         </RouterLink>
       </li>
     </ul>
-    <p v-else class="text-muted-foreground py-6 text-sm">
-      Nothing with a release date in the next few months.
-    </p>
-    <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+    <div v-else class="flex flex-1 flex-col items-start justify-center gap-3 py-6">
+      <span class="bg-muted flex size-11 items-center justify-center rounded-lg" aria-hidden="true">
+        <CalendarDays class="text-muted-foreground size-5" />
+      </span>
+      <p class="text-muted-foreground text-sm">
+        Nothing with a release date in the next few months.
+      </p>
+    </div>
+    <div class="mt-auto flex items-center justify-between gap-2 border-t pt-3">
       <p class="text-muted-foreground text-sm">Get a heads-up the day before</p>
       <RouterLink
         :to="RELEASE_HEADS_UP_PATH"
         :class="buttonVariants({ variant: 'outline', size: 'sm' })"
-        class="min-h-11 md:min-h-8"
+        class="min-h-11 shrink-0 md:min-h-8"
         aria-label="Set up release heads-ups"
       >
         <Bell aria-hidden="true" />
