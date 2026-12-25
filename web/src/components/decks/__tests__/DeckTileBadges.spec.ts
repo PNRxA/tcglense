@@ -107,7 +107,7 @@ describe('DeckTileBadges', () => {
       props: { leavingStandard: true },
       slots: { control: CONTROL },
     })
-    expect(leaving.get('span:not(.control)').text()).toBe('Leaving Standard')
+    expect(leaving.get('span:not(.control)').text()).toBe('Rotating out of Standard')
     expect(leaving.get('span:not(.control)').classes()).toContain('text-warning')
 
     const banned = mount(DeckTileBadges, {
@@ -115,7 +115,7 @@ describe('DeckTileBadges', () => {
       slots: { control: CONTROL },
     })
     expect(banned.text()).toContain('Banned')
-    expect(banned.text()).not.toContain('Leaving Standard')
+    expect(banned.text()).not.toContain('Rotating out of Standard')
 
     // A precon's own trailing chip keeps its place beside it.
     const precon = mount(DeckTileBadges, {
@@ -123,7 +123,7 @@ describe('DeckTileBadges', () => {
       slots: { control: CONTROL, trailing: '<span class="foil">2 foil</span>' },
     })
     expect(precon.text()).toContain('2 foil')
-    expect(precon.text()).toContain('Leaving Standard')
+    expect(precon.text()).toContain('Rotating out of Standard')
   })
 
   it('renders no trailing chip for a legal card, and a caller-supplied one when given', () => {

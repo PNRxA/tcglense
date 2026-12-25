@@ -58,12 +58,12 @@ defineProps<{
         {{ deckIssueLabel(legalityStatus) }}
       </span>
     </slot>
-    <!-- Outside the slot, so a precon's "N foil" chip sits beside it and doesn't replace it. -->
+    <!-- Outside the slot, so a precon's "N foil" chip sits beside it and doesn't replace it. One
+      word, so it fits beside the ownership column; the whole phrase to a screen reader. -->
     <span
       v-if="leavingStandard && !legalityStatus"
       class="bg-background/90 text-warning max-w-full truncate rounded-md border px-1.5 py-0.5 text-xs font-medium shadow select-none"
+      >Rotating<span class="sr-only"> out of Standard</span></span
     >
-      Leaving Standard
-    </span>
   </div>
 </template>
