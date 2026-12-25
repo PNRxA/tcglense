@@ -1,4 +1,4 @@
-import { computed, ref, toRef, toValue, type MaybeRefOrGetter, type Ref } from 'vue'
+import { computed, toRef, toValue, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { UseQueryReturnType } from '@tanstack/vue-query'
 import { useSetsQuery } from '@/composables/useCatalog'
@@ -13,6 +13,8 @@ import type {
   HoldingBreakdown,
   ProductHoldingSummary,
 } from '@/lib/api'
+import { isOpenInsight, type OpenInsight } from '@/lib/holdingInsights'
+import { persistedRef } from '@/lib/persistedRef'
 import type { CountNoun } from '@/lib/ownership'
 import type { CardListTarget } from '@/composables/useOwnedCountEditor'
 
@@ -195,13 +197,16 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
     router.replace({ query: next })
   }
 
-  // The breakdown panel's query (issue #680), held back until the summary says something is
-  // held — it folds every held card server-side, so an empty holding shouldn't pay for it —
-  // AND until the panel is opened: it rests collapsed, and a collapsed panel fetches
-  // nothing. `breakdownExpanded` is the panel's `v-model:expanded`. Absent for the public
-  // landings.
-  const breakdownExpanded = ref(false)
-  const breakdownEnabled = computed(() => hasStats.value && breakdownExpanded.value)
+  // Which section of the insights card is open (`HoldingInsights`), remembered per device and per
+  // list; closed to start with. Each section is a rate-limited analytics read that runs only while
+  // it is open: the breakdown's is here, gated on something being held too, since it folds every
+  // held card server-side. Absent for the public landings.
+  const openInsight = persistedRef<OpenInsight>(
+    `tcglense_${surface.list}_insight`,
+    '',
+    isOpenInsight,
+  )
+  const breakdownEnabled = computed(() => hasStats.value && openInsight.value === 'value')
   const breakdownQuery = surface.useBreakdownQuery?.(game, { enabled: breakdownEnabled })
   const breakdown = computed(() => breakdownQuery?.data.value)
   // The panel's loading/error state, reduced here (like `activePending`/`activeError`) so the
@@ -244,7 +249,7 @@ export function useHoldingsLanding(props: { game: string }, surface: HoldingLand
     breakdown,
     breakdownPending,
     breakdownError,
-    breakdownExpanded,
+    openInsight,
   }
 }
 

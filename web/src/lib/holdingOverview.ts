@@ -82,7 +82,7 @@ export interface LeadingSet {
 }
 
 /**
- * The sets that lead the panel beside the value. A collection ranks by cards owned and measures
+ * The sets that lead the strip under the value. A collection ranks by cards owned and measures
  * each set against its own size; a wish list, where completing a set isn't the point, ranks by
  * what the wanted cards cost and measures each set against the whole list.
  */

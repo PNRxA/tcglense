@@ -7,17 +7,19 @@ import McpAssistantDemo from '@/components/home/McpAssistantDemo.vue'
 import PriceAlertDemo from '@/components/home/PriceAlertDemo.vue'
 import ScannerFeatureDemo from '@/components/home/ScannerFeatureDemo.vue'
 import { useMcpEnabled } from '@/composables/usePublicConfig'
+import { ASSISTANT_ADD_HOW, ASSISTANT_ADD_TITLE } from '@/lib/assistantAdd'
 import { CONNECTED_APPS_PATH } from '@/lib/oauthConsent'
 import { useAuthStore } from '@/stores/auth'
 
 // What an account adds, on the signed-out Home: two full rows of tiles, and a third with the AI
 // assistant only on a deployment that serves the remote MCP endpoint (`MCP_ENABLED`). That one
-// is last and takes its whole row, so the grid is full with or without it.
+// opens the section and takes its whole row, so the grid is full with or without it.
 //
 // A tile whose page is useless without an account goes to sign-up and comes back to it; that
 // link waits for the session (`pending`).
 const auth = useAuthStore()
 const mcpEnabled = useMcpEnabled()
+const ASSISTANT_BODY = `${ASSISTANT_ADD_HOW} Connect Claude, ChatGPT or another MCP (Model Context Protocol) client. It is told to show you exactly what will change and wait for your yes before every change to your collection, wish list, decks, sharing or price alerts.`
 const signUpFor = (redirect: string) => ({ path: '/register', query: { redirect } })
 </script>
 
@@ -28,6 +30,18 @@ const signUpFor = (redirect: string) => ({ path: '/register', query: { redirect 
       All you need is an email address. The previews below use sample data.
     </p>
     <div class="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-12">
+      <HomeFeatureTile
+        v-if="mcpEnabled"
+        class="md:col-span-2 xl:col-span-12"
+        wide
+        :title="ASSISTANT_ADD_TITLE"
+        :body="ASSISTANT_BODY"
+        :to="signUpFor(CONNECTED_APPS_PATH)"
+        link-label="Sign up to connect"
+        :pending="!auth.sessionResolved"
+      >
+        <template #demo><McpAssistantDemo /></template>
+      </HomeFeatureTile>
       <HomeFeatureTile
         class="md:col-span-2 xl:col-span-7"
         title="Your collection's value"
@@ -74,18 +88,6 @@ const signUpFor = (redirect: string) => ({ path: '/register', query: { redirect 
         :pending="!auth.sessionResolved"
       >
         <template #demo><PriceAlertDemo /></template>
-      </HomeFeatureTile>
-      <HomeFeatureTile
-        v-if="mcpEnabled"
-        class="md:col-span-2 xl:col-span-12"
-        wide
-        title="Your AI assistant"
-        body="Connect Claude, ChatGPT or another MCP (Model Context Protocol) client and ask it to find cards, add them, build decks or keep score. It is told to show you exactly what will change and wait for your yes before every change to your collection, wish list, decks, sharing or price alerts."
-        :to="signUpFor(CONNECTED_APPS_PATH)"
-        link-label="Sign up to connect"
-        :pending="!auth.sessionResolved"
-      >
-        <template #demo><McpAssistantDemo /></template>
       </HomeFeatureTile>
     </div>
   </section>

@@ -1,11 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ArrowRight } from '@lucide/vue'
-import { RouterLink } from 'vue-router'
+import { computed } from 'vue'
 import PageBreadcrumbs from '@/components/PageBreadcrumbs.vue'
 import PriceChart from '@/components/cards/PriceChart.vue'
 import CollectionImportControls from '@/components/collection/CollectionImportControls.vue'
-import CollectionMovers from '@/components/collection/CollectionMovers.vue'
 import CollectionSettingsMenu from '@/components/collection/CollectionSettingsMenu.vue'
 import CollectionSignInPrompt from '@/components/collection/CollectionSignInPrompt.vue'
 import HoldingQuickAdd from '@/components/holdings/HoldingQuickAdd.vue'
@@ -24,7 +21,6 @@ import { useCollectionVisibilityQuery } from '@/composables/useCollectionVisibil
 import { useHoldingsLanding } from '@/composables/useHoldingsLanding'
 import { getCollectionValueHistory } from '@/lib/api'
 import { persistedRef } from '@/lib/persistedRef'
-import { preconsPath } from '@/lib/precons'
 import { usePageMeta } from '@/lib/seo'
 import { DEFAULT_CHANGE_WINDOW, isChangeWindow } from '@/lib/valueChange'
 import { useAuthStore } from '@/stores/auth'
@@ -33,7 +29,7 @@ import type { MoverWindow, PriceRange } from '@/lib/api'
 // The per-game collection landing. The page itself (value card, leading sets, breakdown, the
 // cards/sealed holdings) is the shared HoldingsLanding over `useHoldingsLanding`, the wish list's
 // too; this view adds what only a collection has: import/export, the value change and history,
-// the movers, and the "what can I build" link. The card grids live on CollectionBrowseView
+// and the movers and "what can I build?" insights. The card grids live on CollectionBrowseView
 // (`/collection/:game/cards` + `.../sets/:code`).
 const props = defineProps<{ game: string }>()
 
@@ -46,7 +42,7 @@ const landing = useHoldingsLanding(props, {
   basePath: '/collection',
   withBulk: true,
 })
-const { game: gameId, hasStats, hasAnyHoldings } = landing
+const { game: gameId, hasAnyHoldings } = landing
 
 const gameName = useGameName(gameId)
 const auth = useAuthStore()
@@ -68,20 +64,18 @@ const valueChangeQuery = useCollectionValueChangeQuery(gameId, changeWindow, {
 })
 const valueChange = computed(() => valueChangeQuery.data.value)
 
-// The value chart / movers panel show per the server-backed display prefs, toggled from the
+// The value chart and the movers show per the server-backed display prefs, toggled from the
 // settings menu (issue #381). While the prefs load (or with no row yet) both default to shown, so
 // a transient prefs-query miss never hides them.
 const visibility = useCollectionVisibilityQuery(gameId)
 const showValueChart = computed(() => visibility.data.value?.show_value_chart ?? true)
 const showMovers = computed(() => visibility.data.value?.show_movers ?? true)
-const moversExpanded = ref(false)
-// Whether the value chart is open, remembered per device. It starts open where it sits beside the
-// set progress (xl), and closed below that, where it would push the holdings down the page. Closed,
-// the history (a rate-limited analytics read) is never fetched.
-const chartFitsBeside = window.matchMedia?.('(min-width: 80rem)').matches ?? false
+// Whether the value chart is open, remembered per device. It starts closed: open, it
+// pushes the holdings down the page, and its history is a rate-limited analytics read that a closed
+// chart never makes.
 const chartOpen = persistedRef<'open' | 'closed'>(
   'tcglense_collection_value_chart',
-  chartFitsBeside ? 'open' : 'closed',
+  'closed',
   (value): value is 'open' | 'closed' => value === 'open' || value === 'closed',
 )
 
@@ -129,6 +123,8 @@ function fetchValueHistory(range: PriceRange) {
         v-model:change-window="changeWindow"
         :chart-open="showValueChart && chartOpen === 'open'"
         :landing="landing"
+        :movers="showMovers"
+        buildable
         :value-change="valueChange"
         :value-change-pending="valueChangeQuery.isPending.value"
         @update:chart-open="chartOpen = $event ? 'open' : 'closed'"
@@ -145,29 +141,6 @@ function fetchValueHistory(range: PriceRange) {
             toggleable
             frameless
           />
-        </template>
-        <template #panels>
-          <CollectionMovers
-            v-if="showMovers"
-            v-model:expanded="moversExpanded"
-            :game="game"
-            class="min-w-0"
-            :class="moversExpanded ? 'md:basis-full' : 'md:flex-1 md:basis-48'"
-          />
-          <!-- "What can I build" is the precon browse ranked against this collection. -->
-          <RouterLink
-            v-if="hasStats"
-            :to="{ path: preconsPath(game), query: { sort: 'share' } }"
-            class="bg-card hover:bg-muted/40 focus-visible:ring-ring/50 flex min-w-0 items-center gap-3 rounded-xl border px-4 py-3 shadow-sm transition-colors outline-none focus-visible:ring-3 md:flex-1 md:basis-48"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="font-heading block text-sm font-semibold">What can I build?</span>
-              <span class="text-muted-foreground mt-0.5 block text-xs">
-                Preconstructed decks, ranked by how much of each you own.
-              </span>
-            </span>
-            <ArrowRight class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-          </RouterLink>
         </template>
       </HoldingsLanding>
     </template>

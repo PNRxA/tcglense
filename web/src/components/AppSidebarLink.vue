@@ -7,14 +7,16 @@ import type { AriaCurrent } from '@/composables/useNav'
 import type { NavLink } from '@/lib/nav'
 import { prefetchRouteChunks } from '@/lib/prefetch'
 
-// One row of the sidebar: icon + label at lg, the icon alone in the md..lg rail, where the
-// label stays the link's accessible name and shows as a tooltip.
+// One row of the sidebar: icon + label, or in the md..lg rail the icon alone, where the label
+// stays the link's accessible name and shows as a tooltip.
 const props = defineProps<{
   link: NavLink
   current: AriaCurrent
   /** The game the row belongs to, given only when several share the rail — its icons repeat per
    * game there, so the tooltip has to tell them apart. */
   gameName?: string
+  /** Its label always shows, so it needs no tooltip. */
+  labelled?: boolean
 }>()
 
 const tooltip = computed(() =>
@@ -28,7 +30,7 @@ const warm = () => prefetchRouteChunks(router, props.link.to)
 </script>
 
 <template>
-  <Tooltip>
+  <Tooltip :disabled="labelled">
     <TooltipTrigger as-child>
       <!-- `kind: 'index'` is the "…and the rest" row: muted, so it reads as a footnote to the
            rows above it — but only while it isn't current, whose treatment sets its own text
@@ -36,7 +38,7 @@ const warm = () => prefetchRouteChunks(router, props.link.to)
       <RouterLink
         :to="link.to"
         :aria-current="current"
-        class="hover:bg-sidebar-accent/60 aria-[current]:bg-sidebar-accent aria-[current]:text-sidebar-accent-foreground focus-visible:ring-sidebar-ring flex h-9 items-center justify-center gap-2.5 rounded-md text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset aria-[current]:font-medium lg:justify-start lg:px-2.5"
+        class="hover:bg-sidebar-accent/60 aria-[current]:bg-sidebar-accent aria-[current]:text-sidebar-accent-foreground focus-visible:ring-sidebar-ring flex h-9 items-center justify-center gap-2.5 rounded-md text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset aria-[current]:font-medium labelled:justify-start labelled:px-2.5"
         :class="link.kind === 'index' ? '[&:not([aria-current])]:text-muted-foreground' : undefined"
         @pointerenter="warm"
         @focusin="warm"
@@ -48,8 +50,8 @@ const warm = () => prefetchRouteChunks(router, props.link.to)
           :class="current ? 'text-primary' : 'text-muted-foreground'"
           aria-hidden="true"
         />
-        <span class="sr-only min-w-0 lg:not-sr-only lg:truncate">{{ link.label }}</span>
-        <span v-if="link.stage" class="ml-auto hidden lg:block">
+        <span class="sr-only min-w-0 labelled:not-sr-only labelled:truncate">{{ link.label }}</span>
+        <span v-if="link.stage" class="ml-auto hidden labelled:block">
           <ToolStageChip :stage="link.stage" />
         </span>
       </RouterLink>

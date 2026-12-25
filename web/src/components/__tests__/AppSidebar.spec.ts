@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Game } from '@/lib/api'
@@ -37,7 +37,7 @@ const MTG: Game = {
 }
 const PKM: Game = { ...MTG, id: 'pkm', name: 'Pokémon' }
 
-async function mountSidebar(games: Game[] = [MTG], startAt = '/') {
+async function mountSidebar(games: Game[] = [MTG], startAt = '/', attachTo?: HTMLElement) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:rest(.*)*', component: { template: '<div />' } }],
@@ -48,6 +48,7 @@ async function mountSidebar(games: Game[] = [MTG], startAt = '/') {
   // Seed the cache so `games` is populated synchronously (no network in tests).
   queryClient.setQueryData(['games'], { data: games })
   return mount(AppSidebar, {
+    attachTo,
     global: { plugins: [router, [VueQueryPlugin, { queryClient }]] },
   })
 }
@@ -176,5 +177,142 @@ describe('AppSidebar', () => {
     const index = link(wrapper, '/tools/mtg')
     expect(index.text()).toBe('All tools')
     expect(index.classes()).toContain('[&:not([aria-current])]:text-muted-foreground')
+  })
+})
+
+describe("AppSidebar's full menu over the icon rail", () => {
+  // The rail's media query: jsdom has none, so the tests drive its `change` by hand.
+  const media = { listeners: new Set<(event: { matches: boolean }) => void>() }
+  let wrapper: Sidebar | undefined
+
+  beforeAll(() => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: (_: string, fn: () => void) => media.listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => media.listeners.delete(fn),
+    }))
+    // reka-ui's positioning leans on ResizeObserver, which jsdom doesn't implement.
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    return () => vi.unstubAllGlobals()
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+  })
+
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
+  const toggle = () => wrapper!.get<HTMLElement>('button[aria-label="Open full menu"]')
+  const settle = async () => {
+    await flushPromises()
+    // Focus is handed back on a timer.
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+
+  async function openMenu(startAt = '/', games: Game[] = [MTG]) {
+    wrapper = await mountSidebar(games, startAt, document.body)
+    toggle().element.focus()
+    await toggle().trigger('click')
+    await settle()
+    expect(dialog()).not.toBeNull()
+  }
+
+  async function clickLink(href: string) {
+    dialog()!
+      .querySelector(`a[href="${href}"]`)!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+    await settle()
+  }
+
+  it('opens from a named dialog trigger ahead of the links, and moves focus in', async () => {
+    wrapper = await mountSidebar([MTG], '/', document.body)
+    expect(wrapper.get('button, a').element).toBe(toggle().element)
+    expect(toggle().attributes()).toMatchObject({
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+    })
+    await toggle().trigger('click')
+    await settle()
+    expect(toggle().attributes('aria-expanded')).toBe('true')
+    expect(toggle().attributes('aria-controls')).toBe(dialog()!.id)
+    expect(dialog()!.contains(document.activeElement)).toBe(true)
+  })
+
+  for (const games of [[MTG], [MTG, PKM], []]) {
+    it(`lists the sidebar's own links, marked the same (${games.length} games)`, async () => {
+      await openMenu('/cards/mtg/cards/abc', games)
+      const rows = (root: ParentNode) =>
+        [...root.querySelectorAll('a')].map((a) => [
+          a.getAttribute('href'),
+          a.textContent!.trim(),
+          a.getAttribute('aria-current'),
+        ])
+      expect(rows(dialog()!).map(([href]) => href)).toEqual(expectedHrefs(games))
+      expect(rows(dialog()!)).toEqual(rows(wrapper!.element.parentElement!.querySelector('nav')!))
+    })
+  }
+
+  it('shares no landmark name or id with the rail behind it', async () => {
+    await openMenu('/', [MTG, PKM])
+    const names = [...document.querySelectorAll('nav')].map((nav) => nav.getAttribute('aria-label'))
+    expect(names).toHaveLength(2)
+    expect(new Set(names).size).toBe(2)
+    const ids = [...document.querySelectorAll('[id]')].map((el) => el.id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('closes on a chosen link, the current page included', async () => {
+    await openMenu('/cards/mtg')
+    await clickLink('/cards/mtg')
+    expect(dialog()).toBeNull()
+
+    await toggle().trigger('click')
+    await settle()
+    await clickLink('/sealed/mtg')
+    expect(dialog()).toBeNull()
+    expect(current(wrapper!)).toEqual([['/sealed/mtg', 'page']])
+  })
+
+  it('closes on a navigation from elsewhere', async () => {
+    await openMenu()
+    await wrapper!.vm.$router.push('/scan')
+    await settle()
+    expect(dialog()).toBeNull()
+  })
+
+  it('closes on Escape or its close button, handing focus back to the toggle', async () => {
+    await openMenu()
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    )
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(toggle().element)
+
+    await toggle().trigger('click')
+    await settle()
+    const close = dialog()!.querySelectorAll('button')
+    expect([...close].map((button) => button.textContent!.trim())).toEqual(['Close menu'])
+    close[0]!.click()
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(toggle().element)
+  })
+
+  it("closes when the viewport leaves the rail's widths", async () => {
+    await openMenu()
+    for (const listener of media.listeners) listener({ matches: false })
+    await settle()
+    expect(dialog()).toBeNull()
+    wrapper!.unmount()
+    wrapper = undefined
+    expect(media.listeners.size).toBe(0)
   })
 })

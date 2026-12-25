@@ -3,6 +3,9 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The sidebar's nav list in a container wide enough for its labels, i.e. not the icon rail. */
+@custom-variant labelled (@container nav (width >= 8rem));
+
 /*
  * TCGLense design system — "Nightfoil" neutrals + a switchable accent.
  *

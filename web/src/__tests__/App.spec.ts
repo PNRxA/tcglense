@@ -79,7 +79,7 @@ describe('App', () => {
       },
     })
 
-    const sidebar = wrapper.get('nav[aria-label="Main navigation"]').element.parentElement!
+    const sidebar = wrapper.get('nav[aria-label="Main navigation"]').element.closest('.border-r')!
     expect([...sidebar.classList]).toEqual(expect.arrayContaining(['hidden', 'md:block']))
     const tabBar = wrapper.get('[data-app-tab-bar]')
     expect(tabBar.classes()).toContain('md:hidden')

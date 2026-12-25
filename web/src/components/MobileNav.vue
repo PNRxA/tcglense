@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { computed } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import {
   Sheet,
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/sheet'
 import ToolStageChip from '@/components/tools/ToolStageChip.vue'
 import { useNav } from '@/composables/useNav'
+import { useNavDrawer } from '@/composables/useNavDrawer'
 import { SCAN_ID, groupWarmTargets } from '@/lib/nav'
 import { prefetchRouteChunks } from '@/lib/prefetch'
 
@@ -34,8 +35,7 @@ import { prefetchRouteChunks } from '@/lib/prefetch'
 //
 // Real <RouterLink> anchors (via as-child / rendered directly) keep the links keyboard-
 // and middle-click-friendly. Unlike a DropdownMenu, a dialog does NOT auto-close when a
-// link inside it is activated, so close-on-navigate is hand-wired (the delegated click
-// handler + route watcher below).
+// link inside it is activated, so close-on-navigate is hand-wired (`useNavDrawer`).
 const { roots, currentFor } = useNav()
 
 // The scrolling region is every group of every menu root, flattened in registry order:
@@ -81,25 +81,7 @@ function warmAll(isOpen: boolean) {
   }
 }
 
-const open = ref(false)
-
-// The Sheet (a dialog), unlike a DropdownMenu, does NOT auto-close when a link inside it
-// is activated. One delegated handler closes on any left-click/Enter of an anchor —
-// including a tap on the already-active route, where no navigation fires and a route
-// watcher alone would leave the drawer stuck open. Middle-click fires auxclick, not
-// click, so open-in-new-tab correctly leaves the drawer open.
-function onNavClick(e: MouseEvent) {
-  if ((e.target as HTMLElement).closest('a')) open.value = false
-}
-
-// Belt-and-braces: programmatic navigations while the drawer is open.
-const route = useRoute()
-watch(
-  () => route.fullPath,
-  () => {
-    open.value = false
-  },
-)
+const { open, onNavClick } = useNavDrawer()
 
 // Shared link treatments, hoisted so the template rows stay under the 100-col limit.
 const focusRing =

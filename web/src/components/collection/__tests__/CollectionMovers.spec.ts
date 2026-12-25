@@ -124,9 +124,7 @@ const button = (wrapper: ReturnType<typeof mount>, text: string) =>
   wrapper.findAll('button').find((b) => b.text() === text)
 
 async function mountOpen() {
-  const wrapper = mount(CollectionMovers, { props: { game: 'mtg' }, global: { stubs } })
-  await wrapper.find('button[aria-expanded]').trigger('click')
-  return wrapper
+  return mount(CollectionMovers, { props: { game: 'mtg', open: true }, global: { stubs } })
 }
 
 describe('CollectionMovers', () => {
@@ -220,32 +218,18 @@ describe('CollectionMovers', () => {
     expect(empty.text()).not.toContain('Not enough price history')
   })
 
-  it('rests collapsed, then switches the gainers/losers panel between singles and sealed', async () => {
-    h.query = {
-      data: ref(movers),
-      isPending: ref(false),
-      isError: ref(false),
-    }
+  it('draws and fetches nothing until open, then switches between singles and sealed', async () => {
+    h.query = { data: ref(movers), isPending: ref(false), isError: ref(false) }
     const wrapper = mount(CollectionMovers, {
-      props: { game: 'mtg' },
-      global: {
-        stubs: {
-          MoverRow: {
-            props: ['mover'],
-            template:
-              '<div class="mover-stub">{{ mover.card ? mover.card.name : mover.product.name }}</div>',
-          },
-        },
-      },
+      props: { game: 'mtg', open: false },
+      global: { stubs },
     })
-
-    // Collapsed by default: the disclosure header alone, and the query held back.
-    expect(wrapper.text()).toContain('Biggest movers')
-    expect(wrapper.text()).not.toContain('Singles winner')
+    expect(wrapper.text()).toBe('')
     expect(h.opts?.enabled?.value).toBe(false)
-    const disclosure = wrapper.find('button[aria-expanded]')
-    expect(disclosure.attributes('aria-expanded')).toBe('false')
-    await disclosure.trigger('click')
+    // Open while the landing doesn't know yet whether anything is held: still no read.
+    await wrapper.setProps({ open: true, waiting: true })
+    expect(h.opts?.enabled?.value).toBe(false)
+    await wrapper.setProps({ waiting: false })
     expect(h.opts?.enabled?.value).toBe(true)
 
     expect(wrapper.text()).toContain('Singles winner')
@@ -270,5 +254,11 @@ describe('CollectionMovers', () => {
     await week.trigger('click')
 
     expect(wrapper.text()).toContain(`as of ${asOfLabel('2026-07-11')}`)
+
+    // Closing and reopening the section keeps what was picked in it.
+    await wrapper.setProps({ open: false })
+    expect(wrapper.text()).toBe('')
+    await wrapper.setProps({ open: true })
+    expect(wrapper.text()).toContain('Sealed winner')
   })
 })

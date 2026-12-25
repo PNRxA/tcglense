@@ -152,7 +152,6 @@ const router = createRouter({
       path: '/scan',
       name: 'scan',
       component: () => import('@/views/ScanView.vue'),
-      meta: { requiresAuth: true },
     },
     // Per-user wish lists (issue #167) — the collection's twin for cards the user wants
     // to buy. Same public-route pattern: signed-out visitors get an in-view sign-in

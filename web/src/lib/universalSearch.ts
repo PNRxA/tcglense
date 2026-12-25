@@ -12,7 +12,7 @@ import type {
 import { KIND_LABELS, glossaryPath, keywordPath } from '@/lib/keywords'
 import { addTag } from '@/lib/searchBuilder'
 import { parseReleaseDate } from '@/lib/releaseDate'
-import { preconsPath } from '@/lib/precons'
+import { allPreconsPath, preconsPath } from '@/lib/precons'
 import { productTypeLabel } from '@/lib/productType'
 
 // The universal search box's pure half: turning one `SearchResults` payload (plus the
@@ -96,7 +96,7 @@ export function sealedSearchLocation(game: string, q: string): RouteLocationRaw 
 }
 
 export function preconSearchLocation(game: string, q: string): RouteLocationRaw {
-  return { path: `${preconsPath(game)}/all`, query: { q } }
+  return { path: allPreconsPath(game), query: { q } }
 }
 
 export function cardPath(game: string, id: string): string {

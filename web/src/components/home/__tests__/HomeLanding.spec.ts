@@ -4,6 +4,7 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { PublicConfig } from '@/lib/api/generated'
+import { ASSISTANT_ADD_EXAMPLE } from '@/lib/assistantAdd'
 import { useAuthStore } from '@/stores/auth'
 import HomeLanding from '../HomeLanding.vue'
 
@@ -275,7 +276,7 @@ describe('HomeLanding feature tiles', () => {
 // The remote MCP endpoint is opt-in per deployment: its tile renders only when GET /api/config
 // says `mcp_enabled`.
 describe('HomeLanding AI-assistant (MCP) tile', () => {
-  const TITLE = 'Your AI assistant'
+  const TITLE = 'Add cards by voice'
   const hasTile = (wrapper: VueWrapper) => !!byHeading(wrapper, 'article', TITLE)
 
   it('is absent with MCP off, on an older config without the field, and when the read fails', async () => {
@@ -295,18 +296,32 @@ describe('HomeLanding AI-assistant (MCP) tile', () => {
     }
   })
 
-  it('comes last, and says the assistant asks before every change', async () => {
+  it('opens the section on a row of its own, and says the assistant asks before every change', async () => {
     mocks.getConfig.mockResolvedValue(config({ mcp_enabled: true }))
     const wrapper = await mountHome()
-    expect(wrapper.findAll('article h3').pop()?.text()).toBe(TITLE)
+    expect(wrapper.find('article h3').text()).toBe(TITLE)
     const assistant = tile(wrapper, TITLE)
+    // A full row at both grid sizes, so the tiles after it fill theirs with or without it.
+    expect(assistant.classes()).toEqual(expect.arrayContaining(['md:col-span-2', 'xl:col-span-12']))
+    // Listening is the assistant app's, not ours.
+    expect(assistant.text()).toContain('in an AI assistant app with voice')
     expect(assistant.text()).toContain('MCP (Model Context Protocol)')
     expect(assistant.text()).toContain(
       'is told to show you exactly what will change and wait for your yes before every ' +
         'change to your collection, wish list, decks, sharing or price alerts.',
     )
     // The mock chat keeps to that script.
-    expect(demo(assistant).text()).toContain('Add these to your collection?')
+    const chat = demo(assistant).text()
+    const steps = [
+      ASSISTANT_ADD_EXAMPLE,
+      'C21 · #263',
+      'CMR · #297',
+      'Add these to your collection?',
+      'Yes, add them.',
+      'You now have:',
+    ].map((step) => chat.indexOf(step))
+    expect(steps).not.toContain(-1)
+    expect(steps).toEqual([...steps].sort((a, b) => a - b))
     wrapper.unmount()
   })
 

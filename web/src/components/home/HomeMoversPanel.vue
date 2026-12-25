@@ -4,6 +4,7 @@ import HomePanel from '@/components/home/HomePanel.vue'
 import MoverRow from '@/components/shared/MoverRow.vue'
 import { useCollectionMoversQuery } from '@/composables/useCollection'
 import type { MoverWindow } from '@/lib/api'
+import { collectionMoversLocation } from '@/lib/holdingInsights'
 import { DEFAULT_MOVER_MIN_PRICE, changeWindowSentence } from '@/lib/valueChange'
 
 // The week's biggest price moves among what the user owns, singles and sealed in one short list
@@ -34,7 +35,7 @@ const movers = computed(() => {
 <template>
   <HomePanel
     title="Movers in your collection"
-    :to="`/collection/${game}`"
+    :to="collectionMoversLocation(game)"
     link-label="More movers"
     :pending="query.isPending.value"
     :error="query.isError.value && !query.data.value ? 'Couldn\'t load movers.' : null"

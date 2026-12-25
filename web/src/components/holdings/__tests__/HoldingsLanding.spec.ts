@@ -22,6 +22,24 @@ vi.mock('@/composables/useCurrency', () => ({
   useCurrency: () => ({ formatUsd: (raw: string | null | undefined) => (raw ? `$${raw}` : null) }),
 }))
 
+const reads = vi.hoisted(() => ({
+  movers: undefined as { value: boolean } | undefined,
+  buildable: undefined as { value: boolean } | undefined,
+  buildableData: undefined as unknown,
+}))
+vi.mock('@/composables/useCollection', () => ({
+  useCollectionMoversQuery: (_g: unknown, _w: unknown, _m: unknown, opts: never) => {
+    reads.movers = (opts as { enabled: { value: boolean } }).enabled
+    return query(undefined)
+  },
+}))
+vi.mock('@/composables/useBuildablePrecons', () => ({
+  useBuildablePreconsQuery: (_g: unknown, opts: never) => {
+    reads.buildable = (opts as { enabled: { value: boolean } }).enabled
+    return query(reads.buildableData)
+  },
+}))
+
 function query<T>(data: T | undefined, over: { isPending?: boolean; isError?: boolean } = {}) {
   return {
     data: ref(data),
@@ -51,6 +69,8 @@ const state: {
 } = { summary: undefined, products: undefined, sets: [], failed: false }
 
 beforeEach(() => {
+  localStorage.clear()
+  reads.buildableData = undefined
   state.summary = CARDS as CollectionSummary
   state.products = PRODUCTS
   state.sets = [HELD]
@@ -61,7 +81,12 @@ async function render(
   path = '/collection/mtg',
   surface: Partial<HoldingLandingSurface> = {},
   withChart = false,
-  change: { changeWindow?: MoverWindow; valueChange?: CollectionValueChange } = {},
+  change: {
+    changeWindow?: MoverWindow
+    valueChange?: CollectionValueChange
+    movers?: boolean
+    buildable?: boolean
+  } = {},
 ) {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -112,6 +137,10 @@ type Wrapper = Awaited<ReturnType<typeof render>>['wrapper']
 const hrefs = (wrapper: Wrapper) => wrapper.findAll('a').map((link) => link.attributes('href'))
 const button = (wrapper: Wrapper, text: string) =>
   wrapper.findAll('button').find((item) => item.text() === text)
+const insight = (wrapper: Wrapper, title: string) => wrapper.get(`button[aria-label="${title}"]`)
+const insightButtons = (wrapper: Wrapper) =>
+  wrapper.findAll('h2 > button[aria-controls]').map((item) => item.attributes('aria-label'))
+const ALL = { movers: true, buildable: true }
 
 describe('HoldingsLanding', () => {
   it('leads with cards and sealed products valued together', async () => {
@@ -137,11 +166,29 @@ describe('HoldingsLanding', () => {
     expect(state.breakdownEnabled?.value).toBe(false)
     await button(wrapper, 'Value over time')!.trigger('click')
     expect(wrapper.find('[data-testid="chart"]').exists()).toBe(true)
-    await wrapper
-      .findAll('button')
-      .find((item) => item.text().startsWith('Where the value is'))!
-      .trigger('click')
+    await insight(wrapper, 'Where the value is').trigger('click')
     expect(state.breakdownEnabled?.value).toBe(true)
+  })
+
+  it('lays the page out the same whether the chart is open or closed', async () => {
+    const { wrapper } = await render(undefined, {}, true)
+    const toggle = button(wrapper, 'Value over time')!
+    const card = wrapper.get('section[aria-label="Collection value"]')
+    const progress = wrapper.get('section[aria-labelledby="set-progress-heading"]')
+    // Everything above the chart in the card, and the strip after it.
+    const layout = () =>
+      [
+        card.element.parentElement!,
+        card.element,
+        ...card.element.firstElementChild!.querySelectorAll('*'),
+      ]
+        .concat(progress.element, ...progress.element.querySelectorAll('*'))
+        .map((el) => el.getAttribute('class'))
+    const closed = layout()
+    await toggle.trigger('click')
+    expect(wrapper.find('[data-testid="chart"]').exists()).toBe(true)
+    expect(layout()).toEqual(closed)
+    expect(card.element.nextElementSibling).toBe(progress.element)
   })
 
   it('greets an empty account, and opens the full set list from there', async () => {
@@ -240,6 +287,9 @@ describe('HoldingsLanding', () => {
     expect(wrapper.text()).toContain('Wishlisted')
     expect(wrapper.text()).not.toContain('Bulk value')
     expect(hrefs(wrapper)).toContain('/wishlist/mtg/sets/aaa')
+    // One insight: a disclosure with its whole title, not a row of short labels.
+    expect(insightButtons(wrapper)).toEqual(['Where the cost is'])
+    expect(insight(wrapper, 'Where the cost is').text()).toBe('Where the cost is')
   })
 
   it('keeps a public mirror read-only: held sets only, no cog, its links under the handle', async () => {
@@ -251,6 +301,8 @@ describe('HoldingsLanding', () => {
       useBreakdownQuery: undefined,
     })
     expect(button(wrapper, 'All sets')).toBeUndefined()
+    expect(insightButtons(wrapper)).toEqual([])
+    expect(wrapper.find('[aria-label="Collection insights"]').exists()).toBe(false)
     expect(button(wrapper, 'Sealed products')).toBeUndefined()
     expect(wrapper.find('[aria-label="Change bulk threshold"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Bulk value')
@@ -259,5 +311,90 @@ describe('HoldingsLanding', () => {
     handle.value = 'bob-0002'
     await flushPromises()
     expect(hrefs(wrapper).filter((href) => href?.includes('alice'))).toEqual([])
+  })
+
+  it('opens one insight at a time under a row that never changes', async () => {
+    const { wrapper } = await render(undefined, {}, false, ALL)
+    const titles = ['Where the value is', 'Biggest movers', 'What can I build?']
+    expect(insightButtons(wrapper)).toEqual(titles)
+    const row = wrapper.get('[data-testid="insight-row"]')
+    // Everything that could size or place the row; only colours and the chevron may differ.
+    const shape = () =>
+      [row, ...row.findAll('h2, button, span')].map((el) =>
+        el.classes().filter((name) => !/(^|:)(text-(muted-)?foreground|bg-\S+)$/.test(name)),
+      )
+    const closed = shape()
+    const open = () =>
+      titles.filter((title) => insight(wrapper, title).attributes('aria-expanded') === 'true')
+    expect(open()).toEqual([])
+    const enabled = () =>
+      [state.breakdownEnabled, reads.movers, reads.buildable].map((read) => read?.value)
+    expect(enabled()).toEqual([false, false, false])
+
+    for (const [index, title] of titles.entries()) {
+      await insight(wrapper, title).trigger('click')
+      expect(open()).toEqual([title])
+      expect(enabled()).toEqual(titles.map((_, other) => other === index))
+      expect(insightButtons(wrapper)).toEqual(titles)
+      expect(shape()).toEqual(closed)
+      const panel = wrapper.get(`[id="${insight(wrapper, title).attributes('aria-controls')}"]`)
+      expect(panel.attributes('hidden')).toBeUndefined()
+    }
+    await insight(wrapper, titles[2]!).trigger('click')
+    expect(open()).toEqual([])
+    expect(enabled()).toEqual([false, false, false])
+    expect(shape()).toEqual(closed)
+  })
+
+  it('remembers the open insight, and closes one the page no longer offers', async () => {
+    const first = await render(undefined, {}, false, ALL)
+    await insight(first.wrapper, 'Biggest movers').trigger('click')
+    const again = await render(undefined, {}, false, ALL)
+    expect(insight(again.wrapper, 'Biggest movers').attributes('aria-expanded')).toBe('true')
+    expect(reads.movers?.value).toBe(true)
+    // Movers hidden in the display settings.
+    const hidden = await render(undefined, {}, false, { buildable: true })
+    expect(insightButtons(hidden.wrapper)).toEqual(['Where the value is', 'What can I build?'])
+    expect(hidden.wrapper.find('h2 > button[aria-expanded="true"]').exists()).toBe(false)
+  })
+
+  it('lands with the insight a link names, once', async () => {
+    const { wrapper, router } = await render(
+      '/collection/mtg?insight=movers&sets=all',
+      {},
+      false,
+      ALL,
+    )
+    await flushPromises()
+    expect(insight(wrapper, 'Biggest movers').attributes('aria-expanded')).toBe('true')
+    expect(router.currentRoute.value.query).toEqual({ sets: 'all' })
+  })
+
+  it('answers what can be built inline, and links the whole ranking', async () => {
+    const row = (slug: string, share: number) => ({
+      precon: { slug, name: slug, color_identity: null, card_count: 100, deck_type: 'Commander' },
+      share,
+      missing_count: 12,
+      nonbasic_missing_count: 12,
+      missing_cheapest_usd: '41.20',
+      missing_unpriced_cards: 1,
+    })
+    reads.buildableData = { data: [row('near', 0.83), row('none', 0)], total: 2 }
+    const { wrapper } = await render(undefined, {}, false, ALL)
+    await insight(wrapper, 'What can I build?').trigger('click')
+    expect(wrapper.text()).toContain('83% · 12 cards to go')
+    expect(wrapper.text()).toContain('at least $41.20 to finish')
+    expect(hrefs(wrapper)).toContain('/decks/mtg/precons/near')
+    // Nothing of it is owned, so it isn't an answer.
+    expect(hrefs(wrapper)).not.toContain('/decks/mtg/precons/none')
+    // The page that reads `?sort=`; the precon landing ignores it.
+    expect(hrefs(wrapper)).toContain('/decks/mtg/precons/all?sort=share')
+  })
+
+  it('offers somebody with only sealed products their movers alone', async () => {
+    state.summary = NO_CARDS as CollectionSummary
+    state.sets = []
+    const { wrapper } = await render(undefined, {}, false, ALL)
+    expect(insightButtons(wrapper)).toEqual(['Biggest movers'])
   })
 })

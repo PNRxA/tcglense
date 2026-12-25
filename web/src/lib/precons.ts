@@ -1,4 +1,4 @@
-import type { DeckCardEntry, DeckSection, PreconCardEntry } from '@/lib/api'
+import type { BuildableSort, DeckCardEntry, DeckSection, PreconCardEntry } from '@/lib/api'
 import { statsPagePath } from '@/lib/statsPages'
 
 // A precon's cards, in the shape the deck views already render.
@@ -20,6 +20,17 @@ import { statsPagePath } from '@/lib/statsPages'
  *  and the all-games hub both build it from here rather than spelling it out. */
 export function preconsPath(game: string): string {
   return `/decks/${encodeURIComponent(game)}/precons`
+}
+
+/** Every precon, flat or grouped: the page that reads `?q=`, `?sort=` and the filters. The
+ *  {@link preconsPath} landing reads none of them. */
+export function allPreconsPath(game: string): string {
+  return `${preconsPath(game)}/all`
+}
+
+/** The precons ranked by how much of each the reader owns. */
+export function buildablePreconsLocation(game: string) {
+  return { path: allPreconsPath(game), query: { sort: 'share' satisfies BuildableSort } }
 }
 
 /** One precon's page, addressed by its slug. */

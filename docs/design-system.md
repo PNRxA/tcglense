@@ -146,7 +146,8 @@ receipts below and an arbitrary hex could not.
 
 - **Shell** (`App.vue`): a top bar that is **not** sticky, then the sidebar (`sticky top-0`,
   232px at `lg`, a 64px icon rail between `md` and `lg`) beside the page; below `md` a fixed
-  bottom tab bar instead. Because the top bar scrolls away, a view's own `sticky top-*` is
+  bottom tab bar instead. The rail's first button opens the 232px form **over** the page, so the
+  page column keeps its width. Because the top bar scrolls away, a view's own `sticky top-*` is
   measured from the viewport's top edge — don't add the bar's height to it.
 - **Viewport breakpoints are not content widths**: the page column is about 232px narrower than
   the viewport from `lg` up (64px at `md`), so a grid that needs 1024px of room starts at `xl`.

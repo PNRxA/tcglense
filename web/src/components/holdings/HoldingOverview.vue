@@ -16,8 +16,8 @@ import { DEFAULT_CHANGE_WINDOW, describeValueChange } from '@/lib/valueChange'
 // list draw the same card; only the collection has a movement, a bulk slice and a history.
 //
 // The chart's read is one of the rate-limited analytics reads, so it is mounted (and fetched) only
-// while `chartOpen`, which the landing owns: closed, this card is a short full-width row; open, it
-// shares the row with the leading sets.
+// while `chartOpen`. It opens at the foot of the card: nothing above it depends on that state, so
+// the figures and the button stay where they are.
 const props = defineProps<{
   landing: HoldingsLandingState
   /** The movement over `changeWindow`, per kind and rolled up; absent where none is read. */
@@ -58,7 +58,7 @@ const stats = computed(() =>
     class="bg-card flex min-w-0 flex-col rounded-xl border shadow-sm"
     :aria-label="countNoun === 'wanted' ? 'Wish list value' : 'Collection value'"
   >
-    <div class="p-4 md:p-5" :class="chartOpen ? '' : 'xl:flex xl:items-start xl:gap-8'">
+    <div class="p-4 md:p-5 xl:flex xl:items-start xl:gap-8">
       <div class="shrink-0">
         <h2 class="text-muted-foreground text-sm">
           {{ countNoun === 'wanted' ? 'Total cost' : 'Collection value' }}
@@ -86,8 +86,7 @@ const stats = computed(() =>
         v-model:change-window="changeWindow"
         :items="stats"
         size="sm"
-        class="mt-4 min-w-0 gap-x-3! border-t pt-4 md:gap-x-8!"
-        :class="chartOpen ? '' : 'xl:mt-0 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-8'"
+        class="mt-4 min-w-0 gap-x-3! border-t pt-4 md:gap-x-8! xl:mt-0 xl:border-t-0 xl:border-l xl:pt-0 xl:pl-8"
       >
         <template #label-action="{ item }">
           <!-- The reader's own threshold: meaningless beside somebody else's collection. -->
@@ -95,7 +94,7 @@ const stats = computed(() =>
         </template>
       </HoldingStatList>
     </div>
-    <div v-if="$slots.chart" class="mt-auto border-t">
+    <div v-if="$slots.chart" class="border-t">
       <button
         type="button"
         class="hover:bg-muted/40 focus-visible:ring-ring/50 flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm font-medium transition-colors outline-none focus-visible:ring-3 md:px-5"
@@ -110,7 +109,8 @@ const stats = computed(() =>
           aria-hidden="true"
         />
       </button>
-      <div v-if="chartOpen" class="px-4 pb-4 md:px-5">
+      <!-- As tall as the loaded chart with its legend, so the page below settles at once. -->
+      <div v-if="chartOpen" class="min-h-89 px-4 pb-4 md:px-5">
         <slot name="chart" />
       </div>
     </div>

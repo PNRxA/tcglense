@@ -1,88 +1,104 @@
 <script setup lang="ts">
-import { useId } from 'vue'
-import AppSidebarLink from '@/components/AppSidebarLink.vue'
-import { useNav } from '@/composables/useNav'
-import { HOME_LINK, landingLink } from '@/lib/nav'
+import { onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
+import AppSidebarNav from '@/components/AppSidebarNav.vue'
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useNavDrawer } from '@/composables/useNavDrawer'
 
 // The primary nav from md up: the whole registry, always visible — labelled at lg, an icon rail
-// between md and lg. Phones get AppTabBar and its drawer instead.
-//
-// Nothing about the information architecture is written here: `useNav()` resolves the registry
-// in `lib/nav.ts` over the cached games query and this file renders whatever it returns, so the
-// template branches on a root's *shape*, never on its id. The library is shown to everyone; a
-// signed-out visitor is prompted on the page itself (the registry's `auth` flag mirrors the
-// router, it is not a visibility switch).
-const { roots, currentFor } = useNav()
+// between md and lg, whose first button opens the labelled form over the page. It never pushes
+// the page aside: views lay out by viewport breakpoints that assume the rail's width. Phones get
+// AppTabBar and its drawer instead.
+const { open, onNavClick } = useNavDrawer()
 
-const baseId = useId()
-const headingId = (...parts: string[]) => [baseId, ...parts].join('-')
+// The overlay starts where the rail does on screen — under the top bar, or at the viewport's top
+// once that has scrolled away — so its close button lands on the button that opened it. Measured
+// once: the page can't scroll behind an open dialog.
+const column = useTemplateRef<HTMLElement>('column')
+const top = ref(0)
+watch(open, (isOpen) => {
+  if (isOpen) top.value = Math.max(0, column.value?.getBoundingClientRect().top ?? 0)
+})
 
-const headingClass = 'text-muted-foreground sr-only px-2.5 text-xs font-medium lg:not-sr-only'
+// Only the rail has a button to open the overlay, so leaving its widths closes it. The query is
+// Tailwind's md..lg.
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  const rail = window.matchMedia('(width >= 48rem) and (width < 64rem)')
+  const onChange = (event: MediaQueryListEvent) => {
+    if (!event.matches) open.value = false
+  }
+  rail.addEventListener('change', onChange)
+  onBeforeUnmount(() => rail.removeEventListener('change', onChange))
+}
+
+// The rail's toggle and the overlay's close button: one place, one look.
+const toggleRowClass = 'mx-2.5 shrink-0 border-b py-2'
+const toggleClass =
+  'hover:bg-sidebar-accent/60 focus-visible:ring-sidebar-ring flex h-10 w-full items-center ' +
+  'gap-2.5 rounded-md px-3 text-sm font-medium transition-colors focus-visible:ring-2 ' +
+  'focus-visible:outline-none focus-visible:ring-inset'
 </script>
 
 <template>
-  <!-- The column stretches to the page's full height so its border does too; the list inside is
-       what sticks. `max-h`, not `h`: a full-height box under a top bar that scrolls away would
-       make every short page scroll by the bar's height. -->
-  <div class="bg-sidebar text-sidebar-foreground hidden w-16 shrink-0 border-r md:block lg:w-58">
-    <nav
-      aria-label="Main navigation"
-      class="sticky top-0 max-h-dvh overflow-y-auto overscroll-contain px-3 py-4"
+  <Sheet v-model:open="open">
+    <!-- The column stretches to the page's full height so its border does too; the box inside is
+         what sticks, and in it only the list scrolls, so the toggle stays in reach. `max-h`, not
+         `h`: a full-height box under a top bar that scrolls away would make every short page
+         scroll by the bar's height. -->
+    <div
+      ref="column"
+      class="bg-sidebar text-sidebar-foreground hidden w-16 shrink-0 border-r md:block lg:w-58"
     >
-      <AppSidebarLink :link="HOME_LINK" :current="currentFor(HOME_LINK.to)" />
-      <template v-for="root in roots" :key="root.kind === 'link' ? root.item.id : root.id">
-        <div v-if="root.kind === 'link'" class="mt-2 border-t pt-2">
-          <AppSidebarLink :link="landingLink(root.item)" :current="currentFor(root.item.landing)" />
+      <div class="sticky top-0 flex max-h-dvh flex-col">
+        <div :class="toggleRowClass" class="lg:hidden">
+          <!-- Closing the overlay hands focus back here; after a click that shouldn't pop the
+               tooltip. -->
+          <Tooltip ignore-non-keyboard-focus>
+            <TooltipTrigger as-child>
+              <SheetTrigger as-child>
+                <button
+                  type="button"
+                  aria-label="Open full menu"
+                  :class="toggleClass"
+                  class="justify-center"
+                >
+                  <PanelLeftOpen class="size-5 shrink-0" aria-hidden="true" />
+                </button>
+              </SheetTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="right" :side-offset="6" class="lg:hidden">
+              Open full menu
+            </TooltipContent>
+          </Tooltip>
         </div>
-        <template v-else>
-          <div
-            v-for="{ group, sections, standalone } in root.groups"
-            :key="group.id"
-            data-nav-group
-            class="mt-2 border-t pt-2 lg:mt-4 lg:border-t-0 lg:pt-0"
-          >
-            <!-- The root names a one-group menu ("Browse", not "Catalog"); only a menu with
-                 several groups needs each one's own label. -->
-            <p :id="headingId(group.id)" :class="[headingClass, 'lg:mb-1']">
-              {{ root.groups.length > 1 ? group.label : root.label }}
-            </p>
-            <!-- One list per game. The game is named only when there is more than one to tell
-                 apart: over a single game's rows it would repeat the same words three times. -->
-            <template v-for="(section, index) in sections" :key="section.game.id">
-              <p
-                v-if="sections.length > 1"
-                :id="headingId(group.id, section.game.id)"
-                :class="[headingClass, 'lg:pb-1', index > 0 ? 'lg:pt-2' : undefined]"
-              >
-                {{ section.game.name }}
-              </p>
-              <ul
-                :aria-labelledby="
-                  sections.length > 1
-                    ? `${headingId(group.id)} ${headingId(group.id, section.game.id)}`
-                    : headingId(group.id)
-                "
-                :class="index > 0 ? 'mt-2 border-t pt-2 lg:mt-0 lg:border-t-0 lg:pt-0' : undefined"
-              >
-                <li v-for="link in section.links" :key="link.to">
-                  <AppSidebarLink
-                    :link="link"
-                    :current="currentFor(link.to)"
-                    :game-name="sections.length > 1 ? section.game.name : undefined"
-                  />
-                </li>
-              </ul>
-            </template>
-            <!-- The items no game expanded (Scan; every item while the games query is
-                 unresolved), each linked once by its all-games landing. -->
-            <ul v-if="standalone.length" :aria-labelledby="headingId(group.id)">
-              <li v-for="item in standalone" :key="item.id">
-                <AppSidebarLink :link="landingLink(item)" :current="currentFor(item.landing)" />
-              </li>
-            </ul>
-          </div>
-        </template>
-      </template>
-    </nav>
-  </div>
+        <AppSidebarNav aria-label="Main navigation" class="px-3 pt-2 pb-4 lg:pt-4" />
+      </div>
+    </div>
+    <SheetContent
+      side="left"
+      class="bg-sidebar text-sidebar-foreground top-(--rail-top) h-auto w-58 gap-0"
+      :style="{ '--rail-top': `${top}px` }"
+      :show-close-button="false"
+    >
+      <SheetTitle class="sr-only">Full menu</SheetTitle>
+      <SheetDescription class="sr-only">Every destination, with its name</SheetDescription>
+      <div :class="toggleRowClass">
+        <SheetClose as-child>
+          <button type="button" :class="toggleClass">
+            <PanelLeftClose class="size-5 shrink-0" aria-hidden="true" />
+            Close menu
+          </button>
+        </SheetClose>
+      </div>
+      <AppSidebarNav aria-label="Full menu" labelled class="px-3 pt-2 pb-4" @click="onNavClick" />
+    </SheetContent>
+  </Sheet>
 </template>

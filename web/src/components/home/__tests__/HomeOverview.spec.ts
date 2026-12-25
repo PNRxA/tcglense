@@ -163,6 +163,10 @@ describe('HomeOverview', () => {
     const wrapper = await mountOverview()
     const rows = panel(wrapper, 'Movers in your collection').findAll('li')
     expect(rows.map((row) => row.find('p').text())).toEqual(['Card b', 'Card a'])
+    // "More movers" lands on the collection with that section open.
+    expect(hrefs(panel(wrapper, 'Movers in your collection'))).toContain(
+      '/collection/mtg?insight=movers',
+    )
   })
 
   it('shows the three latest decks and links the rest', async () => {

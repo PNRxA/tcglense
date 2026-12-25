@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useId } from 'vue'
 import { ArrowRight } from '@lucide/vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, type RouteLocationRaw } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
@@ -12,7 +12,7 @@ withDefaults(
   defineProps<{
     title: string
     /** The block's full page. */
-    to?: string
+    to?: RouteLocationRaw
     linkLabel?: string
     pending?: boolean
     /** What went wrong, when it did; the block then offers a retry. */

@@ -42,13 +42,6 @@ describe('AppFooter', () => {
     expect(links.map((link) => link.text())).toEqual(publicNavItems().map((item) => item.label))
   })
 
-  it('omits the auth-gated Scan link', async () => {
-    // The footer has no room to explain a sign-in prompt, so `auth` items stay out —
-    // `publicNavItems()` filters them, and this pins that the footer honours it.
-    const wrapper = await mountFooter()
-    expect(wrapper.findAll('a[href="/scan"]')).toHaveLength(0)
-  })
-
   it('keeps the API reference in Project, exactly once', async () => {
     // `/docs` is a bare top-bar link, not a menu root, so deriving Product must not pull it
     // up out of the Project column beside GitHub and Terms.

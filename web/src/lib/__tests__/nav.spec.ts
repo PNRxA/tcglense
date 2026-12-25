@@ -255,7 +255,7 @@ describe('publicNavItems', () => {
   it('is account-free and excludes the bare API link', () => {
     const landings = publicNavItems().map((item) => item.landing)
     expect(publicNavItems().every((item) => !item.auth)).toBe(true)
-    expect(landings).not.toContain('/scan')
+    expect(landings).toContain('/scan')
     // /docs is a `kind: 'link'` root, so it stays in the footer's Project column.
     expect(landings).not.toContain('/docs')
     expect(landings).toContain('/decks')
@@ -326,6 +326,7 @@ describe('the menu roots', () => {
       'decks',
       'binders',
       'wishlist',
+      'scan',
       'tools',
     ])
   })

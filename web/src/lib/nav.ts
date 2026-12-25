@@ -250,7 +250,6 @@ export const NAV: readonly NavRoot[] = [
             label: 'Scan cards',
             icon: ScanLine,
             landing: '/scan',
-            auth: true,
           },
         ],
       },
@@ -461,8 +460,8 @@ export function allNavItems(): NavItem[] {
  * reference already lives in the Project column beside GitHub and Terms — moving it into
  * Product would be a regression dressed as consistency. Rather than special-casing `/docs`,
  * the rule is structural: the Product column lists what the primary menus browse into, and a
- * bare top-bar link is not that. `auth` items (Scan) are filtered out because the footer is
- * the one surface with no room to explain a sign-in prompt.
+ * bare top-bar link is not that. An `auth` item (none today) is filtered out: its link would
+ * bounce to login, and the footer is the one surface with no room to say so.
  */
 export function publicNavItems(): NavItem[] {
   return NAV.flatMap((root) =>
