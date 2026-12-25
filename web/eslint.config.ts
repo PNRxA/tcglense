@@ -19,7 +19,16 @@ export default defineConfigWithVueTs(
 
   // src/lib/api/generated is emitted by the API's ts-rs derives (`cargo test`) and
   // must stay byte-identical to that output, so it's exempt from lint/format.
-  globalIgnores(['**/dist/**', '**/dist-ssr/**', '**/coverage/**', 'src/lib/api/generated/**']),
+  // android/ and ios/ are the Capacitor shell's native projects; dist-app/ is what they package.
+  globalIgnores([
+    '**/dist/**',
+    '**/dist-ssr/**',
+    '**/coverage/**',
+    'src/lib/api/generated/**',
+    'dist-app/**',
+    'android/**',
+    'ios/**',
+  ]),
 
   ...pluginVue.configs['flat/essential'],
   vueTsConfigs.recommended,

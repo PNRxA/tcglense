@@ -76,6 +76,8 @@ export function createSetLineReader(): SetLineReader {
         corePath: `${import.meta.env.BASE_URL}tesseract/core`,
         langPath: `${import.meta.env.BASE_URL}tesseract/lang`,
         workerBlobURL: false,
+        // The packaged app ships the model unpacked (tesseractAssets() says why).
+        gzip: !(import.meta.env.PROD && import.meta.env.MODE === 'app'),
         errorHandler: (err: unknown) => reject(err),
       }).then((created) => {
         // Torn down or written off while it warmed up — dispose it instead of leaking a thread.

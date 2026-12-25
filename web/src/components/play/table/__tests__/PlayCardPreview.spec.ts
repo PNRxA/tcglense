@@ -85,6 +85,17 @@ describe('PlayCardPreview', () => {
     expect(main?.getAttribute('src')).toContain('/cards/a/image?size=large')
   })
 
+  it('tells the mobile app’s back button whether it covers the screen', async () => {
+    const api = mountPreview()
+    const preview = { card: card(), anchor: { left: 10, top: 10, width: 80, height: 112 } }
+    api.preview.value = { ...preview, pinned: false }
+    await nextTick()
+    expect(document.body.querySelector('[data-play-preview="pinned"]')).toBeNull()
+    api.preview.value = { ...preview, pinned: true }
+    await nextTick()
+    expect(document.body.querySelector('[data-play-preview="pinned"]')).not.toBeNull()
+  })
+
   it('renders nothing without a preview', async () => {
     mountPreview()
     await nextTick()
