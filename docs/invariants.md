@@ -1746,7 +1746,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `ListParams::card_condition` (which `resolve_holdings_list` and the grouped set views read),
   never a `q:` leaf. `CollectionRotation.unique_cards` is that list's `total`.
 - **Tests never read the real date**: under `cfg(test)` "today" is a fixed day before the first
-  curated rotation, moved per test with `rotation::test_clock::set_today` (thread-local, so use
+  curated rotation, moved per test with `rotation::test_clock` (`set_last_rotation_day` for "none
+  upcoming", never a literal date, so next year's entry breaks no test; thread-local, so use
   the default single-threaded `#[tokio::test]`).
 - **Next year's rotation**: once Wizards has announced it *and* the provider's `future` flag
   describes it, append an entry to `ROTATIONS` (date, sets, source links), after checking that

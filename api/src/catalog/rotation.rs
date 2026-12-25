@@ -155,6 +155,14 @@ pub(crate) mod test_clock {
         OVERRIDE.set(Some(day.parse().expect("a YYYY-MM-DD date")));
         ClockGuard
     }
+
+    /// [`set_today`] to the day the last curated rotation happens, the first with none upcoming.
+    /// Read off the list, so appending next year's entry breaks no test.
+    #[must_use]
+    pub(crate) fn set_last_rotation_day() -> ClockGuard {
+        let last = super::ROTATIONS.last().expect("a curated rotation");
+        set_today(&last.date())
+    }
 }
 
 /// Whether a card with these legalities leaves Standard at the upcoming rotation. Only
@@ -198,8 +206,11 @@ mod tests {
         let event = upcoming(day("2026-10-12")).expect("announced");
         assert_eq!(event.date(), "2027-01-29");
         assert_eq!(upcoming(day("2027-01-28")), Some(event));
-        assert_eq!(upcoming(day("2027-01-29")), None);
-        assert_eq!(upcoming(day("2027-06-01")), None);
+        assert_ne!(upcoming(day("2027-01-29")), Some(event));
+
+        let last = ROTATIONS.last().unwrap().rotates_on;
+        assert_eq!(upcoming(last), None);
+        assert_eq!(upcoming(last + chrono::Days::new(120)), None);
     }
 
     #[test]
@@ -300,7 +311,7 @@ mod tests {
                 .len()
         };
         assert_eq!(held().await, 1);
-        let _clock = test_clock::set_today("2027-01-29");
+        let _clock = test_clock::set_last_rotation_day();
         assert_eq!(held().await, 0);
     }
 }

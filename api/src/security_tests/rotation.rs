@@ -8,7 +8,7 @@
 use sea_orm::{EntityTrait, IntoActiveModel};
 
 use super::harness::*;
-use crate::catalog::rotation::test_clock::set_today;
+use crate::catalog::rotation::test_clock::set_last_rotation_day;
 use crate::entities::card;
 use crate::entities::prelude::Card;
 use crate::test_support::card_model;
@@ -197,7 +197,7 @@ async fn a_standard_deck_names_what_it_loses_without_losing_its_legality() {
     assert_eq!(ok(&app, copy).await["rotation"], counts);
 
     // On the day: no warning anywhere, and nothing else about the verdict moved.
-    let _clock = set_today(DATE);
+    let _clock = set_last_rotation_day();
     let mut after = ok(&app, get_with_bearer(&legality, &token)).await;
     assert_eq!(after["data"]["rotation"], Value::Null);
     after["data"]["rotation"] = rotation.clone();
@@ -282,7 +282,7 @@ async fn a_collection_counts_and_values_exactly_what_the_filter_lists() {
     assert_eq!(all["total"], 6);
 
     // A cached body can't outlive the date, and the filter then matches nothing.
-    let _clock = set_today(DATE);
+    let _clock = set_last_rotation_day();
     let after = ok(&app, get_with_bearer(ROTATION, &token)).await;
     assert_eq!(after, json!({ "data": null }));
     let list = ok(&app, get_with_bearer(filtered, &token)).await;
