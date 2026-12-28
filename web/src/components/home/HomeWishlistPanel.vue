@@ -3,12 +3,12 @@ import { computed, ref, toRef } from 'vue'
 import { Heart, Layers, ScanLine } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import CardImage from '@/components/cards/CardImage.vue'
+import CardModalLink from '@/components/cards/CardModalLink.vue'
 import HomePanel from '@/components/home/HomePanel.vue'
 import HoldingStatList from '@/components/shared/HoldingStatList.vue'
 import { buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCurrency } from '@/composables/useCurrency'
-import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import {
   useWishlistProductSummaryQuery,
   useWishlistQuery,
@@ -26,7 +26,6 @@ const props = defineProps<{ game: string }>()
 const SHOWN = 6
 const game = toRef(props, 'game')
 const money = useCurrency()
-const { hrefFor, onActivate, warm } = useDetailModalLink()
 
 const cardsQuery = useWishlistSummaryQuery(game)
 const productsQuery = useWishlistProductSummaryQuery(game)
@@ -114,7 +113,7 @@ const recent = computed(() => (listQuery.data.value?.data ?? []).slice(0, SHOWN)
             class="font-heading text-foreground block text-2xl font-bold tracking-tight tabular-nums"
             >{{ cost }}</span
           >
-          to buy it all
+          to buy everything with a price
         </p>
         <p v-else class="text-muted-foreground text-sm">Nothing on it has a price yet.</p>
         <HoldingStatList :items="stats" size="sm" />
@@ -127,14 +126,12 @@ const recent = computed(() => (listQuery.data.value?.data ?? []).slice(0, SHOWN)
             :key="card.id"
             :class="{ 'max-sm:hidden xl:hidden': i >= 4 }"
           >
-            <a
-              :href="hrefFor('card', game, card.id)"
+            <CardModalLink
+              :game="game"
+              :id="card.id"
               :title="card.name"
               :aria-label="card.name"
               class="focus-visible:ring-ring/50 block rounded-[4.76%_/_3.42%] transition-opacity outline-none hover:opacity-85 focus-visible:ring-3"
-              @click="onActivate($event, 'card', game, card.id)"
-              @pointerenter="warm('card')"
-              @focusin="warm('card')"
             >
               <CardImage
                 :game="game"
@@ -143,7 +140,7 @@ const recent = computed(() => (listQuery.data.value?.data ?? []).slice(0, SHOWN)
                 :has-image="card.has_image"
                 size="small"
               />
-            </a>
+            </CardModalLink>
           </li>
         </ul>
       </template>
