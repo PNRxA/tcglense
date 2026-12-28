@@ -27,7 +27,7 @@ function calendar(sets: [string, string][], drops: [string, string][]): ReleaseC
 }
 
 describe('upcomingReleases', () => {
-  it('lists only what is still ahead, soonest first, up to the limit', () => {
+  it('lists only what is still ahead, soonest first', () => {
     const rows = upcomingReleases(
       calendar(
         [
@@ -41,9 +41,8 @@ describe('upcomingReleases', () => {
       ),
       'mtg',
       today,
-      2,
     )
-    expect(rows.map((row) => row.name)).toEqual(['Set near', 'Set mid'])
+    expect(rows.map((row) => row.name)).toEqual(['Set near', 'Set mid', 'Set far'])
     expect(rows[0]?.to).toBe('/cards/mtg/sets/near')
   })
 
@@ -59,12 +58,29 @@ describe('upcomingReleases', () => {
       ),
       'mtg',
       today,
-      5,
     )
     expect(rows.map((row) => [row.name, row.to])).toEqual([
       ['2 Secret Lair drops', '/releases/mtg'],
       ['Solo', '/cards/mtg/sets/sld?drop=Solo'],
       ['Set far', '/cards/mtg/sets/far'],
     ])
+  })
+
+  it('splits into the sets and the Secret Lair releases, naming every drop', () => {
+    const both = calendar(
+      [
+        ['far', '2027-04-09'],
+        ['slz', '2027-03-15'],
+      ],
+      [
+        ['A', '2027-02-01'],
+        ['B', '2027-02-01'],
+      ],
+    )
+    both.sets[1]!.secret_lair = true
+    const names = (kind: 'sets' | 'secret-lair') =>
+      upcomingReleases(both, 'mtg', today, kind).map((row) => row.name)
+    expect(names('sets')).toEqual(['Set far'])
+    expect(names('secret-lair')).toEqual(['A', 'B', 'Set slz'])
   })
 })

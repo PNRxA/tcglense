@@ -19,6 +19,10 @@ const api = vi.hoisted(() => {
     getReleaseCalendar: read(),
     getDecks: read(),
     getAlerts: read(),
+    getWishlistSummary: read(),
+    getWishlistProductSummary: read(),
+    getWishlist: read(),
+    getBinders: read(),
   }
 })
 vi.mock('@/lib/api', async (original) => ({
@@ -55,6 +59,23 @@ const deck = (id: number) => ({
   color_identity: null,
   commanders: [],
   value_usd: null,
+})
+const wanted = (id: number) => ({
+  card: { id: `w${id}`, name: `Wanted ${id}`, has_image: false },
+  quantity: 1,
+  foil_quantity: 0,
+})
+const binder = (id: number) => ({
+  id,
+  game: 'mtg',
+  name: `Binder ${id}`,
+  color: '#336699',
+  cover_slots: 0,
+  linked: false,
+  is_public: false,
+  card_count: 5,
+  value_usd: null,
+  preview: [],
 })
 const alert = (over: object = {}) => ({
   id: 1,
@@ -103,9 +124,20 @@ beforeEach(() => {
     .mockResolvedValue({ from: '2026-01-01', to: '2026-02-01', sets: [], secret_lair_drops: [] })
   api.getDecks.mockReset().mockResolvedValue({ data: [1, 2, 3, 4].map(deck) })
   api.getAlerts.mockReset().mockResolvedValue({ data: [] })
+  api.getWishlistSummary.mockReset().mockResolvedValue({
+    unique_cards: 7,
+    total_cards: 9,
+    total_value_usd: '40.00',
+    bulk_value_usd: '0.00',
+  })
+  api.getWishlistProductSummary
+    .mockReset()
+    .mockResolvedValue({ unique_products: 1, total_products: 2, total_value_usd: '20.00' })
+  api.getWishlist.mockReset().mockResolvedValue({ data: [1, 2, 3, 4, 5, 6, 7].map(wanted) })
+  api.getBinders.mockReset().mockResolvedValue({ data: [1, 2, 3, 4, 5, 6, 7].map(binder) })
 })
 
-async function mountOverview(token: string | null = 'token') {
+async function mountOverview(token: string | null = 'token', game = 'mtg') {
   const pinia = createPinia()
   setActivePinia(pinia)
   useAuthStore().accessToken = token
@@ -115,7 +147,7 @@ async function mountOverview(token: string | null = 'token') {
   })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const wrapper = mount(HomeOverview, {
-    props: { game: 'mtg' },
+    props: { game },
     global: {
       plugins: [pinia, router, [VueQueryPlugin, { queryClient }]],
       stubs: { PriceChart: PriceChartStub },
@@ -176,12 +208,117 @@ describe('HomeOverview', () => {
     expect(block.text()).toContain('All 4 decks')
   })
 
+  it('costs the wish list, cards and sealed together, and shows its latest cards', async () => {
+    const block = panel(await mountOverview(), 'Your wish list')
+    expect(block.text()).toContain('$60.00')
+    expect(block.get('dl').text()).toMatch(/Cards wanted\s*9.*Sealed wanted\s*2/)
+    expect(hrefs(block)).toEqual([
+      '/wishlist/mtg',
+      ...[1, 2, 3, 4, 5, 6].map((id) => `/cards/mtg/cards/w${id}`),
+    ])
+  })
+
+  it('shows a sealed-only wish list as its figures', async () => {
+    api.getWishlistSummary.mockResolvedValue(NO_CARDS)
+    api.getWishlist.mockResolvedValue({ data: [] })
+    const block = panel(await mountOverview(), 'Your wish list')
+    expect(block.text()).toContain('$20.00')
+    expect(hrefs(block)).toEqual(['/wishlist/mtg'])
+  })
+
+  it('never costs a wish list with one kind missing', async () => {
+    api.getWishlistProductSummary.mockRejectedValueOnce(new Error('down'))
+    const wrapper = await mountOverview()
+    const block = panel(wrapper, 'Your wish list')
+    expect(block.text()).toContain("Couldn't load your wish list.")
+    expect(block.text()).not.toContain('$40.00')
+
+    await block.get('button').trigger('click')
+    await flushPromises()
+    expect(panel(wrapper, 'Your wish list').text()).toContain('$60.00')
+  })
+
+  it('shows the latest binders, and more of them when the row is whole', async () => {
+    const wide = panel(await mountOverview(), 'Your binders')
+    expect(hrefs(wide)).toEqual([
+      '/binders/mtg',
+      ...[1, 2, 3, 4, 5, 6].map((id) => `/binders/mtg/${id}`),
+    ])
+    expect(wide.text()).toContain('All 7 binders')
+    expect(wide.classes()).toContain('xl:col-span-2')
+
+    // Without movers the Secret Lairs sit beside it — unless the game has none.
+    api.getCollectionVisibility.mockResolvedValue({ show_value_chart: true, show_movers: false })
+    const narrow = panel(await mountOverview(), 'Your binders')
+    expect(narrow.findAll('li')).toHaveLength(4)
+    expect(narrow.classes()).not.toContain('xl:col-span-2')
+    const other = await mountOverview('token', 'other')
+    expect(panel(other, 'Your binders').classes()).toContain('xl:col-span-2')
+    expect(titles(other)).not.toContain('Upcoming Secret Lairs')
+  })
+
+  it('splits the calendar into sets and Secret Lairs, off one request', async () => {
+    const drop = (n: number) => ({
+      slug: `d${n}`,
+      title: `Drop ${n}`,
+      set_code: 'sld',
+      released_at: '2099-02-01',
+      sale: null,
+      products: [],
+    })
+    api.getReleaseCalendar.mockResolvedValue({
+      from: '2099-01-01',
+      to: '2099-06-30',
+      sets: [
+        {
+          set: { code: 'abc', name: 'Big Set' },
+          released_at: '2099-03-01',
+          secret_lair: false,
+          products: [],
+        },
+      ],
+      secret_lair_drops: [1, 2, 3, 4, 5, 6].map(drop),
+    })
+    const wrapper = await mountOverview()
+    const sets = panel(wrapper, 'Upcoming releases')
+    expect(sets.text()).toContain('Big Set')
+    expect(sets.text()).not.toContain('Drop')
+    const lairs = panel(wrapper, 'Upcoming Secret Lairs')
+    expect(lairs.text()).toContain('Drop 4')
+    expect(lairs.text()).not.toContain('Drop 5')
+    expect(lairs.text()).toContain('2 more Secret Lairs')
+    expect(lairs.text()).not.toContain('Big Set')
+    expect(hrefs(lairs)).toContain('/releases/mtg?type=secret_lair')
+    expect(api.getReleaseCalendar).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers a way to start an empty wish list and binder shelf', async () => {
+    api.getWishlistSummary.mockResolvedValue(NO_CARDS)
+    api.getWishlistProductSummary.mockResolvedValue(NO_PRODUCTS)
+    api.getWishlist.mockResolvedValue({ data: [] })
+    api.getBinders.mockResolvedValue({ data: [] })
+    const wrapper = await mountOverview()
+    expect(hrefs(panel(wrapper, 'Your wish list'))).toEqual([
+      '/wishlist/mtg',
+      '/scan?to=wishlist',
+      '/cards/mtg',
+    ])
+    expect(panel(wrapper, 'Your binders').text()).toContain('No binders yet')
+  })
+
   it('helps a brand-new account start, and asks for no analytics', async () => {
     api.getCollectionSummary.mockResolvedValue(NO_CARDS)
     api.getCollectionProductSummary.mockResolvedValue(NO_PRODUCTS)
     api.getDecks.mockResolvedValue({ data: [] })
     const wrapper = await mountOverview()
-    expect(titles(wrapper)).toEqual(['Start your collection', 'Upcoming releases', 'Your decks'])
+    expect(titles(wrapper)).toEqual([
+      'Start your collection',
+      'Upcoming releases',
+      'Your decks',
+      'Your wish list',
+      'Your binders',
+      'Upcoming Secret Lairs',
+    ])
     expect(hrefs(panel(wrapper, 'Start your collection'))).toEqual([
       '/scan?to=collection',
       '/collection/mtg',
@@ -213,21 +350,34 @@ describe('HomeOverview', () => {
   it('fails one block at a time', async () => {
     api.getDecks.mockRejectedValue(new Error('down'))
     api.getCollectionMovers.mockRejectedValue(new Error('down'))
+    api.getBinders.mockRejectedValue(new Error('down'))
+    api.getWishlist.mockRejectedValue(new Error('down'))
     api.getReleaseCalendar.mockRejectedValue(new Error('down'))
     const wrapper = await mountOverview()
     expect(panel(wrapper, 'Your decks').text()).toContain("Couldn't load your decks.")
+    expect(panel(wrapper, 'Your binders').text()).toContain("Couldn't load your binders.")
+    expect(panel(wrapper, 'Your wish list').text()).toContain("Couldn't load your wish list.")
     expect(panel(wrapper, 'Movers in your collection').text()).toContain("Couldn't load movers.")
     expect(panel(wrapper, 'Upcoming releases').text()).toContain("Couldn't load releases.")
+    expect(panel(wrapper, 'Upcoming Secret Lairs').text()).toContain("Couldn't load Secret Lairs.")
     expect(panel(wrapper, 'Your collection').text()).toContain('$150.00')
   })
 
   it('holds its loading state, and every private read, until the session is back', async () => {
     const wrapper = await mountOverview(null)
-    for (const title of ['Your collection', 'Movers in your collection', 'Your decks']) {
+    for (const title of [
+      'Your collection',
+      'Movers in your collection',
+      'Your decks',
+      'Your wish list',
+      'Your binders',
+    ]) {
       expect(panel(wrapper, title).find('[role="status"]').exists()).toBe(true)
     }
     expect(api.getCollectionSummary).not.toHaveBeenCalled()
     expect(api.getAlerts).not.toHaveBeenCalled()
+    expect(api.getWishlist).not.toHaveBeenCalled()
+    expect(api.getBinders).not.toHaveBeenCalled()
   })
 
   it('respects the hidden chart and movers of the collection page', async () => {
