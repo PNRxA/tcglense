@@ -2,6 +2,7 @@ import { computed, toValue, type MaybeRefOrGetter, type Ref } from 'vue'
 import { useQueryClient, type Query, type QueryKey } from '@tanstack/vue-query'
 import {
   approvePairing,
+  assistPrint,
   cancelPrintJob,
   listPrinters,
   listPrintJobs,
@@ -13,10 +14,14 @@ import {
   printSlip,
   renamePrinter,
   testPrint,
+  transcribePrintRequest,
   unpairPrinter,
   type ApiError,
+  type PrintAssistRequest,
+  type PrintAssistResponse,
   type PrintCardResponse,
   type PrintPreview,
+  type PrintTranscript,
   type Printer,
   type PrinterList,
   type PrintJob,
@@ -225,6 +230,38 @@ export function usePrintSlipMutation() {
       afterQueue(qc, vars.printerId, error),
   }
   return useAuthedMutation<PrintCardResponse, PrintSlipVars>(options)
+}
+
+export interface AssistPrintVars {
+  body: PrintAssistRequest
+  signal?: AbortSignal
+}
+
+/** Ask the print assistant. It queues nothing, so nothing is invalidated; offline it fails at
+ *  once rather than waiting to ask later. */
+export function useAssistPrintMutation() {
+  const options = {
+    networkMode: 'always' as const,
+    mutationFn: (token: string, vars: AssistPrintVars) =>
+      assistPrint(token, vars.body, vars.signal),
+  }
+  return useAuthedMutation<PrintAssistResponse, AssistPrintVars>(options)
+}
+
+export interface TranscribeVars {
+  clip: Blob
+  lifeSessionId?: number
+  signal?: AbortSignal
+}
+
+/** Turn a spoken request into text. */
+export function useTranscribePrintRequestMutation() {
+  const options = {
+    networkMode: 'always' as const,
+    mutationFn: (token: string, vars: TranscribeVars) =>
+      transcribePrintRequest(token, vars.clip, vars.lifeSessionId, vars.signal),
+  }
+  return useAuthedMutation<PrintTranscript, TranscribeVars>(options)
 }
 
 /** Queue the calibration test print on a printer (rendered by the server). */

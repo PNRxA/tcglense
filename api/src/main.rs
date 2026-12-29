@@ -28,6 +28,7 @@ mod oauth;
 mod openapi;
 mod phash;
 mod play;
+mod print_assistant;
 mod printers;
 mod ratelimit;
 mod release_alerts;

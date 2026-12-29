@@ -113,6 +113,8 @@ mod play_sideboard;
 mod play_ws;
 mod precon_stats;
 mod precons;
+mod print_assistant;
+mod print_assistant_voice;
 mod printer_jobs;
 mod printer_print;
 mod printer_slips;

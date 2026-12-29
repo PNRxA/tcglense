@@ -1151,6 +1151,38 @@ rules in `invariants.md` § Thermal printers):
   not something an app acting for the user should change. The MCP printer writes have no preview
   and no carve-out: the preview the SPA shows is the REST preview, and an assistant must show the
   user the card or slip, printer and copies and get a yes, because paper cannot be un-printed.
+- **The print assistant is a tool loop, not one prompt that answers in JSON.** Asking a model
+  for structured output in one shot is cheaper and faster, but it can only name what it already
+  remembers: it invents card ids, misses new sets, and can't know what "the token my commander
+  makes" is. Letting it search the catalog and read the user's decks — the same tools that work
+  well over MCP — is what makes a loose request land. The final answer is still structured:
+  `propose_prints` is a tool whose input the server checks, and a bad one goes back to be
+  corrected.
+- **It proposes and the person prints.** Paper can't be undone, a request can be misheard, and
+  decks and card text are other people's words in the model's context. With no print tool, the
+  worst a confused or manipulated answer can do is show a wrong proposal. The cost is one more
+  tap.
+- **The assistant is session-only.** An API key or an OAuth app has better ways to print, and
+  each call spends the operator's money at Anthropic. Opening it later means wording it in the
+  consent screen.
+- **Its spend caps fail closed, unlike every other limiter here.** The rate limiters protect
+  capacity, so an outage of Redis should not take the site down with it; these protect a bill, and
+  an unreadable budget must be treated as spent. They are fixed windows on UTC days rather than a
+  smooth rate, because "30 a day" should mean 30 and be explainable; without Redis they are per
+  process and start over on a restart. An operator who wants a hard ceiling sets one at the
+  provider too.
+- **`PRINT_ASSISTANT_MODEL` has no default.** Models are retired on their own schedule, and a
+  baked-in id would break (or change the bill) long after anyone looked at it. The speech model
+  does have one, since it affects neither what is looked up nor what is proposed.
+- **What leaves the server.** The request, the seats' names and decks of the life game it was
+  asked from, and whatever the tools look up go to Anthropic; a recording and the names of the
+  tokens those decks make go to ElevenLabs. The dialog says so next to the field. Nothing is
+  logged or stored here. The SDK can log request bodies at `trace` under
+  `anthropic::http::body`, so don't run `RUST_LOG` at that level in production. ElevenLabs'
+  no-retention mode is an enterprise-only option we don't send.
+- **Speech is a separate step from asking.** The transcribe route only answers words; the app
+  shows them in the field and then asks. A mishearing is visible and can be edited, text keeps
+  working when speech is down, and a device can use either half.
 - **Device code flow, not a password or an API key on the device.** The printer has no
   keyboard; typing account credentials onto it is out of the question and a pasted API key
   would be a full-account credential sitting in a cheap device's flash. Instead it shows a

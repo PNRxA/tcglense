@@ -280,28 +280,28 @@ pub struct SlipCatalog {
 }
 
 /// A custom token slip.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CustomSlipRequest {
     /// 1–60 characters (`Beast`, `Copy of Sol Ring`).
     pub name: String,
     /// ≤ 60 characters (`Token Creature — Beast`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub type_line: Option<String>,
     /// Rules text, ≤ 500 characters; a newline starts a paragraph (tabs and other whitespace
     /// become one space). `{T}`-style symbols (a brace body of 1–5 characters, no whitespace)
     /// and parenthesised reminder text print as on a card. Every field takes only characters
     /// the printer's font has (Latin letters and common punctuation).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub text: Option<String>,
     /// ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub power: Option<String>,
     /// ≤ 4 characters, no whitespace inside; send both power and toughness, or neither.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub toughness: Option<String>,
 }
@@ -318,15 +318,16 @@ impl CustomSlipRequest {
     }
 }
 
-/// `POST /api/printers/slips/preview` — exactly one of `helper` or `custom`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+/// `POST /api/printers/slips/preview` — exactly one of `helper` or `custom`. Also what a print
+/// assistant's slip proposal carries, ready to send to `POST /api/printers/{id}/slips`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SlipRequest {
     /// A helper id from `GET /api/printers/slips`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub helper: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub custom: Option<CustomSlipRequest>,
 }

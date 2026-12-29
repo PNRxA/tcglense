@@ -1,4 +1,5 @@
 import { ApiError, type PrintJobStatus } from '@/lib/api'
+import { capitalize } from '@/lib/structuredData'
 import { devicePairingErrorMessage } from '@/lib/devicePairing'
 import { MUTED_CHIP, type StatusChip } from '@/lib/devices'
 
@@ -48,6 +49,29 @@ export function previewErrorMessage(error: unknown): string {
     if (error.status === 401) return 'Your session expired. Sign in again to print.'
   }
   return 'Could not prepare the print preview. Please try again.'
+}
+
+/** Why the print assistant didn't answer (or didn't catch a spoken request). */
+export function assistErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return 'Your session expired. Sign in again to ask.'
+    if (error.status === 404) return 'That game no longer exists. Close this and open it again.'
+    if (error.status === 408) return 'That took too long. Please try again.'
+    // The server's own words: a spent allowance says so and when it comes back, a clip it
+    // couldn't hear says what to do.
+    if ([413, 415, 422, 429, 503].includes(error.status)) {
+      const message = capitalize(error.message)
+      return /[.!?]$/.test(message) ? message : `${message}.`
+    }
+  }
+  return 'Could not reach the assistant. Check your connection and try again.'
+}
+
+/** Whether a failed print request may still have reached the queue (no answer, or a broken
+ *  one), so sending it again could print it twice. */
+export function printMayHaveQueued(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true
+  return error.status === 408 || (error.status >= 500 && error.status !== 503)
 }
 
 /** One generic answer for every unknown/expired/used code (the server doesn't say which). */

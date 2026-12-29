@@ -660,6 +660,30 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   tools exist and a `tcgp_` bearer is a plain 401. Wire contract:
   `docs/api-contracts.md` § *Thermal printers API contract*; rules: `docs/invariants.md`
   § Thermal printers),
+  `PRINT_ASSISTANT_ENABLED` (`false`; turn on the **print assistant** — a plain request ("two
+  treasures", "a random human token") that Claude turns into prints for the user to confirm, from
+  `/printers` and a running life-counter game. **It spends money** at Anthropic on every request.
+  Needs `PRINTERS_ENABLED=true` and the next two, or the API refuses to start),
+  `ANTHROPIC_API_KEY` (secret; from the Claude Console. Set a spend limit there too),
+  `PRINT_ASSISTANT_MODEL` (**required, no default**: a current model id from
+  <https://platform.claude.com/docs/en/about-claude/models/overview>; it must support tool use,
+  prompt caching and the `effort` setting),
+  `PRINT_ASSISTANT_USER_DAILY_LIMIT` (`30`) and `PRINT_ASSISTANT_DAILY_LIMIT` (`500`; requests per
+  UTC day for one account and for the whole deployment. Counted in Redis when `REDIS_URL` is set,
+  so every instance shares them, else per process and from zero after a restart. They hold with
+  `RATE_LIMIT_ENABLED=false`, and when Redis can't answer the assistant refuses rather than spend
+  uncounted; if Redis was unreachable at boot, that lasts until a restart),
+  `ELEVENLABS_API_KEY` (secret; unset = no microphone, typing still works. Set = the assistant also
+  takes a spoken request of up to ten seconds, transcribed by ElevenLabs, which **also costs money
+  per clip**; the key needs only speech-to-text access),
+  `ELEVENLABS_STT_MODEL` (`scribe_v3`),
+  `PRINT_ASSISTANT_VOICE_USER_DAILY_LIMIT` (`30`) and `PRINT_ASSISTANT_VOICE_DAILY_LIMIT` (`500`;
+  the same caps for clips). The API must reach `api.anthropic.com` and `api.elevenlabs.io`. A
+  request is sent to Anthropic and a recording to ElevenLabs (say so in your privacy policy);
+  neither is logged here — so never run `RUST_LOG` at `trace` for `anthropic`, whose SDK then
+  logs request bodies. The microphone needs HTTPS (or localhost) and the `microphone=(self)`
+  `Permissions-Policy` the API and the bundled Caddyfiles send; a proxy of your own must not
+  override it with `microphone=()`),
   `LIFE_DEVICES_ENABLED` (`false`; turn on **life-counter devices** — a small table device with
   a knob, such as the Guition JC3636K718C knob display (round touch screen, turn-only knob)
   running the `PNRxA/tcglense-life-counter-firmware` firmware, paired to an account with a code it shows, which then lists, starts, reads

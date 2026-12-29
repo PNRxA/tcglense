@@ -24,7 +24,8 @@ use crate::handlers::collection::PreconCatalogCache;
 use crate::handlers::precons::stats::PreconStatsCache;
 use crate::handlers::spa::SpaDocuments;
 use crate::handlers::tools::play::registry::PlayRegistry;
-use crate::ratelimit::{AuthRateLimiter, UserRateLimiter};
+use crate::print_assistant::PrintAssistant;
+use crate::ratelimit::{AuthRateLimiter, SpendLimiter, UserRateLimiter};
 
 /// The fixed plaintext whose Argon2 hash backs the login timing-equalizer (see
 /// `dummy_password_hash`). Its value is irrelevant to security — only the cost of
@@ -141,6 +142,12 @@ pub struct AppState {
     /// The SPA document service (`handlers::spa`): the cached shell + render permits, when
     /// the API serves documents (`WEB_ROOT` or `WEB_SHELL_URL`); `None` = it serves none.
     pub spa: Option<Arc<SpaDocuments>>,
+    /// The print assistant's running half (its clients to Claude and, with voice on,
+    /// ElevenLabs, and what bounds them); `None` while `PRINT_ASSISTANT_ENABLED` is off.
+    pub print_assistant: Option<Arc<PrintAssistant>>,
+    /// The spend caps in front of those paid services. Unlike the rate limiters it fails
+    /// closed (see `ratelimit`'s `spend` module).
+    pub spend: Arc<SpendLimiter>,
 }
 
 impl AppState {
@@ -215,7 +222,17 @@ impl AppState {
         // all share the one multiplexed connection.
         let rate_limiters = Arc::new(AuthRateLimiter::new(redis.clone()));
         let user_rate_limiters = Arc::new(UserRateLimiter::new(redis.clone()));
+        let spend = Arc::new(SpendLimiter::new(config.redis_url.is_some(), redis.clone()));
         let analytics_cache = Arc::new(AnalyticsCache::new(redis));
+        // The notification client suits its speech calls too: no redirects (they carry a key
+        // and a recording) and small requests, with their own timeout.
+        let print_assistant = config
+            .print_assistant
+            .as_ref()
+            .map(|settings| PrintAssistant::from_config(settings, notify_http.clone()))
+            .transpose()
+            .map_err(AppError::Internal)?
+            .map(Arc::new);
         let spa = SpaDocuments::from_config(&config, crate::db::pool_max_connections(&db));
         let config_ref = Arc::new(config);
         Ok(Self {
@@ -248,6 +265,8 @@ impl AppState {
             // closes it while the boot migrations run.
             migrations_complete: Arc::new(AtomicBool::new(true)),
             spa,
+            print_assistant,
+            spend,
         })
     }
 

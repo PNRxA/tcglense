@@ -102,6 +102,7 @@ fn read_only_message(via: CredentialKind) -> &'static str {
             "This API key is read-only, so nothing was changed. To make changes, connect \
              with a read_write API key."
         }
+        CredentialKind::InApp => "This assistant can only look things up; nothing was changed.",
     }
 }
 
@@ -358,17 +359,18 @@ static WRITE_TOOL_ARGUMENTS: LazyLock<HashMap<String, BTreeSet<String>>> = LazyL
     tool_list()
         .into_iter()
         .filter(|tool| is_write_tool(&tool.name))
-        .map(|tool| {
-            let properties = tool
-                .input_schema
-                .get("properties")
-                .and_then(|p| p.as_object())
-                .map(|p| p.keys().cloned().collect())
-                .unwrap_or_default();
-            (tool.name.to_string(), properties)
-        })
+        .map(|tool| (tool.name.to_string(), declared_arguments(&tool)))
         .collect()
 });
+
+/// The argument names a tool's advertised schema declares (its top-level `properties`).
+pub(crate) fn declared_arguments(tool: &Tool) -> BTreeSet<String> {
+    tool.input_schema
+        .get("properties")
+        .and_then(|p| p.as_object())
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default()
+}
 
 /// The guard against a write that was never meant to happen: a **write** tool's call whose
 /// arguments carry a key its input schema does not declare — `preview` on a tool that has no
@@ -467,6 +469,20 @@ impl TcgLenseMcp {
         })
     }
 
+    /// [`context`](Self::context) for a call with these `arguments`: the deck seal refuses one
+    /// naming a deck in play against the caller's assistant here, before the tool reads or
+    /// writes anything (`mcp::seal`). Shared by the dispatch and the print assistant's own
+    /// tools (`crate::print_assistant`), so both hold the one check.
+    pub(crate) async fn sealed_context<'a>(
+        &'a self,
+        principal: &'a McpPrincipal,
+        arguments: Option<&JsonObject>,
+    ) -> Result<ToolContext<'a>, ToolFailure> {
+        let ctx = self.context(principal).await?;
+        ctx.seal.check_arguments(arguments)?;
+        Ok(ctx)
+    }
+
     /// [`context`](Self::context) for the resource handlers, whose failure is a JSON-RPC error.
     async fn resource_context<'a>(
         &'a self,
@@ -477,7 +493,9 @@ impl TcgLenseMcp {
             .map_err(|ToolFailure(message)| ErrorData::internal_error(message, None))
     }
 
-    async fn dispatch(
+    /// Run one tool call. Besides the endpoint, the print assistant calls this in-process for
+    /// its allowlisted read tools (as a read-only [`CredentialKind::InApp`] principal).
+    pub(crate) async fn dispatch(
         &self,
         request: CallToolRequestParams,
         principal: &McpPrincipal,
@@ -500,15 +518,13 @@ impl TcgLenseMcp {
             return Ok(failure(message));
         }
 
-        // The deck seal: a call naming a deck in play against the caller's assistant is
-        // refused here, before the tool reads or writes anything (`mcp::seal`).
-        let ctx = match self.context(principal).await {
+        let ctx = match self
+            .sealed_context(principal, request.arguments.as_ref())
+            .await
+        {
             Ok(ctx) => ctx,
             Err(ToolFailure(message)) => return Ok(failure(message)),
         };
-        if let Err(ToolFailure(message)) = ctx.seal.check_arguments(request.arguments.as_ref()) {
-            return Ok(failure(message));
-        }
         let arguments = request.arguments;
         match name {
             // The card catalog.

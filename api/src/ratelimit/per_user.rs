@@ -690,6 +690,9 @@ mod tests {
             "/api/printers/slips",
             "/api/printers/slips/preview",
             "/api/printers/slips/slips",
+            // The print assistant: its own spend caps bound it (`ratelimit::spend`).
+            "/api/printers/assist",
+            "/api/printers/assist/transcribe",
         ] {
             assert_eq!(
                 UserRoute::from_path(general),

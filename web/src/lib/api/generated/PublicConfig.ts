@@ -89,4 +89,15 @@ life_devices_enabled: boolean,
  * the "send to display" actions; the `/api/card-displays…` routes themselves (404 when
  * off) are the source of truth.
  */
-card_displays_enabled: boolean, };
+card_displays_enabled: boolean, 
+/**
+ * Whether this deployment has the print assistant (`PRINT_ASSISTANT_ENABLED`): a plain
+ * request turned into prints to confirm. Display only — to show or hide its buttons; the
+ * `/api/printers/assist` route itself (404 when off) is the source of truth.
+ */
+print_assistant_enabled: boolean, 
+/**
+ * Whether the print assistant also takes a spoken request (`ELEVENLABS_API_KEY`). Display
+ * only — to show or hide the microphone; never `true` without `print_assistant_enabled`.
+ */
+print_assistant_voice_enabled: boolean, };

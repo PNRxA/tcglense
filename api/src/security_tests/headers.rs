@@ -19,7 +19,7 @@ async fn every_response_carries_browser_security_headers() {
             ),
             (
                 "permissions-policy",
-                "geolocation=(), microphone=(), camera=(self)",
+                "geolocation=(), microphone=(self), camera=(self)",
             ),
         ] {
             assert_eq!(

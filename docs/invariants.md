@@ -3093,6 +3093,53 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   **Never tools**: pairing, renaming and unpairing (session-only), the device protocol, and the
   raw-raster enqueue — a model cannot usefully author bitmap bytes and the user could not confirm
   what they would print.
+- **The print assistant proposes; it never prints.** `api/src/print_assistant/` turns a plain
+  request ("a random human token", "the zombie my commander makes") into 0–5 prints for the user
+  to look over; the SPA queues what they confirm through the ordinary `…/print` and `…/slips`
+  routes. There is no print tool and no write tool in its loop, and adding one breaks the
+  feature's whole safety argument.
+  - *Gate.* On iff `PRINT_ASSISTANT_ENABLED`, resolved once at boot by
+    `print_assistant::settings::resolve`: on without `PRINTERS_ENABLED`, `ANTHROPIC_API_KEY` or
+    `PRINT_ASSISTANT_MODEL`, or with a cap that is not a whole number ≥ 1, **refuses to start**.
+    The model has no default and no model id appears anywhere in the repo (a default would go
+    stale silently); tests use a made-up one. Voice is on iff `ELEVENLABS_API_KEY` is set too.
+    Off = the route is not registered (`/api/printers/assist` then answers `405`, exactly like any
+    other unknown `/api/printers/{segment}`, whose `PATCH`/`DELETE` it matches; `404` with
+    printers off). `/api/config`'s `print_assistant_enabled` / `print_assistant_voice_enabled` are
+    display-only.
+  - *Who.* Both routes are `SessionUser` (a delegated credential is **403** `session_required`)
+    and `INTENTIONALLY_UNDOCUMENTED`, so `oauthConsent.ts` is untouched; a delegated door means
+    revisiting it. The cores (`assist_for`, `voice::transcribe_for`) take no HTTP types.
+  - *Tools.* Exactly `tools::MCP_TOOLS` — a hand-picked list of MCP **read** tools about cards,
+    decks and tags, run in-process through the one `mcp::server::dispatch` (so undeclared
+    arguments, the deck seal and the tools' own rate classes all hold) — plus `get_deck_tokens`,
+    `pick_random_cards` (the server draws, over distinct cards, never the model) and
+    `propose_prints`. Pinned by test to be reads that exist. Nothing about the collection,
+    sharing, alerts or the account. A name off the list is an error result, never dispatched.
+    It works with `MCP_ENABLED` off and changes nothing at `/api/mcp`.
+  - *Proposals are checked, not trusted.* Every `propose_prints` item is resolved to a real card
+    or a slip the renderer can print; one bad item sends the whole call back to the model as an
+    error it can correct. `refusal` and `max_tokens` replies are never acted on, even with a
+    whole-looking tool call in them.
+  - *Bounds.* 6 turns, 8 tool calls a turn, 24 KiB a tool result, 45 s in all, 8 conversations at
+    once per process. A life session is read through `load_session` first (foreign = **404**); its
+    names, like the request, reach the model inside one delimited block they cannot close.
+  - *Spend caps fail closed.* `ratelimit/spend.rs` (per user a minute and a day, and per
+    deployment a day; shared through Redis when it is configured) is charged after the shape
+    checks and **before** any database, model or speech work. It is not `RATE_LIMIT_ENABLED`'s:
+    turning rate limiting off does not turn these off, and a Redis that is configured but can't
+    answer is a **503**, never a free pass. Voice has its own pool. A refused charge spends
+    nothing; a failed upstream call is not refunded.
+  - *Privacy.* Never logged, at any level by our code: the request, the audio, the transcript, the
+    keys, an upstream error's body (status and request id only; the client gets one fixed `503`).
+    No DB connection is held while Claude or ElevenLabs is awaited. The speech client follows no
+    redirects, so the key and the clip go to one host.
+  - *The browser.* `Permissions-Policy: microphone=(self)` is in five places that must agree
+    (`router.rs` + `security_tests/headers.rs`, and the four `deploy/*.Caddyfile`s).
+    `useVoiceRecorder` asks for the microphone only from the click, stops itself at 10 s, and
+    releases every track however the recording ends (stop, cancel, error, close, unmount).
+    `usePrintProposals` queues one print at a time and never sends one twice: a print whose
+    request got no clear answer is `unsure` and is left alone, not retried.
 
 ## Life-counter devices
 

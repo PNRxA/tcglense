@@ -2,6 +2,8 @@ use std::{env, net::IpAddr, path::PathBuf};
 
 use url::{Host, Url};
 
+use crate::print_assistant::settings::{self, PrintAssistantConfig};
+
 /// Application configuration, sourced from environment variables.
 ///
 /// `Debug` is implemented manually so the signing secret is never printed.
@@ -229,6 +231,12 @@ pub struct Config {
     /// registered (they 404) and a `tcge_` device token is a plain `401` everywhere (it is
     /// anyway, everywhere but those routes). **Not** a secret.
     pub card_displays_enabled: bool,
+    /// The **print assistant** (`PRINT_ASSISTANT_ENABLED` with `ANTHROPIC_API_KEY` and
+    /// `PRINT_ASSISTANT_MODEL`, see [`crate::print_assistant`]): a plain request ("two
+    /// treasures") turned by Claude into prints to confirm, and with `ELEVENLABS_API_KEY` a
+    /// spoken one. `None` (the default) = off: none of its routes are registered. Both keys
+    /// are **secret**, redacted by the struct's own `Debug`.
+    pub print_assistant: Option<PrintAssistantConfig>,
     /// Version tag stamped on built fingerprints and used to load the match index.
     /// Bump it to invalidate every stored fingerprint and force a rebuild when the hash
     /// algorithm changes (it also cache-busts the client). Default `1`.
@@ -377,6 +385,8 @@ impl std::fmt::Debug for Config {
             .field("printers_enabled", &self.printers_enabled)
             .field("life_devices_enabled", &self.life_devices_enabled)
             .field("card_displays_enabled", &self.card_displays_enabled)
+            // Its own `Debug` redacts the two API keys.
+            .field("print_assistant", &self.print_assistant)
             .field("fingerprint_algo_version", &self.fingerprint_algo_version)
             .field("fingerprint_top_k", &self.fingerprint_top_k)
             .field("fingerprint_max_distance", &self.fingerprint_max_distance)
@@ -1074,6 +1084,21 @@ impl Config {
         let life_devices_enabled = env_bool("LIFE_DEVICES_ENABLED", false);
         // Card displays: opt-in the same way.
         let card_displays_enabled = env_bool("CARD_DISPLAYS_ENABLED", false);
+        // The print assistant: opt-in, and on only when complete (fail the boot otherwise).
+        let print_assistant = settings::resolve(settings::RawSettings {
+            enabled: env_bool("PRINT_ASSISTANT_ENABLED", false),
+            printers_enabled,
+            anthropic_api_key: env_trimmed("ANTHROPIC_API_KEY").as_deref(),
+            model: env_trimmed("PRINT_ASSISTANT_MODEL").as_deref(),
+            user_daily_limit: env_trimmed("PRINT_ASSISTANT_USER_DAILY_LIMIT").as_deref(),
+            daily_limit: env_trimmed("PRINT_ASSISTANT_DAILY_LIMIT").as_deref(),
+            elevenlabs_api_key: env_trimmed("ELEVENLABS_API_KEY").as_deref(),
+            stt_model: env_trimmed("ELEVENLABS_STT_MODEL").as_deref(),
+            voice_user_daily_limit: env_trimmed("PRINT_ASSISTANT_VOICE_USER_DAILY_LIMIT")
+                .as_deref(),
+            voice_daily_limit: env_trimmed("PRINT_ASSISTANT_VOICE_DAILY_LIMIT").as_deref(),
+        })
+        .unwrap_or_else(|message| panic!("{message}"));
         let fingerprint_algo_version = env_parse::<i32>("FINGERPRINT_ALGO_VERSION").unwrap_or(1);
         let fingerprint_top_k = env_parse::<u32>("FINGERPRINT_TOP_K")
             .filter(|k| *k > 0)
@@ -1169,6 +1194,7 @@ impl Config {
             printers_enabled,
             life_devices_enabled,
             card_displays_enabled,
+            print_assistant,
             fingerprint_algo_version,
             fingerprint_top_k,
             fingerprint_max_distance,

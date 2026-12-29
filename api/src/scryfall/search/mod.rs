@@ -150,6 +150,21 @@ pub fn parse_query(input: &str, dialect: Dialect) -> Result<ParsedQuery, SearchE
     })
 }
 
+/// The bare words and quoted phrases of a query — the terms that match a card's **name**
+/// (`human` finds every card *called* something with "human"; `t:human` the Humans). A filter
+/// (`t:`, `name:`) and an exact name (`!"Sol Ring"`) are not bare. For a caller that must not
+/// let a name match pass for a type, like the print assistant's random draw.
+pub(crate) fn bare_name_terms(input: &str) -> Result<Vec<String>, SearchError> {
+    let (tokens, _) = extract_directives(lex(input)?)?;
+    Ok(tokens
+        .into_iter()
+        .filter_map(|token| match token {
+            Token::Word(term) | Token::Phrase(term) => Some(term),
+            _ => None,
+        })
+        .collect())
+}
+
 /// The result-shaping directives extracted from a query.
 #[derive(Default)]
 struct Directives {

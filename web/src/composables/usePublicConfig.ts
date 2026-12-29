@@ -77,3 +77,19 @@ export function useCardDisplaysEnabled() {
   const query = usePublicConfigQuery()
   return computed(() => query.data.value?.card_displays_enabled === true)
 }
+
+/**
+ * Whether this deployment has the print assistant (`print_assistant_enabled`). Same semantics
+ * as `usePrintersEnabled`: `false` until the config answers, and on a failed or older
+ * (field-less) config — so its button never shows on a server that would 404 it.
+ */
+export function usePrintAssistantEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.print_assistant_enabled === true)
+}
+
+/** Whether the print assistant also takes a spoken request (`print_assistant_voice_enabled`). */
+export function usePrintAssistantVoiceEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.print_assistant_voice_enabled === true)
+}

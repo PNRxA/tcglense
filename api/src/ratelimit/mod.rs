@@ -56,10 +56,12 @@ use std::{
 mod backend;
 mod per_ip;
 mod per_user;
+mod spend;
 
 pub use backend::{AuthRateLimiter, UserRateLimiter, connect_redis};
 pub use per_ip::rate_limit;
 pub use per_user::user_rate_limit;
+pub use spend::{SpendCap, SpendCaps, SpendLimiter, SpendPool, SpendRefusal};
 // The in-process charge the MCP analysis and add-to-collection tools make (see above).
 pub(crate) use per_user::{StricterClass, charge_user_class};
 

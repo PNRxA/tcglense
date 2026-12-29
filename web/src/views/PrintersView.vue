@@ -2,6 +2,7 @@
 import { Printer } from '@lucide/vue'
 import DevicesPage from '@/components/devices/DevicesPage.vue'
 import PairingHelp from '@/components/printers/PairingHelp.vue'
+import PrintAssistantButton from '@/components/printers/PrintAssistantButton.vue'
 import PrinterCard from '@/components/printers/PrinterCard.vue'
 import PrintersDisabledNotice from '@/components/printers/PrintersDisabledNotice.vue'
 import SlipPicker from '@/components/printers/SlipPicker.vue'
@@ -33,6 +34,7 @@ const { query, printers, printersEnabled } = usePrinters({ poll: true })
     </template>
     <template #disabled><PrintersDisabledNotice /></template>
     <template #help><PairingHelp /></template>
+    <PrintAssistantButton class="xl:col-span-full" />
     <SlipPicker class="xl:col-span-full" />
     <PrinterCard v-for="printer in printers" :key="printer.id" :printer="printer" />
   </DevicesPage>
