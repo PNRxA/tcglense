@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     entities::card,
     error::AppError,
-    handlers::{catalog::CardFilter, decks::identity_key},
+    handlers::{catalog::CardFilter, decks::identity_key, shared::CardResponse},
     mcp::tools::{
         MAX_SEARCH_SYNTAX_CHARS, ToolFailure, check_len, check_range, input_schema, read_only,
         trimmed,
@@ -23,13 +23,15 @@ use crate::{
     state::AppState,
 };
 
+use super::row::CardRow;
+
 pub(super) const NAME: &str = "pick_random_cards";
 const MAX_COUNT: u8 = 5;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub(super) struct Input {
-    /// search_cards' filter syntax, with a key on every term: `t:token t:human`,
+    /// find_cards' filter syntax, with a key on every term: `t:token t:human`,
     /// `t:goblin -t:token`, `t:token c:g pow>=4`. A bare word is refused: it would match names.
     #[schemars(length(min = 1, max = MAX_SEARCH_SYNTAX_CHARS))]
     filter: String,
@@ -42,20 +44,9 @@ pub(super) struct Input {
 #[derive(Debug, Serialize)]
 pub(super) struct Output {
     /// Fewer than asked for when the filter matches fewer.
-    pub(super) cards: Vec<Picked>,
+    pub(super) cards: Vec<CardRow>,
     /// How many different cards the draw was from.
     pub(super) drawn_from: usize,
-}
-
-#[derive(Debug, Serialize)]
-pub(super) struct Picked {
-    pub(super) card_id: String,
-    pub(super) name: String,
-    type_line: Option<String>,
-    set_code: String,
-    collector_number: String,
-    power: Option<String>,
-    toughness: Option<String>,
 }
 
 pub(super) fn tool() -> Tool {
@@ -118,15 +109,7 @@ pub(super) async fn run(state: &AppState, game: &str, input: Input) -> Result<Ou
             .one(&state.db)
             .await
             .map_err(AppError::from)?;
-        cards.extend(printing.map(|card| Picked {
-            card_id: card.external_id,
-            name: card.name,
-            type_line: card.type_line,
-            set_code: card.set_code,
-            collector_number: card.collector_number,
-            power: card.power,
-            toughness: card.toughness,
-        }));
+        cards.extend(printing.map(|card| CardResponse::from(card).into()));
     }
     Ok(Output { cards, drawn_from })
 }

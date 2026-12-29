@@ -1,9 +1,10 @@
 //! What the model may call. An allowlist of the MCP server's **read** tools, with their own
 //! definitions and through the server's own dispatch (its argument parsing, its deck seal, its
-//! rate classes), run in-process as a principal that can never write; and three tools of our
+//! rate classes), run in-process as a principal that can never write; and four tools of our
 //! own:
 //!
-//! * [`deck_tokens`] — the tokens one of the caller's decks makes;
+//! * [`find`] — the catalog search, whose rows ([`row`]) tell same-named tokens apart;
+//! * [`deck_tokens`] — the tokens one of the caller's decks, or one card, makes;
 //! * [`random`] — a random draw, made by the server;
 //! * [`propose`] — the prints to offer, which ends the conversation.
 //!
@@ -11,8 +12,10 @@
 //! endpoint: nothing here changes data, prints, or reads the collection.
 
 mod deck_tokens;
+mod find;
 mod propose;
 mod random;
+mod row;
 
 use std::collections::BTreeSet;
 
@@ -36,10 +39,12 @@ use crate::{
 
 use super::AssistAnswer;
 
+/// The one tool that still runs when a conversation has used up its lookups.
+pub(super) const PROPOSE: &str = propose::NAME;
+
 /// The MCP server's tools the assistant is given. Reads only, and none that reads the
 /// collection, sharing, alerts or the account (pinned by test).
 pub(super) const MCP_TOOLS: &[&str] = &[
-    search::NAME,
     card_detail::NAME,
     printings::NAME,
     decks::LIST_NAME,
@@ -50,7 +55,7 @@ pub(super) const MCP_TOOLS: &[&str] = &[
 ];
 
 /// Most bytes of one tool result: a decklist or a page of a search, not a whole set.
-const MAX_RESULT_BYTES: usize = 24 * 1024;
+pub(super) const MAX_RESULT_BYTES: usize = 24 * 1024;
 const CUT_NOTE: &str = "\n… (cut here: ask for less, or narrow the search)";
 
 /// What a tool call came to.
@@ -77,7 +82,12 @@ fn offered() -> Vec<Tool> {
     crate::mcp::server::tool_list()
         .into_iter()
         .filter(|tool| MCP_TOOLS.contains(&tool.name.as_ref()))
-        .chain([deck_tokens::tool(), random::tool(), propose::tool()])
+        .chain([
+            find::tool(),
+            deck_tokens::tool(),
+            random::tool(),
+            propose::tool(),
+        ])
         .collect()
 }
 
@@ -100,11 +110,17 @@ impl Toolbox {
         offered()
             .into_iter()
             .map(|tool| {
-                let schema = Value::Object((*tool.input_schema).clone());
-                let schema = ToolInputSchema::try_from(schema)
+                // The shared tools' texts send their reader to the search this one stands in for.
+                let ours = |text: &str| text.replace(search::NAME, find::NAME);
+                let schema = ours(&Value::Object((*tool.input_schema).clone()).to_string());
+                let schema = serde_json::from_str::<Value>(&schema)
+                    .map_err(|err| err.to_string())
+                    .and_then(|schema| {
+                        ToolInputSchema::try_from(schema).map_err(|err| err.to_string())
+                    })
                     .map_err(|err| AppError::Internal(format!("tool schema: {err}")))?;
                 let definition = ModelTool::new(tool.name.to_string(), schema)
-                    .description(tool.description.unwrap_or_default().to_string());
+                    .description(ours(&tool.description.unwrap_or_default()));
                 Ok(definition.into())
             })
             .collect()
@@ -129,6 +145,13 @@ impl Toolbox {
                 Ok(input) => propose::run(&self.state, &self.game, input)
                     .await
                     .map(Outcome::Proposed),
+                Err(failure) => Err(failure),
+            }
+        } else if name == find::NAME {
+            match parse(arguments) {
+                Ok(input) => find::run(&self.state, &self.game, input)
+                    .await
+                    .and_then(result),
                 Err(failure) => Err(failure),
             }
         } else if name == random::NAME {
@@ -214,7 +237,7 @@ fn undeclared(arguments: &JsonObject, declared: &BTreeSet<String>) -> Option<Str
 /// `text` cut to [`MAX_RESULT_BYTES`] on a character boundary, saying so.
 fn bounded(mut text: String) -> String {
     if text.len() > MAX_RESULT_BYTES {
-        let mut end = MAX_RESULT_BYTES;
+        let mut end = MAX_RESULT_BYTES - CUT_NOTE.len();
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -236,12 +259,12 @@ mod tests {
             assert!(list.iter().any(|tool| tool.name == *name), "{name}");
             assert!(!is_write_tool(name), "{name} writes");
         }
-        assert_eq!(offered().len(), MCP_TOOLS.len() + 3);
+        assert_eq!(offered().len(), MCP_TOOLS.len() + 4);
     }
 
     #[test]
     fn our_own_tool_names_are_not_mcp_tools() {
-        for name in [deck_tokens::NAME, random::NAME, propose::NAME] {
+        for name in [find::NAME, deck_tokens::NAME, random::NAME, propose::NAME] {
             assert!(tool_list().iter().all(|tool| tool.name != name), "{name}");
         }
     }
@@ -250,7 +273,7 @@ mod tests {
     fn a_long_result_is_cut_on_a_character_and_says_so() {
         let text = "é".repeat(MAX_RESULT_BYTES);
         let cut = bounded(text);
-        assert!(cut.len() <= MAX_RESULT_BYTES + CUT_NOTE.len());
+        assert!(cut.len() <= MAX_RESULT_BYTES);
         assert!(cut.ends_with(CUT_NOTE));
         assert_eq!(bounded("short".to_string()), "short");
     }

@@ -90,8 +90,9 @@ rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs"
 ab_glyph = "0.2.33"
 # Anthropic's official Rust SDK: the print assistant's model client (`print_assistant/client.rs`).
 # `rustls-no-provider` rather than the default features: TLS then uses the one process-wide
-# aws-lc-rs provider `main.rs` installs, and the SDK's own provider choice, agents API and
-# request logging stay out of the build.
+# aws-lc-rs provider `main.rs` installs, and the SDK's own provider choice and agents
+# API stay out of the build. Its tracing events, request bodies at `trace` included, are still
+# compiled in: see `RUST_LOG` in docs/operations.md.
 anthropic = { version = "0.5.0", default-features = false, features = ["rustls-no-provider"] }
 
 [dev-dependencies]

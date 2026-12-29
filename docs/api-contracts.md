@@ -3355,13 +3355,14 @@ per-user General bucket plus their own spend caps. Registered only with `PRINT_A
 | Method & path | Body | Returns |
 |---------------|------|---------|
 | `POST /api/printers/assist` | `PrintAssistRequest { request, game?, life_session_id? }` — `request` 1–500 characters after trimming (`422`); `game` default `mtg`; `life_session_id` one of the caller's life-counter games (another's or unknown: `404`), whose seats' decks say what "my commander" is | `PrintAssistResponse { message, proposals }` — `message` a sentence for the person; `proposals` 0–5 of `{ kind: "card", card: Card, copies }` or `{ kind: "slip", slip: SlipRequest, title, copies }`, `copies` 1–10, each ready for the print route it names. No proposal is a normal answer (the `message` says why). Takes a few seconds, at most about 45 |
-| `POST /api/printers/assist/transcribe?life_session_id=` | the clip itself, `Content-Type` `audio/webm`, `audio/mp4`, `audio/ogg` or `audio/wav` (codec parameters ignored), or `audio/pcm` for raw 16 kHz mono signed 16-bit little-endian samples; anything else `415`, over 512 KiB `413`, empty or shorter than a tenth of a second (PCM) `422` | `PrintTranscript { text }` — the words, ≤ 500 characters, to show and then send to `/assist`; `422` when none were heard. `life_session_id` lets it listen for the names of the tokens that game's decks make |
+| `POST /api/printers/assist/transcribe?game=&life_session_id=` | the clip itself, `Content-Type` `audio/webm`, `audio/mp4`, `audio/ogg` or `audio/wav` (codec parameters ignored), or `audio/pcm` for raw 16 kHz mono signed 16-bit little-endian samples; anything else `415`, over 512 KiB `413`, a WebM, MP4 or Ogg clip over 256 KiB `422`, empty or shorter than a tenth of a second (PCM) `422` | `PrintTranscript { text }` — the words, ≤ 500 characters, to show and then send to `/assist`; `422` when none were heard. Both parameters are optional: `game` defaults to `mtg`, and an unknown game, or a life session that isn't the caller's in that game, is `404`. `life_session_id` lets it listen for the names of the tokens that game's decks make |
 
 `429` with `Retry-After` when a cap is used up — 5 a minute and
 `PRINT_ASSISTANT[_VOICE]_USER_DAILY_LIMIT` a UTC day per account,
 `PRINT_ASSISTANT[_VOICE]_DAILY_LIMIT` a day for the whole deployment, counted separately for the two
 routes — with a message fit to show. `503` when the service behind it, or the count itself, is
-unavailable, or too many requests are being answered at once.
+unavailable, too many requests are being answered at once, or the account already has one
+`/assist` request running.
 
 ### Printing and the queue (API keys, OAuth apps, the SPA)
 

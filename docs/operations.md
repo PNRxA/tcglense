@@ -674,8 +674,9 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   `RATE_LIMIT_ENABLED=false`, and when Redis can't answer the assistant refuses rather than spend
   uncounted; if Redis was unreachable at boot, that lasts until a restart),
   `ELEVENLABS_API_KEY` (secret; unset = no microphone, typing still works. Set = the assistant also
-  takes a spoken request of up to ten seconds, transcribed by ElevenLabs, which **also costs money
-  per clip**; the key needs only speech-to-text access),
+  takes a spoken request, transcribed by ElevenLabs, which **also costs money**, by the clip's
+  length. The app stops recording at ten seconds; the server limits bytes, not seconds (256 KiB
+  compressed, 512 KiB WAV/PCM), so a clip sent by hand can hold minutes. The key needs only speech-to-text access),
   `ELEVENLABS_STT_MODEL` (`scribe_v3`),
   `PRINT_ASSISTANT_VOICE_USER_DAILY_LIMIT` (`30`) and `PRINT_ASSISTANT_VOICE_DAILY_LIMIT` (`500`;
   the same caps for clips). The API must reach `api.anthropic.com` and `api.elevenlabs.io`. A

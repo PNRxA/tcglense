@@ -72,106 +72,128 @@ function focusOnOpen(event: Event) {
 <template>
   <Dialog v-model:open="open">
     <!-- Pinned at the top: the answer grows downward, never moving the field or the
-         microphone from under a finger. -->
+         microphone from under a finger. Only the part above the footer scrolls, so Print and
+         what it prints on stay in view. -->
     <DialogContent
       anchor="top"
-      class="bg-background max-h-[90svh] w-[min(94vw,30rem)] overflow-y-auto rounded-xl border p-4 shadow-xl sm:p-6"
+      class="bg-background flex max-h-[90svh] w-[min(94vw,30rem)] flex-col overflow-hidden rounded-xl border shadow-xl"
       @open-auto-focus="focusOnOpen"
     >
-      <DialogTitle class="flex items-center gap-2 text-lg font-semibold">
-        <WandSparkles class="size-5" /> Ask for a print
-      </DialogTitle>
-      <DialogDescription class="text-muted-foreground mt-1 text-sm">
-        Name a token, a card or a helper like the Monarch. You check it before anything prints.
-      </DialogDescription>
+      <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
+        <DialogTitle class="flex items-center gap-2 text-lg font-semibold">
+          <WandSparkles class="size-5" /> Ask for a print
+        </DialogTitle>
+        <DialogDescription class="text-muted-foreground mt-1 text-sm">
+          Name a token, a card or a helper like the Monarch. You check it before anything prints.
+        </DialogDescription>
 
-      <form class="mt-4 space-y-2" @submit.prevent="assistant.ask">
-        <Label :for="fieldId">What should I print?</Label>
-        <div class="flex gap-2">
-          <Input
-            :id="fieldId"
-            v-model="text"
-            class="h-11 md:h-9"
-            placeholder="A random human token"
-            autocomplete="off"
-            enterkeyhint="search"
-            :maxlength="MAX_ASSIST_REQUEST_CHARS"
-            :readonly="busy"
-          />
-          <Button
-            v-if="canSpeak"
-            type="button"
-            size="icon"
-            class="size-11 shrink-0 aria-disabled:opacity-50 md:size-9"
-            :variant="listening ? 'destructive' : 'outline'"
-            :aria-label="recording === 'idle' ? 'Ask by voice' : 'Stop recording'"
-            :aria-disabled="micBusy"
-            @click="assistant.toggleRecording"
-          >
-            <Mic v-if="recording === 'idle'" class="size-4" />
-            <Square v-else class="size-4" />
-          </Button>
-          <Button type="submit" class="h-11 shrink-0 md:h-9" :disabled="!canAsk">Find</Button>
+        <form class="mt-4 space-y-2" @submit.prevent="assistant.ask">
+          <Label :for="fieldId">What should I print?</Label>
+          <div class="flex gap-2">
+            <Input
+              :id="fieldId"
+              v-model="text"
+              class="h-11 md:h-9"
+              placeholder="A random human token"
+              autocomplete="off"
+              enterkeyhint="search"
+              :maxlength="MAX_ASSIST_REQUEST_CHARS"
+              :readonly="busy"
+            />
+            <Button
+              v-if="canSpeak"
+              type="button"
+              size="icon"
+              class="size-11 shrink-0 aria-disabled:opacity-50 md:size-9"
+              :variant="listening ? 'destructive' : 'outline'"
+              :aria-label="recording === 'idle' ? 'Ask by voice' : 'Stop recording'"
+              :aria-disabled="micBusy"
+              @click="assistant.toggleRecording"
+            >
+              <Mic v-if="recording === 'idle'" class="size-4" />
+              <Square v-else class="size-4" />
+            </Button>
+            <Button type="submit" class="h-11 shrink-0 md:h-9" :disabled="!canAsk">Find</Button>
+          </div>
+          <p class="text-muted-foreground text-xs">
+            <template v-if="lifeSessionId !== undefined">
+              Your request is sent to Anthropic’s Claude, along with this game’s player names and
+              decks and what it looks up.
+              <template v-if="canSpeak">
+                A recording, with the names of tokens those decks make, is sent to ElevenLabs to be
+                written out.
+              </template>
+            </template>
+            <template v-else>
+              Your request is sent to Anthropic’s Claude, along with what it looks up, such as your
+              decks.
+              <template v-if="canSpeak">
+                A recording is sent to ElevenLabs to be written out.
+              </template>
+            </template>
+          </p>
+        </form>
+
+        <!-- Always here, so a screen reader hears it change. -->
+        <div class="mt-3 text-sm" role="status" aria-live="polite">
+          <p v-if="progress" class="text-muted-foreground flex items-center gap-2">
+            <span
+              v-if="listening"
+              class="bg-destructive size-2.5 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <LoaderCircle v-else class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+            {{ progress }}
+          </p>
+          <p v-else-if="answer" class="whitespace-pre-line">{{ answer }}</p>
         </div>
-        <p class="text-muted-foreground text-xs">
-          Your request is sent to Anthropic’s Claude, along with what it looks up, such as your
-          decks.
-          <template v-if="canSpeak">A recording is sent to ElevenLabs to be written out.</template>
-        </p>
-      </form>
+        <p v-if="error" class="text-destructive mt-3 text-sm" role="alert">{{ error }}</p>
 
-      <!-- Always here, so a screen reader hears it change. -->
-      <div class="mt-3 text-sm" role="status" aria-live="polite">
-        <p v-if="progress" class="text-muted-foreground flex items-center gap-2">
-          <span
-            v-if="listening"
-            class="bg-destructive size-2.5 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
-            aria-hidden="true"
+        <ul v-if="items.length > 0" class="mt-2 divide-y" aria-label="Prints to check">
+          <PrintProposalRow
+            v-for="item in items"
+            :key="item.key"
+            v-model:copies="item.copies"
+            :item="item"
+            :game="game"
+            @remove="list.remove(item.key)"
           />
-          <LoaderCircle v-else class="size-4 shrink-0 animate-spin" aria-hidden="true" />
-          {{ progress }}
-        </p>
-        <p v-else-if="answer" class="whitespace-pre-line">{{ answer }}</p>
-      </div>
-      <p v-if="error" class="text-destructive mt-3 text-sm" role="alert">{{ error }}</p>
-
-      <ul v-if="items.length > 0" class="mt-2 divide-y" aria-label="Prints to check">
-        <PrintProposalRow
-          v-for="item in items"
-          :key="item.key"
-          v-model:copies="item.copies"
-          :item="item"
-          :game="game"
-          @remove="list.remove(item.key)"
-        />
-      </ul>
-
-      <div v-if="items.length > 0" class="mt-2 space-y-1.5">
-        <template v-if="printers.length > 1">
-          <Label>Printer</Label>
-          <Select v-model="selectedId" :disabled="printing">
-            <SelectTrigger aria-label="Printer" class="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="p in printers" :key="p.id" :value="String(p.id)">
-                {{ p.name }}{{ p.online ? '' : ' (offline)' }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </template>
-        <p v-if="printer && !printer.online" class="text-muted-foreground text-xs">
-          {{ printer.name }} is offline. A print waits in its queue for 10 minutes, then expires.
-        </p>
+        </ul>
       </div>
 
-      <div class="mt-4 flex justify-end gap-2">
-        <DialogClose :class="buttonVariants({ variant: 'outline' })" type="button">
-          Close
-        </DialogClose>
-        <Button v-if="items.length > 0" type="button" :disabled="!canPrint" @click="list.print">
-          <LoaderCircle v-if="printing" class="size-4 animate-spin" />
-          <PrinterIcon v-else class="size-4" />
-          Print
-        </Button>
+      <div class="shrink-0 border-t px-4 py-3 sm:px-6">
+        <div v-if="items.length > 0" class="mb-3 space-y-1.5">
+          <template v-if="printers.length > 1">
+            <Label>Printer</Label>
+            <Select v-model="selectedId" :disabled="printing">
+              <SelectTrigger aria-label="Printer" class="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="p in printers" :key="p.id" :value="String(p.id)">
+                  {{ p.name }}{{ p.online ? '' : ' (offline)' }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </template>
+          <p v-if="printer && !printer.online" class="text-muted-foreground text-xs">
+            {{ printer.name }} is offline. A print waits in its queue for 10 minutes, then expires.
+          </p>
+        </div>
+
+        <div class="flex justify-end gap-2">
+          <DialogClose :class="buttonVariants({ variant: 'outline' })" type="button">
+            Close
+          </DialogClose>
+          <Button
+            v-if="items.length > 0"
+            type="button"
+            :disabled="!canPrint || busy"
+            @click="list.print"
+          >
+            <LoaderCircle v-if="printing" class="size-4 animate-spin" />
+            <PrinterIcon v-else class="size-4" />
+            Print
+          </Button>
+        </div>
       </div>
     </DialogContent>
   </Dialog>

@@ -19,8 +19,9 @@ use crate::{entities::user, error::AppError, ratelimit::SpendPool, state::AppSta
 use super::{MAX_REQUEST_CHARS, busy, clean, limits, off, resolve_game, seats};
 use audio::AudioFormat;
 
-/// Largest clip accepted: far more than ten seconds of compressed speech, and sixteen
-/// seconds of raw 16 kHz PCM.
+/// Largest body the route reads: sixteen seconds of raw 16 kHz PCM. A compressed clip has a
+/// smaller cap ([`audio::MAX_COMPRESSED_BYTES`]). Bytes, not seconds: the ten-second limit is
+/// the app's own.
 pub const MAX_AUDIO_BYTES: usize = 512 * 1024;
 
 /// One recorded request, as any front door sends it.

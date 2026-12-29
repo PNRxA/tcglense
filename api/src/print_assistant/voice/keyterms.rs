@@ -5,7 +5,10 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    error::AppError, handlers::decks::owned_deck_tokens, printers::slips::HelperSlip,
+    error::AppError,
+    handlers::decks::owned_deck_tokens,
+    printers::slips::HelperSlip,
+    ratelimit::{StricterClass, charge_user_class},
     state::AppState,
 };
 
@@ -31,6 +34,14 @@ pub(super) async fn for_seats(
         .map(|helper| helper.name().to_string())
         .collect();
     for deck_id in decks.into_iter().take(MAX_DECKS) {
+        // The deck page's token read, on its own budget. Used up, the clip is still heard,
+        // with fewer words to listen for.
+        if charge_user_class(state, StricterClass::Analytics, user_id)
+            .await
+            .is_err()
+        {
+            break;
+        }
         match owned_deck_tokens(state, user_id, game, deck_id).await {
             Ok(made) => names.extend(made.tokens.into_iter().map(|token| token.name)),
             // Deleted between the two reads: it has no words to add.

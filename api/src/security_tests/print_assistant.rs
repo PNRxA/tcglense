@@ -6,7 +6,10 @@
 use std::sync::Arc;
 
 use axum::http::header::RETRY_AFTER;
-use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, sea_query::Expr};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
+    sea_query::Expr,
+};
 
 use super::harness::*;
 use super::mcp::{call, structured, token_for, user_with_key};
@@ -14,7 +17,7 @@ use super::mcp_play::open_table;
 use super::printers::{PW, paired_printer};
 use crate::{
     config::Config,
-    entities::{card, prelude::*},
+    entities::{card, deck, prelude::*},
     mcp::seal::IN_PLAY,
     print_assistant::{
         PrintAssistant,
@@ -23,6 +26,7 @@ use crate::{
         voice::SpeechToText,
     },
     ratelimit::SpendLimiter,
+    test_support::card_model,
 };
 
 pub(super) const ASSIST: &str = "/api/printers/assist";
@@ -353,6 +357,119 @@ async fn it_reads_only_the_callers_games_and_decks() {
     ask(&app, &mal, json!({ "request": "deck tokens" })).await;
     let (refusal, is_error) = script.results(2).remove(0);
     assert!(is_error && refusal.contains("deck not found"), "{refusal}");
+}
+
+/// "The token my commander makes": said outright, however many other cards make tokens, and for
+/// a seat with only a commander from that card alone.
+#[tokio::test]
+async fn it_is_told_which_tokens_the_commander_makes() {
+    let (app, script) = assistant_app(Setup::default()).await;
+    let (session, _) = register(&app, "led@example.com", PW).await;
+    let part = |id: &str, name: &str| json!({ "id": id, "name": name, "type_line": format!("Token Creature — {name}") });
+    // 22 makers of a Soldier and of a Zombie, and a commander, last by name, whose Zombie it
+    // is: past both the analysis's 20 listed sources and our own 5.
+    let made_by_all = json!([part("tok-soldier", "Soldier"), part("tok-zombie", "Zombie")]);
+    let mut cards: Vec<card::Model> = (0..22)
+        .map(|n| card::Model {
+            external_id: format!("maker-{n}"),
+            name: format!("Maker {n:02}"),
+            token_parts: Some(made_by_all.to_string()),
+            ..card_model(900_000 + n)
+        })
+        .collect();
+    cards.push(card::Model {
+        external_id: "wilhelt".to_string(),
+        name: "Wilhelt".to_string(),
+        token_parts: Some(json!([part("tok-zombie", "Zombie")]).to_string()),
+        ..card_model(900_100)
+    });
+    cards.push(card::Model {
+        external_id: "tok-zombie".to_string(),
+        name: "Zombie".to_string(),
+        oracle_id: Some("o-zombie".to_string()),
+        power: Some("2".to_string()),
+        toughness: Some("2".to_string()),
+        ..card_model(900_101)
+    });
+    for card in &cards {
+        let row = card.clone().into_active_model();
+        row.insert(&app.state.db).await.unwrap();
+    }
+    let named = json!({ "name": "Dead things", "format": "commander" });
+    let create = json_with_bearer("POST", "/api/decks/mtg", &session, named);
+    let (_, _, deck) = send(&app, create).await;
+    let deck_id = i32::try_from(deck["id"].as_i64().unwrap()).unwrap();
+    let section = |name: &str| {
+        let mut sections = deck["sections"].as_array().unwrap().iter();
+        let section = sections.find(|section| section["name"] == name).unwrap();
+        i32::try_from(section["id"].as_i64().unwrap()).unwrap()
+    };
+    let (command, other) = (
+        section("Commander"),
+        deck["sections"][1]["id"].as_i64().unwrap(),
+    );
+    for card in &cards[..23] {
+        let section_id = match card.name.as_str() {
+            "Wilhelt" => i64::from(command),
+            _ => other,
+        };
+        let uri = format!("/api/decks/mtg/{deck_id}/cards/{}", card.external_id);
+        let body = json!({ "quantity": 1, "foil_quantity": 0, "section_id": section_id });
+        let put = json_with_bearer("PUT", &uri, &session, body);
+        assert_eq!(send(&app, put).await.0, StatusCode::OK);
+    }
+
+    let look = |input: Value| ("get_deck_tokens", input);
+    let answers = async |calls: &[(&str, Value)]| {
+        let turn = script.requests().len();
+        script.push(uses(calls));
+        script.push(says("Found it."));
+        let body = json!({ "request": "the token my commander makes" });
+        assert_eq!(ask(&app, &session, body).await.0, StatusCode::OK);
+        script.results(turn)
+    };
+    let results = answers(&[
+        look(json!({ "deck_id": deck_id })),
+        look(json!({ "card_id": "wilhelt" })),
+        look(json!({ "card_id": "nope" })),
+        look(json!({ "deck_id": deck_id, "card_id": "wilhelt" })),
+        look(json!({})),
+    ])
+    .await;
+    let read = |index: usize| -> Value {
+        assert!(!results[index].1, "{}", results[index].0);
+        serde_json::from_str(&results[index].0).unwrap()
+    };
+    let deck_tokens = read(0);
+    assert_eq!(deck_tokens["commanders"], json!(["Wilhelt"]));
+    // First, though the Soldier is before it by name.
+    let [zombie, soldier] = &deck_tokens["tokens"].as_array().unwrap()[..] else {
+        panic!("{deck_tokens}");
+    };
+    assert_eq!(zombie["name"], "Zombie");
+    assert_eq!(zombie["made_by_commander"], true);
+    assert_eq!(zombie["made_by_count"], 23);
+    assert!(!zombie["made_by"].to_string().contains("Wilhelt"));
+    assert_eq!(soldier["name"], "Soldier");
+    assert!(soldier.get("made_by_commander").is_none());
+
+    let alone = read(1);
+    assert_eq!(alone["tokens"].as_array().unwrap().len(), 1);
+    assert_eq!(alone["tokens"][0]["card"]["card_id"], "tok-zombie");
+    assert!(results[2].1 && results[2].0.contains("not found"));
+    for (refusal, is_error) in &results[3..] {
+        assert!(*is_error && refusal.contains("exactly one"), "{refusal}");
+    }
+
+    // In a format without a command zone, that section leads nothing.
+    Deck::update_many()
+        .col_expr(deck::Column::Format, Expr::value("modern"))
+        .filter(deck::Column::Id.eq(deck_id))
+        .exec(&app.state.db)
+        .await
+        .unwrap();
+    let results = answers(&[look(json!({ "deck_id": deck_id }))]).await;
+    assert!(!results[0].0.contains("commander"), "{}", results[0].0);
 }
 
 /// A deck in play against the user's assistant at the online table is as closed to this one as

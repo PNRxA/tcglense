@@ -3112,17 +3112,27 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
     revisiting it. The cores (`assist_for`, `voice::transcribe_for`) take no HTTP types.
   - *Tools.* Exactly `tools::MCP_TOOLS` — a hand-picked list of MCP **read** tools about cards,
     decks and tags, run in-process through the one `mcp::server::dispatch` (so undeclared
-    arguments, the deck seal and the tools' own rate classes all hold) — plus `get_deck_tokens`,
-    `pick_random_cards` (the server draws, over distinct cards, never the model) and
-    `propose_prints`. Pinned by test to be reads that exist. Nothing about the collection,
+    arguments, the deck seal and the tools' own rate classes all hold) — plus four of its own:
+    `find_cards` (the listing's filter through `filter_cards`, ≤ 30 rows that carry type line,
+    size, colours and short text, so same-named tokens can be told apart; it replaces
+    `search_cards` here, in the shared tools' descriptions too, and the shared MCP row is
+    untouched), `get_deck_tokens` (a deck's tokens, Analytics class, or one card's for a seat with
+    only a commander; `made_by_commander` is judged over every source, before the source lists are
+    cut), `pick_random_cards` (the server draws, over distinct cards, never the model) and
+    `propose_prints`. The shared ones are pinned by test to be reads that exist. Nothing about the collection,
     sharing, alerts or the account. A name off the list is an error result, never dispatched.
     It works with `MCP_ENABLED` off and changes nothing at `/api/mcp`.
   - *Proposals are checked, not trusted.* Every `propose_prints` item is resolved to a real card
     or a slip the renderer can print; one bad item sends the whole call back to the model as an
     error it can correct. `refusal` and `max_tokens` replies are never acted on, even with a
     whole-looking tool call in them.
-  - *Bounds.* 6 turns, 8 tool calls a turn, 24 KiB a tool result, 45 s in all, 8 conversations at
-    once per process. A life session is read through `load_session` first (foreign = **404**); its
+  - *Bounds.* 6 turns, 8 tool calls a turn, 24 KiB a tool result, 96 KiB of them a conversation
+    (every turn re-sends them all, so this is what keeps one counted request near one request's
+    price; past it lookups answer an error and only `propose_prints` runs), 45 s in all, 8
+    conversations at once per process and one per account (a drop guard, taken before the spend
+    charge). A compressed clip is ≤ 256 KiB, WAV/PCM ≤ 512: bytes, not seconds — the ten-second
+    limit is the browser's. The key terms' deck reads charge the Analytics class; with none left
+    the clip is transcribed with fewer terms. A life session is read through `load_session` first (foreign = **404**); its
     names, like the request, reach the model inside one delimited block they cannot close.
   - *Spend caps fail closed.* `ratelimit/spend.rs` (per user a minute and a day, and per
     deployment a day; shared through Redis when it is configured) is charged after the shape

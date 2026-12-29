@@ -16,6 +16,11 @@ pub enum AudioFormat {
 /// 100 ms of [`AudioFormat::Pcm16k`], the shortest clip the service takes.
 const MIN_PCM_BYTES: usize = 16_000 * 2 / 10;
 
+/// Largest WebM, MP4 or Ogg clip. Speech is billed by its length, which a small compressed
+/// file can hide: this is ten seconds at 200 kbit/s, for a browser that ignores the 32 the
+/// recorder asks for.
+pub const MAX_COMPRESSED_BYTES: usize = 256 * 1024;
+
 pub(super) fn nothing_heard() -> AppError {
     AppError::Validation("I didn't catch that. Try again, a little closer to the mic.".to_string())
 }
@@ -60,6 +65,12 @@ impl AudioFormat {
     pub(super) fn check(self, audio: &[u8]) -> Result<(), AppError> {
         if audio.is_empty() {
             return Err(nothing_heard());
+        }
+        if matches!(self, Self::WebM | Self::Mp4 | Self::Ogg) && audio.len() > MAX_COMPRESSED_BYTES
+        {
+            return Err(AppError::Validation(
+                "that recording is too long; keep it to about ten seconds".to_string(),
+            ));
         }
         if self == Self::Pcm16k {
             if !audio.len().is_multiple_of(2) {
@@ -114,5 +125,18 @@ mod tests {
         assert!(AudioFormat::Pcm16k.check(&[0; MIN_PCM_BYTES - 2]).is_err());
         assert!(AudioFormat::Pcm16k.check(&[0; MIN_PCM_BYTES + 1]).is_err());
         assert!(AudioFormat::Pcm16k.check(&[0; MIN_PCM_BYTES]).is_ok());
+    }
+
+    #[test]
+    fn a_compressed_clip_has_the_smaller_cap() {
+        let largest = vec![1; MAX_COMPRESSED_BYTES];
+        let over = vec![1; MAX_COMPRESSED_BYTES + 2];
+        for format in [AudioFormat::WebM, AudioFormat::Mp4, AudioFormat::Ogg] {
+            assert!(format.check(&largest).is_ok(), "{format:?}");
+            assert!(format.check(&over).is_err(), "{format:?}");
+        }
+        for format in [AudioFormat::Wav, AudioFormat::Pcm16k] {
+            assert!(format.check(&over).is_ok(), "{format:?}");
+        }
     }
 }

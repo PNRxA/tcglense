@@ -4,13 +4,22 @@
 
 use std::sync::{Arc, Mutex};
 
-use axum::{extract::State, routing::post};
+use axum::{
+    extract::State,
+    routing::{any, post},
+};
 
 use super::harness::*;
 use super::mcp::user_with_key;
 use super::print_assistant::{ASSIST, ROOMY, Setup, assistant_app, game_with_deck, treasure_deck};
 use super::printers::PW;
-use crate::print_assistant::{settings::DailyLimits, voice::MAX_AUDIO_BYTES};
+use crate::{
+    print_assistant::{
+        settings::DailyLimits,
+        voice::{MAX_AUDIO_BYTES, audio::MAX_COMPRESSED_BYTES},
+    },
+    ratelimit::{StricterClass, charge_user_class},
+};
 
 const TRANSCRIBE: &str = "/api/printers/assist/transcribe";
 
@@ -21,6 +30,8 @@ struct Upstream {
     answer: Arc<Mutex<(StatusCode, String)>>,
     /// Each request's key header and body (lossily, as text).
     seen: Arc<Mutex<Vec<(String, String)>>>,
+    /// Requests to where every answer's `Location` points.
+    redirected: Arc<Mutex<usize>>,
 }
 
 impl Upstream {
@@ -33,9 +44,11 @@ impl Upstream {
             ),
             answer: Arc::new(Mutex::new((StatusCode::OK, String::new()))),
             seen: Arc::default(),
+            redirected: Arc::default(),
         };
         let app = Router::new()
             .route("/v1/speech-to-text", post(Self::handle))
+            .route("/elsewhere", any(Self::elsewhere))
             .with_state(upstream.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         upstream.hears("two treasures");
@@ -52,6 +65,12 @@ impl Upstream {
         upstream.seen.lock().unwrap().push((key, body));
         let (status, answer) = upstream.answer.lock().unwrap().clone();
         (status, [("location", "/elsewhere")], answer)
+    }
+
+    /// Where a followed redirect would land, with a transcript to be taken in by.
+    async fn elsewhere(State(upstream): State<Upstream>) -> &'static str {
+        *upstream.redirected.lock().unwrap() += 1;
+        r#"{"text":"followed"}"#
     }
 
     fn answers(&self, status: StatusCode, body: &str) {
@@ -196,6 +215,11 @@ async fn a_bad_body_is_refused_before_it_is_paid_for() {
         ("audio/pcm", 6_401, StatusCode::UNPROCESSABLE_ENTITY),
         (
             "audio/webm",
+            MAX_COMPRESSED_BYTES + 1,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "audio/webm",
             MAX_AUDIO_BYTES + 1,
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
@@ -257,6 +281,26 @@ async fn a_game_gives_words_to_listen_for_and_must_be_the_callers() {
         .collect();
     assert!(terms.contains(&"Treasure".to_string()), "{terms:?}");
     assert!(terms.contains(&"The Monarch".to_string()), "{terms:?}");
+
+    // Reading a deck's tokens spends the analytics budget, as on the deck page. With none
+    // left the clip is still heard, without that deck's words.
+    let (_, _, me) = send(&app, get_with_bearer("/api/auth/me", &ann)).await;
+    let user_id = i32::try_from(me["user"]["id"].as_i64().unwrap()).unwrap();
+    let analytics = || charge_user_class(&app.state, StricterClass::Analytics, user_id);
+    let mut without = false;
+    // One read is earned back every two seconds, which a stalled run may straddle.
+    for _ in 0..3 {
+        while analytics().await.is_ok() {}
+        assert_eq!(send(&app, speak(&ann)).await.0, StatusCode::OK);
+        let fields = upstream.fields();
+        let listened_for = |term: &str| fields.iter().any(|(_, value)| value == term);
+        assert!(listened_for("The Monarch"), "{fields:?}");
+        without = !listened_for("Treasure");
+        if without {
+            break;
+        }
+    }
+    assert!(without, "the deck was read with no budget left");
 }
 
 #[tokio::test]
@@ -282,9 +326,10 @@ async fn an_upstream_failure_says_only_what_helps() {
             secret,
             StatusCode::SERVICE_UNAVAILABLE,
         ),
-        // A redirect is not followed: the key and the clip go to one host.
+        // A redirect is not followed: the key and the clip go to one host. (A 303, which a
+        // client that follows would repeat as a GET, key and all.)
         (
-            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::SEE_OTHER,
             secret,
             StatusCode::SERVICE_UNAVAILABLE,
         ),
@@ -318,4 +363,5 @@ async fn an_upstream_failure_says_only_what_helps() {
         );
     }
     assert_eq!(upstream.calls(), 8);
+    assert_eq!(*upstream.redirected.lock().unwrap(), 0);
 }

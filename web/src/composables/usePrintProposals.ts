@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { onlineManager } from '@tanstack/vue-query'
 import { ApiError, type PrintProposal } from '@/lib/api'
 import { printErrorMessage, printMayHaveQueued } from '@/lib/printers'
 import {
@@ -13,7 +14,8 @@ import { usePrinterPreferencesStore } from '@/stores/printerPreferences'
 // The print assistant's proposals once they are the user's to confirm: edit the copies, drop
 // one, then queue what is left through the ordinary card and slip prints, one after the other.
 // Paper can't be undone, so nothing is ever sent twice: a sent print is done, and one whose
-// request got no clear answer is left alone rather than retried.
+// request got no clear answer is left alone rather than retried. Nor is anything sent late:
+// offline, a print fails instead of waiting for the connection.
 
 /** `unsure`: no clear answer, so it may be in the queue already. */
 export type ProposalStatus = 'ready' | 'sending' | 'sent' | 'failed' | 'unsure'
@@ -29,8 +31,10 @@ export interface ProposalItem {
 export const UNSURE_MESSAGE =
   'No answer, so it may already be printing. Check the printer’s queue before asking for it again.'
 
+export const OFFLINE_MESSAGE = 'You are offline, so this was not sent. Try again once you are back.'
+
 export function usePrintProposals(game: () => string) {
-  const { printers } = usePrinters()
+  const { printers, query } = usePrinters()
   const prefs = usePrinterPreferencesStore()
   const { device: printer, selectedId } = useDeviceChoice(printers, () => prefs.lastPrinterId)
   const printCard = usePrintCardMutation()
@@ -62,7 +66,7 @@ export function usePrintProposals(game: () => string) {
   }
 
   function send(item: ProposalItem, printerId: number) {
-    const copies = clampCopies(item.copies)
+    const { copies } = item
     return item.proposal.kind === 'card'
       ? printCard.mutateAsync({ printerId, game: game(), cardId: item.proposal.card.id, copies })
       : printSlip.mutateAsync({ printerId, slip: item.proposal.slip, copies })
@@ -79,6 +83,14 @@ export function usePrintProposals(game: () => string) {
       const next = () => items.value.find((item) => waiting(item) && !tried.has(item.key))
       for (let item = next(); item; item = next()) {
         tried.add(item.key)
+        // Checked for each one: the connection can go halfway through the list.
+        if (!onlineManager.isOnline()) {
+          item.status = 'failed'
+          item.error = OFFLINE_MESSAGE
+          break
+        }
+        // Stored, so the row says how many went out (an emptied field sends one).
+        item.copies = clampCopies(item.copies)
         item.status = 'sending'
         item.error = null
         try {
@@ -98,5 +110,21 @@ export function usePrintProposals(game: () => string) {
     }
   }
 
-  return { items, printers, printer, selectedId, printing, canPrint, replace, remove, print }
+  /** Ask again which printers are online. */
+  function refreshPrinters() {
+    void query.refetch()
+  }
+
+  return {
+    items,
+    printers,
+    printer,
+    selectedId,
+    printing,
+    canPrint,
+    replace,
+    remove,
+    print,
+    refreshPrinters,
+  }
 }

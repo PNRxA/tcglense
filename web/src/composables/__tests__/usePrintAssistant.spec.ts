@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, effectScope, nextTick, ref } from 'vue'
+import { onlineManager } from '@tanstack/vue-query'
 import { ApiError, type Card, type PrintAssistResponse, type Printer } from '@/lib/api'
 import type { PrintAssistantContext } from '@/composables/usePrintAssistant'
 
@@ -14,6 +15,7 @@ const calls = vi.hoisted(() => ({
   card: vi.fn<(vars: unknown) => Promise<unknown>>(),
   slip: vi.fn<(vars: unknown) => Promise<unknown>>(),
   remember: vi.fn<(id: number) => void>(),
+  refetchPrinters: vi.fn<() => Promise<unknown>>(),
   recorder: {
     onClip: (_clip: Blob) => {},
     start: vi.fn<() => Promise<void>>(),
@@ -25,7 +27,10 @@ const recorderState = ref('idle')
 const recorderError = ref<string | null>(null)
 
 vi.mock('@/composables/printerQueries', () => ({
-  usePrinters: () => ({ printers: computed(() => printers.value) }),
+  usePrinters: () => ({
+    printers: computed(() => printers.value),
+    query: { refetch: calls.refetchPrinters },
+  }),
   useAssistPrintMutation: () => ({ mutateAsync: calls.assist }),
   useTranscribePrintRequestMutation: () => ({ mutateAsync: calls.transcribe }),
   usePrintCardMutation: () => ({ mutateAsync: calls.card }),
@@ -42,6 +47,7 @@ vi.mock('@/stores/printerPreferences', () => ({
 }))
 
 const { usePrintAssistant } = await import('@/composables/usePrintAssistant')
+const { OFFLINE_MESSAGE, UNSURE_MESSAGE } = await import('@/composables/usePrintProposals')
 
 const ANSWER: PrintAssistResponse = {
   message: 'A Human and the Monarch.',
@@ -80,6 +86,7 @@ beforeEach(() => {
   for (const mock of [calls.assist, calls.transcribe, calls.card, calls.slip, calls.remember]) {
     mock.mockReset()
   }
+  calls.refetchPrinters.mockReset().mockResolvedValue({})
   calls.recorder.start.mockReset()
   calls.recorder.stop.mockReset()
   calls.recorder.cancel.mockReset()
@@ -89,6 +96,8 @@ beforeEach(() => {
   recorderState.value = 'idle'
   recorderError.value = null
 })
+
+afterEach(() => onlineManager.setOnline(true))
 
 describe('usePrintAssistant asking', () => {
   it('asks with the game it is about and queues nothing', async () => {
@@ -298,5 +307,89 @@ describe('usePrintAssistant printing', () => {
     first.resolve({})
     await printing
     expect(calls.slip).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows once, on the next open, how a batch that ended while closed went', async () => {
+    const assistant = await asked()
+    const first = held<unknown>()
+    calls.card.mockReturnValueOnce(first.promise)
+    calls.slip.mockRejectedValueOnce(new ApiError('its queue is full', 422))
+    const printing = assistant.list.print()
+    const reopen = async () => {
+      assistant.open.value = false
+      await nextTick()
+      assistant.open.value = true
+      await nextTick()
+    }
+    assistant.open.value = false
+    await nextTick()
+    first.reject(new TypeError('Failed to fetch'))
+    await printing
+
+    assistant.open.value = true
+    await nextTick()
+    const [card, slip] = assistant.list.items.value
+    expect(card).toMatchObject({ status: 'unsure', error: UNSURE_MESSAGE })
+    expect(slip!.status).toBe('failed')
+    expect(slip!.error).toContain('its queue is full')
+
+    // Seen now, so the open after that is blank.
+    await reopen()
+    expect(assistant.list.items.value).toEqual([])
+    expect(assistant.text.value).toBe('')
+  })
+
+  it('sends nothing offline, then or once back, until Print is pressed again', async () => {
+    const assistant = await asked()
+    onlineManager.setOnline(false)
+    await assistant.list.print()
+    expect(assistant.list.printing.value).toBe(false)
+    expect(assistant.list.items.value.map((item) => item.status)).toEqual(['failed', 'ready'])
+    expect(assistant.list.items.value[0]!.error).toBe(OFFLINE_MESSAGE)
+    onlineManager.setOnline(true)
+    await nextTick()
+    expect(calls.card).not.toHaveBeenCalled()
+    expect(calls.slip).not.toHaveBeenCalled()
+
+    await assistant.list.print()
+    expect(calls.card).toHaveBeenCalledTimes(1)
+    expect(calls.slip).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops when the connection drops mid-send, never resending the one it lost', async () => {
+    const assistant = await asked()
+    calls.card.mockImplementationOnce(async () => {
+      onlineManager.setOnline(false)
+      throw new TypeError('Failed to fetch')
+    })
+    await assistant.list.print()
+    expect(assistant.list.items.value.map((item) => item.status)).toEqual(['unsure', 'failed'])
+    expect(assistant.list.items.value[1]!.error).toBe(OFFLINE_MESSAGE)
+    expect(calls.slip).not.toHaveBeenCalled()
+
+    onlineManager.setOnline(true)
+    await assistant.list.print()
+    expect(calls.card).toHaveBeenCalledTimes(1)
+    expect(calls.slip).toHaveBeenCalledTimes(1)
+  })
+
+  it('says how many copies went out when the field was emptied', async () => {
+    const assistant = await asked()
+    const [card] = assistant.list.items.value
+    // What the number field reports for an empty one.
+    card!.copies = undefined as unknown as number
+    await assistant.list.print()
+    expect(calls.card.mock.calls[0]![0]).toMatchObject({ copies: 1 })
+    expect(card!.copies).toBe(1)
+  })
+
+  it('asks which printers are online on every open', async () => {
+    const assistant = setup()
+    assistant.open.value = false
+    await nextTick()
+    expect(calls.refetchPrinters).not.toHaveBeenCalled()
+    assistant.open.value = true
+    await nextTick()
+    expect(calls.refetchPrinters).toHaveBeenCalledTimes(1)
   })
 })

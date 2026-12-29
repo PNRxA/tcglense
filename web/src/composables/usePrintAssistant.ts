@@ -111,11 +111,22 @@ export function usePrintAssistant(
   }
 
   // Closing lets go of the microphone and of any request; prints being queued carry on (they
-  // were confirmed), so reopening meanwhile shows them rather than a blank form.
+  // were confirmed), so the next open shows how they went, finished or not, rather than a blank
+  // form: nothing else says that one was refused, or may have printed.
+  let unseen = false
   watch(open, (isOpen) => {
     recorder.cancel()
     drop()
-    if (!isOpen || list.printing.value) return
+    if (!isOpen) {
+      unseen = list.printing.value
+      return
+    }
+    // The dialog stays mounted between opens, so nothing else refreshes the printers.
+    list.refreshPrinters()
+    if (unseen) {
+      unseen = false
+      return
+    }
     text.value = ''
     answer.value = null
     requestError.value = null

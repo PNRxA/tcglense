@@ -9,7 +9,7 @@
 //!   can be too.
 //! * [`run_loop`] — the bounded loop over one conversation: turns, deadline, stop reasons.
 //! * [`tools`] — what the model may call: an allowlist of the MCP server's read tools, run
-//!   in-process through its own dispatch, plus three tools of our own.
+//!   in-process through its own dispatch, plus four tools of our own.
 //! * [`prompt`] — the system prompt, and the person's request as delimited data.
 //! * [`seats`] — the life-counter game a request is made from.
 //! * [`client`] — the seam to Claude (a trait, so tests script the replies).
@@ -34,7 +34,11 @@ pub(crate) mod scripted;
 #[cfg(test)]
 mod tests;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use tokio::sync::Semaphore;
 
@@ -73,6 +77,8 @@ pub struct PrintAssistant {
     /// `Some` iff voice is on.
     pub(crate) speech: Option<SpeechToText>,
     permits: Semaphore,
+    /// Who has a request being worked on: one each, so no account can hold every permit.
+    asking: Mutex<HashSet<i32>>,
     deadline: Duration,
 }
 
@@ -100,14 +106,39 @@ impl PrintAssistant {
             model,
             speech,
             permits: Semaphore::new(MAX_CONCURRENT),
+            asking: Mutex::default(),
             deadline: DEADLINE,
         }
+    }
+
+    /// Take `user_id`'s one turn, given back when the guard drops — however the request ends,
+    /// a client that hung up included. `None` while they already have one.
+    fn turn_of(&self, user_id: i32) -> Option<Turn<'_>> {
+        let mut asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only a turn really taken makes a guard: dropping one gives the turn back.
+        asking.insert(user_id).then(|| Turn {
+            asking: &self.asking,
+            user_id,
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn with_deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
         self
+    }
+}
+
+/// One account's running request.
+struct Turn<'a> {
+    asking: &'a Mutex<HashSet<i32>>,
+    user_id: i32,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        asking.remove(&self.user_id);
     }
 }
 
@@ -200,7 +231,8 @@ pub async fn assist_for(
         )));
     }
     let game = resolve_game(request.game.as_deref())?;
-    // A full house costs nobody a request, so the slot comes before the charge.
+    // A refusal here costs nobody a request, so both come before the charge.
+    let _turn = assistant.turn_of(user.id).ok_or_else(busy)?;
     let _permit = assistant.permits.try_acquire().map_err(|_| busy())?;
     limits::charge(state, SpendPool::Assist, user.id, assistant.config.limits).await?;
     let seats = match request.life_session_id {

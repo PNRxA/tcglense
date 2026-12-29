@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import { onlineManager, QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import type { Card, PrintAssistResponse, PublicConfig } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import PrintAssistantButton from '../PrintAssistantButton.vue'
@@ -23,9 +24,18 @@ vi.mock('@/lib/api', async (importOriginal) => ({
   ...api,
 }))
 const canRecord = vi.hoisted(() => ({ value: true }))
+// Stands in for the recorder's state when a test sets it.
+const recording = vi.hoisted(() => ({ state: null as { value: string } | null }))
 vi.mock('@/composables/useVoiceRecorder', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/composables/useVoiceRecorder')>()),
   canRecordVoice: () => canRecord.value,
+  useVoiceRecorder: () => ({
+    state: (recording.state = ref('idle')),
+    error: ref(null),
+    start: vi.fn<() => void>(),
+    stop: vi.fn<() => void>(),
+    cancel: vi.fn<() => void>(),
+  }),
 }))
 
 const ON = {
@@ -104,6 +114,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   wrapper.unmount()
   document.body.innerHTML = ''
 })
@@ -158,6 +169,47 @@ describe('PrintAssistantDialog', () => {
       ['token', 1, { ...(ANSWER.proposals[1] as { slip: object }).slip, copies: 2 }],
     ])
     expect(document.body.textContent).toContain('Sent')
+  })
+
+  it('holds Print while a request is being spoken', async () => {
+    await mounted(PrintAssistantDialog, { open: true })
+    await askFor('a human')
+    const print = button('Print') as HTMLButtonElement
+    expect(print.disabled).toBe(false)
+    recording.state!.value = 'recording'
+    await flushPromises()
+    expect(print.disabled).toBe(true)
+    recording.state!.value = 'idle'
+    await flushPromises()
+    expect(print.disabled).toBe(false)
+  })
+
+  // The connection goes between the check and the send: a paused print would come out later.
+  it.each([
+    ['card', 0, api.printCard],
+    ['slip', 1, api.printSlip],
+  ] as const)('never leaves a %s print waiting for the connection', async (_kind, index, send) => {
+    api.assistPrint.mockResolvedValue({ ...ANSWER, proposals: [ANSWER.proposals[index]!] })
+    send.mockRejectedValue(new TypeError('Failed to fetch'))
+    await mounted(PrintAssistantDialog, { open: true })
+    await askFor('a print')
+    vi.spyOn(onlineManager, 'isOnline').mockReturnValue(false).mockReturnValueOnce(true)
+    button('Print')!.click()
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain('may already be printing')
+    expect(document.body.textContent).not.toContain('Sending')
+    expect((button('Print') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says what else leaves the site when asked from a game', async () => {
+    await mounted(PrintAssistantDialog, { open: true, lifeSessionId: 7 })
+    expect(document.body.textContent).toMatch(/this game’s player names and\s+decks/)
+    expect(document.body.textContent).toContain('names of tokens those decks make')
+    wrapper.unmount()
+    await mounted(PrintAssistantDialog, { open: true })
+    expect(document.body.textContent).not.toContain('player names')
+    expect(document.body.textContent).not.toContain('names of tokens')
   })
 
   it('offers the picker with two printers', async () => {

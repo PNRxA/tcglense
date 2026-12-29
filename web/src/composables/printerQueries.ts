@@ -198,10 +198,12 @@ export interface PrintCardVars {
   copies: number
 }
 
-/** Print a card: the server renders it and queues it on the printer. */
+/** Print a card: the server renders it and queues it on the printer. Offline it fails at once:
+ *  a paused print would come out later, unasked. */
 export function usePrintCardMutation() {
   const qc = useQueryClient()
   const options = {
+    networkMode: 'always' as const,
     mutationFn: (token: string, vars: PrintCardVars) =>
       printCard(token, vars.printerId, {
         game: vars.game,
@@ -220,10 +222,12 @@ export interface PrintSlipVars {
   copies: number
 }
 
-/** Print a helper slip or a custom token: the server renders it and queues it. */
+/** Print a helper slip or a custom token: the server renders it and queues it. Offline it fails
+ *  at once, like the card print. */
 export function usePrintSlipMutation() {
   const qc = useQueryClient()
   const options = {
+    networkMode: 'always' as const,
     mutationFn: (token: string, vars: PrintSlipVars) =>
       printSlip(token, vars.printerId, { ...vars.slip, copies: vars.copies }),
     onSettled: (_d: PrintCardResponse | undefined, error: ApiError | null, vars: PrintSlipVars) =>

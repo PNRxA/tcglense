@@ -1171,6 +1171,14 @@ rules in `invariants.md` § Thermal printers):
   smooth rate, because "30 a day" should mean 30 and be explainable; without Redis they are per
   process and start over on a restart. An operator who wants a hard ceiling sets one at the
   provider too.
+- **A clip's length is bounded by bytes.** Speech is billed by duration, but reading that from
+  WebM, MP4 and Ogg would mean three container parsers over untrusted input. A small cap for the
+  compressed formats and the daily count limit what a hand-made clip can cost, though they don't fix it in seconds; the cap
+  leaves room for a browser that ignores the recorder's bitrate hint.
+- **The assistant has its own card search.** The MCP server's compact rows suit an assistant that
+  shows links and prices; here a dozen tokens called "Bird" must be told apart by size, colours
+  and text, and links are dead weight. A second small tool over the same filter is cheaper than
+  widening every MCP answer.
 - **`PRINT_ASSISTANT_MODEL` has no default.** Models are retired on their own schedule, and a
   baked-in id would break (or change the bill) long after anyone looked at it. The speech model
   does have one, since it affects neither what is looked up nor what is proposed.

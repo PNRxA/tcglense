@@ -16,13 +16,19 @@ use super::{
     AssistAnswer, clean,
     client::AssistantModel,
     prompt,
-    tools::{Outcome, Toolbox},
+    tools::{self, Outcome, Toolbox},
 };
 
 /// Most model calls for one request.
 pub(super) const MAX_TURNS: usize = 6;
 /// Most tool calls run from one reply; the rest are answered with an error.
 const MAX_CALLS_PER_TURN: usize = 8;
+/// Most bytes of tool results in one conversation: a lookup runs only while a whole result
+/// still fits. Every turn sends all of them again, so without this one counted request could
+/// cost what hundreds do.
+pub(super) const MAX_LOOKUP_BYTES: usize = 96 * 1024;
+const LOOKUPS_SPENT: &str = "No more lookups in this conversation: call propose_prints with \
+     what you have, or answer in one short sentence.";
 const MAX_TOKENS: i64 = 8_000;
 /// Longest message shown to the person.
 pub(super) const MAX_MESSAGE_CHARS: usize = 300;
@@ -58,6 +64,7 @@ pub(super) async fn run(
     message: String,
 ) -> Result<AssistAnswer, AppError> {
     let mut params = opening(model_id, toolbox, message)?;
+    let mut looked_up = 0;
     for turn in 1..=MAX_TURNS {
         let reply = model.reply(&params).await.map_err(|_| {
             AppError::ServiceUnavailable(
@@ -85,11 +92,18 @@ pub(super) async fn run(
         }
         let mut results: Vec<ContentBlockParam> = Vec::new();
         for (index, call) in reply.tool_uses().enumerate() {
-            let outcome = if index < MAX_CALLS_PER_TURN {
-                toolbox.call(&call.name, &call.input).await
-            } else {
+            let outcome = if index >= MAX_CALLS_PER_TURN {
                 Outcome::Error("Too many tool calls in one turn; this one was not run.".into())
+            } else if call.name != tools::PROPOSE
+                && looked_up + tools::MAX_RESULT_BYTES > MAX_LOOKUP_BYTES
+            {
+                Outcome::Error(LOOKUPS_SPENT.into())
+            } else {
+                toolbox.call(&call.name, &call.input).await
             };
+            if let Outcome::Result(content) | Outcome::Error(content) = &outcome {
+                looked_up += content.len();
+            }
             results.push(match outcome {
                 Outcome::Proposed(answer) => return Ok(answer),
                 Outcome::Result(content) => call.result(content).into(),

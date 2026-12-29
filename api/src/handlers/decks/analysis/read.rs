@@ -22,11 +22,12 @@ use crate::state::AppState;
 use super::super::load_deck;
 use super::suggestions::deck_side;
 use super::{
-    DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos, DeckGroupOdds, DeckLegality,
-    DeckManaBase, DeckPricing, DeckRoles, DeckSuggestions, DeckTokens, GoldfishHand,
-    GoldfishParams, OddsParams, OddsRequest, StatsParams, analyse_bracket, analyse_combos,
-    analyse_goldfish, analyse_legality, analyse_mana, analyse_odds, analyse_pricing, analyse_roles,
-    analyse_stats, analyse_suggestions, analyse_tokens, load_analysis, load_analysis_with_cards,
+    CommanderTokens, DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos,
+    DeckGroupOdds, DeckLegality, DeckManaBase, DeckPricing, DeckRoles, DeckSuggestions, DeckTokens,
+    GoldfishHand, GoldfishParams, OddsParams, OddsRequest, StatsParams, analyse_bracket,
+    analyse_combos, analyse_commander_tokens, analyse_goldfish, analyse_legality, analyse_mana,
+    analyse_odds, analyse_pricing, analyse_roles, analyse_stats, analyse_suggestions,
+    analyse_tokens, load_analysis, load_analysis_with_cards,
 };
 
 /// Deck analytics
@@ -311,6 +312,19 @@ pub(crate) async fn owned_deck_tokens(
     let deck = load_deck(state, user_id, game, deck_id).await?;
     let input = load_analysis(state, deck.id).await?;
     analyse_tokens(state, game, &input).await
+}
+
+/// [`owned_deck_tokens`], saying which of them the deck's commander makes (the print
+/// assistant's "the token my commander makes").
+pub(crate) async fn owned_deck_commander_tokens(
+    state: &AppState,
+    user_id: i32,
+    game: &str,
+    deck_id: i32,
+) -> Result<CommanderTokens, AppError> {
+    let deck = load_deck(state, user_id, game, deck_id).await?;
+    let input = load_analysis(state, deck.id).await?;
+    analyse_commander_tokens(state, game, deck.format.as_deref(), &input).await
 }
 
 /// Deck mana base

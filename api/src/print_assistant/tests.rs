@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     AssistAnswer, AssistRequest, PrintAssistant, Proposal, assist_for,
-    run_loop::MAX_TURNS,
+    run_loop::{MAX_LOOKUP_BYTES, MAX_TURNS},
     scripted::{Script, Step, says, stopped, uses},
     settings::{DailyLimits, PrintAssistantConfig},
 };
@@ -47,6 +47,10 @@ struct Bench {
 
 /// One user, one Human token (`ext-1`) and a model that plays back `steps`.
 async fn bench(steps: impl IntoIterator<Item = Step>) -> Bench {
+    bench_with(config().limits, steps).await
+}
+
+async fn bench_with(limits: DailyLimits, steps: impl IntoIterator<Item = Step>) -> Bench {
     let db = migrated_memory_db().await;
     let id = insert_user(&db, "player@example.com").await;
     let mut token = card_model(1);
@@ -55,7 +59,8 @@ async fn bench(steps: impl IntoIterator<Item = Step>) -> Bench {
     token.into_active_model().insert(&db).await.unwrap();
     let user = User::find_by_id(id).one(&db).await.unwrap().unwrap();
     let script = Script::new(steps);
-    let assistant = PrintAssistant::with_parts(config(), script.clone(), None);
+    let config = PrintAssistantConfig { limits, ..config() };
+    let assistant = PrintAssistant::with_parts(config, script.clone(), None);
     Bench {
         state: state_over(db, Some(assistant)),
         user,
@@ -84,7 +89,7 @@ fn propose(prints: Value) -> Step {
 #[tokio::test]
 async fn it_looks_up_then_proposes() {
     let bench = bench([
-        uses(&[("search_cards", json!({ "filter": "t:token t:human" }))]),
+        uses(&[("find_cards", json!({ "filter": "t:token t:human" }))]),
         propose(json!([
             { "card_id": "ext-1", "copies": 2 },
             { "helper": "monarch" },
@@ -257,10 +262,10 @@ async fn tools_off_the_list_are_refused_and_change_nothing() {
             ("get_account", json!({})),
             ("no_such_tool", json!({})),
             (
-                "search_cards",
+                "find_cards",
                 json!({ "filter": "t:human", "fliter": "t:elf" }),
             ),
-            ("search_cards", json!({ "filter": 7 })),
+            ("find_cards", json!({ "filter": 7 })),
         ]),
         says("Done."),
     ])
@@ -297,7 +302,12 @@ async fn an_outage_and_a_hang_are_a_503_without_detail() {
 
 #[tokio::test]
 async fn a_full_house_is_refused_without_spending() {
-    let bench = bench([says("Hi.")]).await;
+    // One request a day: the last call is answered only if the refused one spent nothing.
+    let one = DailyLimits {
+        per_user: 1,
+        total: 1,
+    };
+    let bench = bench_with(one, [says("Hi.")]).await;
     let assistant = bench.state.print_assistant.clone().unwrap();
     let held = assistant
         .permits
@@ -309,6 +319,161 @@ async fn a_full_house_is_refused_without_spending() {
     drop(held);
     bench.ask("a human").await.unwrap();
     assert_eq!(bench.script.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn one_account_has_one_request_running_at_a_time() {
+    let two = DailyLimits {
+        per_user: 2,
+        total: 3,
+    };
+    let bench = bench_with(two, [Step::Hang, says("Another's."), says("Hi.")]).await;
+    {
+        let mut running = std::pin::pin!(bench.ask("a human"));
+        while bench.script.requests().is_empty() {
+            let waited = tokio::time::timeout(Duration::from_millis(10), &mut running).await;
+            assert!(waited.is_err(), "it hangs");
+        }
+        let error = bench.ask("a zombie").await.unwrap_err();
+        assert!(matches!(&error, AppError::ServiceUnavailable(m) if m.contains("busy")));
+        // Someone else isn't held up by it.
+        let id = insert_user(&bench.state.db, "other@example.com").await;
+        let other = User::find_by_id(id).one(&bench.state.db).await.unwrap();
+        let request = AssistRequest {
+            request: "a zombie".to_string(),
+            game: None,
+            life_session_id: None,
+        };
+        let answer = assist_for(&bench.state, &other.unwrap(), request).await;
+        assert_eq!(answer.unwrap().message, "Another's.");
+    }
+    // Hanging up gives the turn back, and the refusal was not the day's second request.
+    assert_eq!(bench.ask("a human").await.unwrap().message, "Hi.");
+}
+
+#[tokio::test]
+async fn lookups_stop_when_the_conversation_has_read_enough() {
+    let look = || uses(&vec![("get_card", json!({ "card_id": "ext-2" })); 8]);
+    let bench = bench([look(), look(), propose(json!([{ "card_id": "ext-1" }]))]).await;
+    let mut wordy = card_model(2);
+    wordy.oracle_text = Some("word ".repeat(10_000));
+    let db = &bench.state.db;
+    wordy.into_active_model().insert(db).await.unwrap();
+    // Proposing still works once nothing else does.
+    let answer = bench.ask("everything").await.unwrap();
+    assert_eq!(answer.proposals.len(), 1);
+    let results = [bench.script.results(0), bench.script.results(1)].concat();
+    assert_eq!(results.len(), 16, "every call is answered");
+    let (read, refused): (Vec<_>, Vec<_>) = results.iter().partition(|(_, is_error)| !is_error);
+    assert_eq!(read.len(), 4);
+    assert!(read.iter().map(|(text, _)| text.len()).sum::<usize>() <= MAX_LOOKUP_BYTES);
+    assert!(
+        refused
+            .iter()
+            .all(|(text, _)| text.contains("No more lookups"))
+    );
+}
+
+/// Several tokens share a name; only what a row says about them tells them apart.
+#[tokio::test]
+async fn same_named_tokens_can_be_told_apart() {
+    let find = |input: Value| ("find_cards", input);
+    let bench = bench([
+        uses(&[
+            find(json!({ "filter": "t:token t:beast" })),
+            find(json!({ "filter": "t:token c:g", "name": "beast" })),
+            find(json!({ "name": "beast", "limit": 1 })),
+            find(json!({})),
+            find(json!({ "name": "beast", "limit": 31 })),
+            find(json!({ "filter": "pow=" })),
+        ]),
+        says("Which one?"),
+    ])
+    .await;
+    let long = "Trample. ".repeat(100);
+    let faces = json!([
+        { "name": "Beast", "oracle_text": "Haste", "power": "4", "toughness": "2" },
+        { "name": "Food", "oracle_text": "Sacrifice it." }
+    ]);
+    for (id, size, color, text, faces) in [
+        (2, Some("3"), "G", Some(long.as_str()), None),
+        (3, Some("4"), "R", None, None),
+        (4, None, "B", None, Some(faces.to_string())),
+    ] {
+        let mut beast = card_model(id);
+        beast.name = "Beast".to_string();
+        beast.oracle_id = Some(format!("beast-{id}"));
+        beast.type_line = Some("Token Creature — Beast".to_string());
+        beast.power = size.map(str::to_string);
+        beast.toughness = beast.power.clone();
+        beast.colors = Some(color.to_string());
+        beast.oracle_text = text.map(str::to_string);
+        beast.card_faces = faces;
+        beast.image_normal = (id == 3).then(|| "https://img.test/3.jpg".to_string());
+        let db = &bench.state.db;
+        beast.into_active_model().insert(db).await.unwrap();
+    }
+    bench.ask("a beast").await.unwrap();
+    let results = bench.script.results(0);
+    let answer = |index: usize| -> Value {
+        assert!(!results[index].1, "{}", results[index].0);
+        serde_json::from_str(&results[index].0).unwrap()
+    };
+    let all = answer(0);
+    assert_eq!(all["has_more"], false);
+    let row = |id: &str| {
+        let mut rows = all["cards"].as_array().unwrap().iter();
+        rows.find(|row| row["card_id"] == id).unwrap().clone()
+    };
+    assert_eq!(
+        row("ext-3"),
+        json!({
+            "card_id": "ext-3",
+            "name": "Beast",
+            "type_line": "Token Creature — Beast",
+            "power": "4",
+            "toughness": "4",
+            "colors": ["R"],
+            "set_code": "tst",
+            "collector_number": "3"
+        })
+    );
+    let green = row("ext-2");
+    assert!(green["text"].as_str().unwrap().chars().count() <= 200);
+    assert_eq!(green["no_image"], true);
+    assert_eq!(
+        row("ext-4")["text"],
+        "Beast 4/2: Haste // Food: Sacrifice it."
+    );
+    let narrowed = answer(1);
+    assert_eq!(narrowed["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(narrowed["cards"][0]["card_id"], "ext-2");
+    assert_eq!(answer(2)["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(answer(2)["has_more"], true);
+    assert!(
+        results[3..].iter().all(|(_, is_error)| *is_error),
+        "{results:?}"
+    );
+}
+
+/// What the model reads about its tools names only tools it has, in plain JSON Schema.
+#[tokio::test]
+async fn the_tool_list_stands_on_its_own() {
+    let bench = bench([says("Hi.")]).await;
+    bench.ask("a human").await.unwrap();
+    let request = &bench.script.requests()[0];
+    assert!(!request["system"].to_string().contains("search_cards"));
+    let tools = request["tools"].as_array().unwrap();
+    for tool in tools {
+        assert!(!tool.to_string().contains("search_cards"), "{tool}");
+        let schema = &tool["input_schema"];
+        assert_eq!(schema["type"], "object");
+        // The Messages API refuses these at a schema's top level.
+        for keyword in ["oneOf", "allOf", "anyOf"] {
+            assert!(schema.get(keyword).is_none(), "{tool}");
+        }
+    }
+    assert!(tools.iter().any(|tool| tool["name"] == "find_cards"));
 }
 
 /// The production model over the SDK's own scripted transport: the key goes in its header, a
