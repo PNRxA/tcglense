@@ -10,9 +10,10 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { useGamesQuery } from '@/composables/useCatalog'
 import { scanRoute } from '@/lib/scanDestination'
 
-// The signed-in homepage: search and scan at the top, then the user's own collection, decks and
-// what's coming, for the first game in the registry (the search box's default too). It also
-// stands in while the session is still being restored — its reads simply wait.
+// The signed-in homepage: search and scan at the top, then the user's own library (collection,
+// decks, wish list, binders) and what's coming, for the first game in the registry (the search
+// box's default too). It also stands in while the session is still being restored — its reads
+// simply wait.
 //
 // No Scan button below md: the tab bar's centre action is one already.
 const gamesQuery = useGamesQuery()
@@ -54,7 +55,12 @@ const game = computed(() => games.value[0]?.id)
       <HomePanel title="Your collection" pending :rows="7" />
       <HomePanel title="Movers in your collection" pending :rows="5" />
       <HomePanel title="Your decks" pending :rows="3" />
-      <HomePanel title="Upcoming releases" pending :rows="3" />
+      <HomePanel title="Your wish list" pending :rows="3" />
+      <HomePanel title="Your binders" pending :rows="3" class="xl:col-span-2" />
+      <div class="grid gap-4 xl:col-span-2 xl:grid-cols-2">
+        <HomePanel title="Upcoming releases" pending :rows="3" />
+        <HomePanel title="Upcoming Secret Lairs" pending :rows="3" />
+      </div>
     </div>
   </div>
 </template>
