@@ -4,12 +4,12 @@ import {
   Maximize2,
   Minimize2,
   MoreVertical,
+  Printer,
   Repeat2,
   Sigma,
   Trash2,
   Undo2,
   UserPlus,
-  WandSparkles,
 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { Button } from '@/components/ui/button'
@@ -299,7 +299,7 @@ const finishedDuration = computed(() =>
           title="Ask for a print — a token, a card, the Monarch"
           @click="printAssistant.show"
         >
-          <WandSparkles class="size-4" />
+          <Printer class="size-4" />
         </Button>
         <Button
           v-if="isActive"
@@ -341,7 +341,7 @@ const finishedDuration = computed(() =>
               class="min-[401px]:hidden"
               @select="printAssistant.show"
             >
-              <WandSparkles class="size-4" /> Ask for a print
+              <Printer class="size-4" /> Ask for a print
             </DropdownMenuItem>
             <DropdownMenuItem v-if="!isActive" @select="playAgain">
               <Repeat2 class="size-4" /> Play again

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent } from 'vue'
-import { WandSparkles } from '@lucide/vue'
+import { Printer } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { usePrintAssistantEntry } from '@/composables/usePrintAssistantEntry'
 
@@ -16,7 +16,7 @@ const { available, open, opened, show } = usePrintAssistantEntry()
 <template>
   <div v-if="available" class="flex flex-wrap items-center gap-x-4 gap-y-2">
     <Button type="button" @click="show">
-      <WandSparkles class="size-4" />
+      <Printer class="size-4" />
       Ask for a print
     </Button>
     <p class="text-muted-foreground text-sm">

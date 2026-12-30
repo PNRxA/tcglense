@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
-import { LoaderCircle, Mic, Printer as PrinterIcon, Square, WandSparkles } from '@lucide/vue'
+import { LoaderCircle, Mic, Printer as PrinterIcon, Square } from '@lucide/vue'
 import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Dialog,
@@ -81,7 +81,7 @@ function focusOnOpen(event: Event) {
     >
       <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
         <DialogTitle class="flex items-center gap-2 text-lg font-semibold">
-          <WandSparkles class="size-5" /> Ask for a print
+          <PrinterIcon class="size-5" /> Ask for a print
         </DialogTitle>
         <DialogDescription class="text-muted-foreground mt-1 text-sm">
           Name a token, a card or a helper like the Monarch. You check it before anything prints.
