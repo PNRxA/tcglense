@@ -3261,7 +3261,11 @@ and `api/src/handlers/devices/`; the wire contract in
     job (`printers::jobs::insert_locked`, the queue cap included) and stamps `job_id` in **one
     transaction**. A repeat or a racing confirmation answers `duplicate: true` with the first
     job's id whatever printer or copies it names; any failure leaves the proposal to be tried
-    again. A printed proposal is recognised before the copies, the rate class and the printer
+    again. A **commit** that fails may have happened all the same, so `settle` reads the row back
+    under its lock (which the lost transaction holds until it is over; a plain read of an
+    unstamped row proves nothing): stamped is that job's `200`, unstamped a definite failure, and
+    what can't be settled in 5 s is **503** `print_unknown`, never a plain 500. An error speaks for
+    its own attempt only: after a lost answer only a `200` settles it. A printed proposal is recognised before the copies, the rate class and the printer
     are looked at, and past the 10 minutes, until the prune takes it with its job's day
     (`PRINTED_PROPOSAL_RETENTION`): a late retry must not be told nothing was queued.
   - *Budgets are the account's.* The same cores as the app's, so one set of spend caps, one

@@ -328,6 +328,17 @@ async fn life_device_proposals_print_once_on_pg() {
     let db = PgTestDb::create(&base).await;
     let wide = db.wide_pool(8).await;
     crate::life_devices::proposals::checks::check(&wide).await;
+    // A commit that fails (a deferred trigger refuses it) queued nothing, and says so.
+    wide.execute_unprepared(
+        "CREATE FUNCTION refuse_job() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'refused at commit'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse_job AFTER INSERT ON print_jobs
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_job();",
+    )
+    .await
+    .expect("trigger");
+    let heal = "DROP TRIGGER refuse_job ON print_jobs";
+    crate::life_devices::proposals::checks::check_failed_commit(&wide, heal).await;
     wide.close().await.expect("close");
     db.teardown().await;
 }

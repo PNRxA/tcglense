@@ -7,10 +7,12 @@
 //!
 //! Rows say what to print, never what was said.
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set,
-    TransactionTrait, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbErr,
+    EntityTrait, QueryFilter, Set, TransactionTrait, sea_query::Expr,
 };
 
 use super::{PRINTED_PROPOSAL_RETENTION, PROPOSAL_TTL};
@@ -133,12 +135,68 @@ pub enum PrintOnce {
     Already(i32),
     /// The proposal is gone (the device was unpaired, or the prune took it).
     Gone,
+    /// The commit's outcome was lost and couldn't be read back: the job may exist or not.
+    Unknown,
+}
+
+/// How long [`settle`] may take before the answer is "unknown".
+const SETTLE_WITHIN: Duration = Duration::from_secs(5);
+
+/// What a proposal turned out to be after a commit that reported an error.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    /// It is this job.
+    Job(i32),
+    /// It is no job, and the failed commit can't make it one any more.
+    NotQueued,
+    /// Neither can be said.
+    Unknown,
+}
+
+/// What became of the proposal row `id`. A commit can fail to answer and still have happened, or
+/// still be about to: the connection went, not the transaction. So this takes the row's lock
+/// before it reads. The transaction in question holds that lock until it is over, one way or the
+/// other, which makes an unstamped row read under it a definite "not queued"; a plain read
+/// would not be. No lock in time, no database or no row (deleted since, stamped or not) is
+/// [`Settled::Unknown`].
+async fn settle(db: &DatabaseConnection, id: i32, within: Duration) -> Settled {
+    let read = async {
+        let txn = db.begin().await?;
+        let row = lock(&txn, id).await?;
+        txn.rollback().await?;
+        Ok::<_, DbErr>(row)
+    };
+    match tokio::time::timeout(within, read).await {
+        Ok(Ok(Some(row))) => row.job_id.map_or(Settled::NotQueued, Settled::Job),
+        Ok(Ok(None)) | Err(_) => Settled::Unknown,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, proposal = id, "could not settle a proposal's print");
+            Settled::Unknown
+        }
+    }
+}
+
+/// Take the proposal row's lock (a no-op write), then read it. `None` when it is gone.
+async fn lock<C: ConnectionTrait>(
+    txn: &C,
+    id: i32,
+) -> Result<Option<life_device_proposal::Model>, DbErr> {
+    LifeDeviceProposal::update_many()
+        .col_expr(
+            life_device_proposal::Column::ProposalId,
+            Expr::col(life_device_proposal::Column::ProposalId).into(),
+        )
+        .filter(life_device_proposal::Column::Id.eq(id))
+        .exec(txn)
+        .await?;
+    LifeDeviceProposal::find_by_id(id).one(txn).await
 }
 
 /// Queue `job` for the proposal row `id`, unless it already became one. One transaction: the
 /// printer's row lock, then the proposal's (the lock order in `devices::store`), then the job
 /// and the stamp together — so there is no moment at which a proposal is spent without its job,
-/// and anything but a job leaves it to be tried again. The TTL is not judged a second time: it
+/// and anything but a job leaves it to be tried again. An `Err` means this attempt queued
+/// nothing: a commit that fails is settled first ([`settle`]). The TTL is not judged a second time: it
 /// was confirmed in time, however long the render took.
 pub async fn print_once(
     db: &DatabaseConnection,
@@ -152,15 +210,7 @@ pub async fn print_once(
         txn.rollback().await?;
         return Ok(PrintOnce::Enqueued(Enqueue::NotFound));
     }
-    LifeDeviceProposal::update_many()
-        .col_expr(
-            life_device_proposal::Column::ProposalId,
-            Expr::col(life_device_proposal::Column::ProposalId).into(),
-        )
-        .filter(life_device_proposal::Column::Id.eq(id))
-        .exec(&txn)
-        .await?;
-    let Some(row) = LifeDeviceProposal::find_by_id(id).one(&txn).await? else {
+    let Some(row) = lock(&txn, id).await? else {
         txn.rollback().await?;
         return Ok(PrintOnce::Gone);
     };
@@ -177,7 +227,18 @@ pub async fn print_once(
         .filter(life_device_proposal::Column::Id.eq(id))
         .exec(&txn)
         .await?;
-    txn.commit().await?;
+    if let Err(err) = txn.commit().await {
+        tracing::warn!(error = %err, proposal = id, "a print's commit failed; settling it");
+        return match settle(db, id, SETTLE_WITHIN).await {
+            Settled::Job(job_id) if job_id == queued.id => {
+                Ok(PrintOnce::Enqueued(Enqueue::Queued(queued)))
+            }
+            // Ours was rolled back, and another confirmation got in since.
+            Settled::Job(job_id) => Ok(PrintOnce::Already(job_id)),
+            Settled::NotQueued => Err(err.into()),
+            Settled::Unknown => Ok(PrintOnce::Unknown),
+        };
+    }
     Ok(PrintOnce::Enqueued(Enqueue::Queued(queued)))
 }
 
@@ -252,6 +313,55 @@ pub(crate) mod checks {
         }
     }
 
+    /// What a lost commit is taken for, by what its transaction did or is still doing.
+    async fn settles(db: &DatabaseConnection, counter: i32, user_id: i32) {
+        const LONG: Duration = Duration::from_secs(10);
+        let stamp = LifeDeviceProposal::update_many()
+            .col_expr(life_device_proposal::Column::JobId, Expr::value(4_242));
+
+        // Rolled back.
+        let id = proposal(db, counter, user_id).await;
+        assert_eq!(settle(db, id, LONG).await, Settled::NotQueued);
+
+        // Not over yet: an unstamped row is all a plain read would see, and it proves nothing.
+        let open = db.begin().await.unwrap();
+        let mine = life_device_proposal::Column::Id.eq(id);
+        stamp.filter(mine).exec(&open).await.unwrap();
+        let short = Duration::from_millis(300);
+        assert_eq!(settle(db, id, short).await, Settled::Unknown);
+
+        // Over while it is waited for.
+        let waiting = tokio::spawn({
+            let db = db.clone();
+            async move { settle(&db, id, LONG).await }
+        });
+        tokio::time::sleep(short).await;
+        assert!(!waiting.is_finished());
+        open.commit().await.unwrap();
+        assert_eq!(waiting.await.unwrap(), Settled::Job(4_242));
+
+        // Gone: it may have printed first.
+        LifeDeviceProposal::delete_by_id(id).exec(db).await.unwrap();
+        assert_eq!(settle(db, id, LONG).await, Settled::Unknown);
+    }
+
+    /// Print a fresh proposal while every commit that queues a job is made to fail: refused as a
+    /// definite failure, and printable once `heal` has put the database right.
+    pub(crate) async fn check_failed_commit(db: &DatabaseConnection, heal: &str) {
+        let user_id = crate::test_support::insert_user(db, "commit@example.com").await;
+        let counter = device(db, user_id, DeviceKind::LifeCounter).await;
+        let printer = device(db, user_id, DeviceKind::Printer).await;
+        let id = proposal(db, counter, user_id).await;
+        let before = PrintJob::find().count(db).await.unwrap();
+        assert!(print_once(db, id, user_id, printer, job()).await.is_err());
+        assert_eq!(PrintJob::find().count(db).await.unwrap(), before);
+        db.execute_unprepared(heal).await.unwrap();
+        assert!(matches!(
+            print_once(db, id, user_id, printer, job()).await.unwrap(),
+            PrintOnce::Enqueued(Enqueue::Queued(_))
+        ));
+    }
+
     pub(crate) async fn check(db: &DatabaseConnection) {
         let user_id = crate::test_support::insert_user(db, "once@example.com").await;
         let counter = device(db, user_id, DeviceKind::LifeCounter).await;
@@ -308,6 +418,8 @@ pub(crate) mod checks {
             attempt(printers[1]).await.unwrap(),
             PrintOnce::Enqueued(Enqueue::Queued(_))
         ));
+
+        settles(db, counter, user_id).await;
 
         // Unpaired in between: nothing to remember, and nothing left to print.
         let id = proposal(db, counter, user_id).await;

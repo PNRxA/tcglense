@@ -32,9 +32,11 @@ const voicePrint = useLifeVoicePrintEnabled()
       A table device with a knob that tracks life in your games: start or pick a game on it, turn
       the knob, and the app's life counter follows along.
       <template v-if="voicePrint">
-        One with a microphone can also take a spoken print request: the voice clip goes to
-        ElevenLabs to be transcribed, the request to Anthropic's Claude, and what is found prints on
-        your printers after it's confirmed on the counter.
+        One with a microphone can also take a spoken print request. The voice clip goes to
+        ElevenLabs to be written out, with the names of tokens that game's decks make. The request
+        goes to Anthropic's Claude, along with that game's player names and decks and what it looks
+        up, which can be your other decks. What is found prints on your printers after it's
+        confirmed on the counter.
       </template>
     </template>
     <template #disabled><LifeDevicesDisabledNotice /></template>

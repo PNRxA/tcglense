@@ -47,6 +47,12 @@ async function mountView(
 const pairPage = (flags: Flags) =>
   mountView(LifeDevicePairView, '/life-devices/pair?code=ABCD-EFGH', flags)
 
+// What leaves for whom, as the print assistant's own dialog says it.
+const DISCLOSURE = [
+  "The voice clip goes to ElevenLabs to be written out, with the names of tokens that game's decks make.",
+  "The request goes to Anthropic's Claude, along with that game's player names and decks and what it looks up, which can be your other decks",
+]
+
 describe('what a life counter may do', () => {
   beforeEach(() => {
     vi.mocked(api.previewLifeDevicePairing).mockResolvedValue({
@@ -64,7 +70,7 @@ describe('what a life counter may do', () => {
       print_assistant_voice_enabled: true,
     })
     expect(text).toContain('change life totals in them. It can also take a spoken print request.')
-    expect(text).toContain('voice clip goes to ElevenLabs to be transcribed')
+    for (const sentence of DISCLOSURE) expect(text).toContain(sentence)
     expect(text).toContain("prints on your printers after it's confirmed on the counter")
     expect(text).toContain('print anything else. If someone sent you this link')
     expect(text).not.toContain('nothing else: it')
@@ -88,7 +94,9 @@ describe('what a life counter may do', () => {
         life_devices_enabled: true,
         print_assistant_voice_enabled: voice,
       })
-    expect(await page(true)).toContain('spoken print request')
+    const text = await page(true)
+    expect(text).toContain('spoken print request')
+    for (const sentence of DISCLOSURE) expect(text).toContain(sentence)
     expect(await page(false)).not.toContain('spoken print request')
   })
 })

@@ -169,6 +169,16 @@ fn expired() -> AppError {
     }
 }
 
+/// The one refusal after which the print may exist all the same.
+fn unsettled() -> AppError {
+    AppError::CodedUnavailable {
+        code: "print_unknown",
+        message: "that may or may not have printed; check the printer, or try again: it won't \
+                  print twice"
+            .to_string(),
+    }
+}
+
 /// Print the proposal `device` was given as `proposal_id`, once. One already printed answers
 /// its job before anything else is looked at, so a retry can't be refused (nor charged) for a
 /// print that happened. Then `copies`, the owner's Import class — the budget every print route
@@ -211,6 +221,7 @@ pub async fn print(
         }),
         PrintOnce::Already(job_id) => Ok(already(job_id)),
         PrintOnce::Gone => Err(expired()),
+        PrintOnce::Unknown => Err(unsettled()),
     }
 }
 
@@ -295,6 +306,23 @@ mod tests {
             toughness: Some("1".into()),
             ..card_model(1)
         }
+    }
+
+    #[tokio::test]
+    async fn an_unsettled_print_says_so_with_a_code() {
+        use axum::response::IntoResponse;
+        let response = unsettled().into_response();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let body = axum::body::to_bytes(response.into_body(), 4_096).await;
+        let body: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        assert_eq!(body["code"], "print_unknown");
+        assert_eq!(
+            body["error"],
+            "that may or may not have printed; check the printer, or try again: it won't print twice"
+        );
     }
 
     #[test]

@@ -3549,7 +3549,7 @@ yet collected); deleting the account cascades.
 The contract the life-counter firmware implements. Base: `{server}/api/life-devices/device`.
 JSON bodies need `Content-Type: application/json` and are at most 4 KiB (8 KiB in step 8).
 Errors are `{ "error": "<message>" }`, plus a stable `"code"` where noted (`game_finished`,
-`change_id_reused`, `no_printer`, `proposal_expired`) — branch on the status and the `code`, never on the message. A `429`
+`change_id_reused`, `no_printer`, `proposal_expired`, `print_unknown`) — branch on the status and the `code`, never on the message. A `429`
 (per-IP limit) carries `Retry-After` (whole seconds). Nothing here is cacheable
 (`Cache-Control: no-store`). Every response object may gain fields: **ignore unknown
 fields**.
@@ -3793,8 +3793,13 @@ prints nothing.
   `404` without a `code` — not one of the owner's printers, or the card has left the catalog.
 - `422` — `copies` outside 1–10, 20 prints already waiting on that printer, or it doesn't fit a
   strip. `429` — the account's print rate (`Retry-After`; the Import class every print shares).
-- Any error means nothing was queued, and the same `proposal_id` may be sent again. After a lost
-  answer, send it again: it can't print twice.
+- `503` with `"code": "print_unknown"` — the server lost its database while queuing: the print may
+  or may not exist. Say so; send it again to find out.
+- Any other error of this server's (its JSON body) means **that attempt** queued nothing. It says
+  nothing about an earlier one: after an attempt whose answer was lost (a timeout, a dropped
+  connection, a gateway's own error) or was `print_unknown`, only a `200` settles whether it
+  printed. A `401` or a per-IP `429`, for one, is answered before the proposal is looked up.
+- The same `proposal_id` may always be sent again: it can't print twice.
 
 ### What the firmware must do
 

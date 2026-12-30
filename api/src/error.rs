@@ -103,6 +103,13 @@ pub enum AppError {
     #[error("{0}")]
     ServiceUnavailable(String),
 
+    /// A 503 a client is expected to tell apart from every other one -> 503 with a stable
+    /// machine-readable `code` beside the message (the [`AppError::CodedValidation`] body
+    /// shape). The `code` strings are a wire contract — e.g. `print_unknown`, a print that may
+    /// or may not have been queued (`life_devices::voice`).
+    #[error("{message}")]
+    CodedUnavailable { code: &'static str, message: String },
+
     /// Unexpected internal failure -> 500. The detail is logged but never sent
     /// to the client.
     #[error("internal server error")]
@@ -166,6 +173,13 @@ impl IntoResponse for AppError {
             )
                 .into_response();
         }
+        if let AppError::CodedUnavailable { code, message } = &self {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": message, "code": code })),
+            )
+                .into_response();
+        }
         if let AppError::CodedNotFound { code, message } = &self {
             return (
                 StatusCode::NOT_FOUND,
@@ -198,7 +212,9 @@ impl IntoResponse for AppError {
             AppError::TooManyRequests(msg) | AppError::BudgetSpent { message: msg, .. } => {
                 (StatusCode::TOO_MANY_REQUESTS, msg.clone())
             }
-            AppError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),
+            AppError::ServiceUnavailable(msg) | AppError::CodedUnavailable { message: msg, .. } => {
+                (StatusCode::SERVICE_UNAVAILABLE, msg.clone())
+            }
             AppError::Internal(detail) => {
                 // Log the real detail server-side, return a generic message.
                 tracing::error!(error = %detail, "internal server error");
