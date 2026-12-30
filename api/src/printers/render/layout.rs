@@ -1,14 +1,16 @@
-//! The card print layout, sized for a 48 mm (384-dot) strip at 203 dpi — the Rust port of
-//! `web/src/lib/printer/layout.ts`, number for number (the presets, the gaps, the rules, the
-//! P/T box). Pure: a plan, a measurer and the art's aspect ratios in; a draw list and a height
-//! out. The two step-down presets and the refusal past them are the SPA's: a card that does
-//! not fit one strip at the compact size is refused, never truncated.
+//! The card print layout, sized for a 48 mm (384-dot) strip at 203 dpi. Pure: a plan, a
+//! measurer and the art's aspect ratios in; a draw list and a height out. There is one
+//! step-down preset; a card that does not fit one strip at that compact size is refused,
+//! never truncated.
+//!
+//! Symbols are drawn larger than the text around them, so a line holding one gets a taller
+//! line box ([`Cursor::line_box`]); a line of plain text keeps its font's pitch.
 
 use super::{
     content::{PrintFace, PrintPlan},
     text::{
-        FontSpec, Measurer, PlacedRun, RichRun, measure_runs, run_font, symbol_size, tokenize_cost,
-        tokenize_rules, wrap_rich,
+        FontSpec, Measurer, PlacedRun, RichRun, WrappedLine, font_size_for_symbol, measure_runs,
+        run_font, symbol_size, tokenize_cost, tokenize_rules, wrap_rich,
     },
 };
 use crate::printers::raster::{MAX_HEIGHT_DOTS, WIDTH_DOTS};
@@ -86,6 +88,7 @@ pub struct LayoutPreset {
     pub name: PresetName,
     pub margin: f32,
     pub name_font: FontSpec,
+    /// The mana cost's symbol size; at most the name's line height, which it sits in.
     pub cost_size: f32,
     pub type_font: FontSpec,
     pub rules_font: FontSpec,
@@ -99,12 +102,12 @@ pub struct LayoutPreset {
     pub max_art_height: f32,
 }
 
-/// The SPA's `REGULAR_PRESET`.
+/// The size a card prints at when it fits.
 pub const REGULAR_PRESET: LayoutPreset = LayoutPreset {
     name: PresetName::Regular,
     margin: 6.0,
     name_font: FontSpec::new(28.0, 800),
-    cost_size: 24.0,
+    cost_size: 32.0,
     type_font: FontSpec::new(21.0, 700),
     rules_font: FontSpec::new(21.0, 500),
     leading: 1.22,
@@ -114,12 +117,12 @@ pub const REGULAR_PRESET: LayoutPreset = LayoutPreset {
     max_art_height: 300.0,
 };
 
-/// The SPA's `COMPACT_PRESET`: the one step down when a card does not fit.
+/// The one step down when a card does not fit.
 pub const COMPACT_PRESET: LayoutPreset = LayoutPreset {
     name: PresetName::Compact,
     margin: 4.0,
     name_font: FontSpec::new(24.0, 800),
-    cost_size: 20.0,
+    cost_size: 26.0,
     type_font: FontSpec::new(18.0, 700),
     rules_font: FontSpec::new(18.0, 500),
     leading: 1.18,
@@ -165,12 +168,23 @@ impl Cursor<'_> {
         (font.size * self.preset.leading).round()
     }
 
+    /// The height of one wrapped line's box: the font's pitch, or enough for the line's symbols
+    /// (a clear dot above and below) when they are taller than that.
+    fn line_box(&self, line: &WrappedLine, font: FontSpec) -> f32 {
+        let lh = self.line_height(font);
+        if line.has_symbol() {
+            lh.max(symbol_size(font.size) + 2.0)
+        } else {
+            lh
+        }
+    }
+
     /// Draw wrapped runs; returns the line boxes' tops (for aligning things beside line 1).
     fn paragraph(&mut self, runs: &[RichRun], font: FontSpec, max_width: f32) -> Vec<f32> {
         let lines = wrap_rich(runs, max_width, font, self.measure);
-        let lh = self.line_height(font);
         let mut tops = Vec::with_capacity(lines.len());
         for line in lines {
+            let lh = self.line_box(&line, font);
             tops.push(self.y);
             let (left, y) = (self.left(), self.y);
             self.place_line(&line.runs, font, left, y, lh);
@@ -249,7 +263,7 @@ fn layout_name(c: &mut Cursor<'_>, face: &PrintFace) {
     }
     // The cost is drawn at its own size; measure it with a font of that size so symbol
     // advances match what `place_line` will draw.
-    let cost_font = FontSpec::new((c.preset.cost_size / 0.92).round(), name_font.weight);
+    let cost_font = FontSpec::new(font_size_for_symbol(c.preset.cost_size), name_font.weight);
     let cost_width = measure_runs(&cost_runs, cost_font, c.measure);
     let side_by_side = cost_width <= c.inner() * 0.5;
     let name_width = if side_by_side {
@@ -273,8 +287,8 @@ fn layout_name(c: &mut Cursor<'_>, face: &PrintFace) {
         // Below the name, each line right-aligned — and wrapped, so a cost wider than the
         // strip (an absurd `{X}{X}…`) takes more lines rather than running off the paper:
         // a card is refused when too long, never truncated.
-        let lh = c.line_height(cost_font);
         for line in wrap_rich(&cost_runs, c.inner(), cost_font, c.measure) {
+            let lh = c.line_box(&line, cost_font);
             let (x, y) = (c.left() + c.inner() - line.width, c.y);
             c.place_line(&line.runs, cost_font, x, y, lh);
             c.y += lh;
@@ -547,6 +561,99 @@ mod tests {
         // So long it cannot fit one strip even at the compact size: refused, never clipped.
         plan.faces[0].mana_cost = Some("{X}".repeat(5000));
         fit_card_layout(&plan, &Mono, &[]).expect_err("too long");
+    }
+
+    /// The vertical extent of each line of symbols, top to bottom.
+    fn symbol_boxes(layout: &Layout) -> Vec<(f32, f32)> {
+        let mut boxes: Vec<(f32, f32)> = layout
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Symbol { cy, size, .. } => Some((cy - size / 2.0, cy + size / 2.0)),
+                _ => None,
+            })
+            .collect();
+        boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        boxes.dedup();
+        boxes
+    }
+
+    fn baselines(layout: &Layout, size: f32) -> Vec<f32> {
+        let mut out: Vec<f32> = layout
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Text { y, font, .. } if font.size == size => Some(*y),
+                _ => None,
+            })
+            .collect();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn the_cost_is_drawn_at_its_presets_size_inside_the_name_line() {
+        let mut plan = bear();
+        plan.faces[0].oracle_text = None;
+        for preset in PRESETS {
+            assert_eq!(
+                symbol_size(font_size_for_symbol(preset.cost_size)),
+                preset.cost_size
+            );
+            let layout = layout_card(&plan, &Mono, &[], preset);
+            let name_line = (preset.name_font.size * preset.leading).round();
+            let boxes = symbol_boxes(&layout);
+            assert_eq!(boxes.len(), 1, "one cost line: {boxes:?}");
+            let (top, bottom) = boxes[0];
+            assert_eq!(bottom - top, preset.cost_size);
+            // The strip opens with a 4-dot gap, then the name line.
+            assert!(top >= 4.0 && bottom <= 4.0 + name_line, "{boxes:?}");
+        }
+    }
+
+    #[test]
+    fn lines_with_symbols_grow_and_never_touch_their_neighbours() {
+        let mut plan = bear();
+        for preset in PRESETS {
+            // Rules text and a cost too wide for the name line, both all symbols.
+            plan.faces[0].mana_cost = Some("{W}".repeat(30));
+            plan.faces[0].oracle_text = Some("{T}{G} ".repeat(40));
+            let boxes = symbol_boxes(&layout_card(&plan, &Mono, &[], preset));
+            assert!(boxes.len() > 5, "{boxes:?}");
+            for pair in boxes.windows(2) {
+                assert!(pair[1].0 >= pair[0].1 + 2.0, "{:?}: {pair:?}", preset.name);
+            }
+
+            // A symbol line between two of text: each disc keeps to its own line box.
+            plan.faces[0].mana_cost = None;
+            plan.faces[0].oracle_text = Some("above\n{T}: middle\nbelow".into());
+            let layout = layout_card(&plan, &Mono, &[], preset);
+            let size = preset.rules_font.size;
+            let lines = baselines(&layout, size);
+            // The type line shares the rules size.
+            let [.., above, middle, below] = lines[..] else {
+                panic!("{lines:?}")
+            };
+            let (top, bottom) = symbol_boxes(&layout)[0];
+            assert!(top > above && bottom < below - size * 0.75, "{lines:?}");
+            // The disc is centred on the text's capitals.
+            assert!(((top + bottom) / 2.0 - (middle - size * 0.36)).abs() <= 0.5);
+        }
+    }
+
+    #[test]
+    fn text_without_symbols_keeps_its_pitch() {
+        let mut plan = bear();
+        plan.faces[0].oracle_text = Some("word ".repeat(60));
+        for (preset, pitch) in [(REGULAR_PRESET, 26.0), (COMPACT_PRESET, 21.0)] {
+            let layout = layout_card(&plan, &Mono, &[], preset);
+            let lines = baselines(&layout, preset.rules_font.size);
+            // Skip the type line, which shares the size but sits above the rule.
+            assert!(lines.len() > 4);
+            for pair in lines[1..].windows(2) {
+                assert_eq!(pair[1] - pair[0], pitch);
+            }
+        }
     }
 
     #[test]

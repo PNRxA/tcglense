@@ -9,7 +9,7 @@
 
 use std::sync::LazyLock;
 
-use ab_glyph::{Font, FontRef, GlyphId, OutlinedGlyph, PxScale, point};
+use ab_glyph::{Font, FontRef, GlyphId, OutlineCurve, OutlinedGlyph, PxScale, point};
 
 use super::text::{FontSpec, Measurer};
 
@@ -45,8 +45,8 @@ pub static FONTS: LazyLock<Fonts> = LazyLock::new(|| {
 
 /// The Mana font's codepoint for a `{body}` symbol drawn as one glyph — the single-glyph
 /// subset of the SPA's `symbolGlyph` (read there off mana-font's CSS). `None` for a symbol
-/// printed as its text in a pill instead (a hybrid such as `W/U` — two glyphs on screen — or
-/// an unknown symbol).
+/// printed as its text in a pill instead (a hybrid such as `W/U` — two glyphs on screen — a
+/// number too wide for a disc such as `100`, or an unknown symbol).
 pub fn symbol_glyph(body: &str) -> Option<char> {
     let code = body.to_lowercase().replace('/', "");
     let suffix = match code.as_str() {
@@ -77,8 +77,6 @@ pub fn symbol_glyph(body: &str) -> Option<char> {
         "tk" => 0xE9C4,
         "planeswalker" => 0xE623,
         "infinity" => 0xE903,
-        "100" => 0xE900,
-        "1000000" => 0xE901,
         number => match number.parse::<u32>() {
             Ok(n @ 0..=15) => 0xE605 + n,
             Ok(n @ 16..=20) => 0xE62A + (n - 16),
@@ -91,6 +89,18 @@ pub fn symbol_glyph(body: &str) -> Option<char> {
 /// A symbol's text fallback label (`2/W`, `H`) font.
 pub fn symbol_text_font(size: f32) -> FontSpec {
     FontSpec::new((size * 0.62).round(), 800)
+}
+
+/// Black kept between a glyph's outermost point and its disc's edge, in dots: enough that the
+/// ring stays solid on paper.
+const GLYPH_RING: f32 = 2.0;
+
+/// How a Mana glyph sits in its disc: its em, and its origin relative to the disc's centre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SymbolFit {
+    pub em: f32,
+    pub dx: f32,
+    pub baseline: f32,
 }
 
 /// The scale at which a font's em is `size` dots (CSS `font-size`), not its ascent-to-descent.
@@ -115,6 +125,42 @@ impl Fonts {
 
     pub fn mana(&self) -> &FontRef<'static> {
         &self.mana
+    }
+
+    /// Centre `glyph`'s ink (not its advance box, which sits low) in a disc `size` dots across,
+    /// as large as it goes with [`GLYPH_RING`] kept clear all round — so a compact glyph (the
+    /// tap arrow) and a wide one (`10`) fill their discs alike.
+    pub fn fit_symbol(&self, glyph: char, size: f32) -> SymbolFit {
+        let upem = self.mana.units_per_em().unwrap_or(2048.0);
+        let Some(outline) = self.mana.outline(self.mana.glyph_id(glyph)) else {
+            return SymbolFit {
+                em: size,
+                dx: 0.0,
+                baseline: 0.0,
+            };
+        };
+        let points = || {
+            outline.curves.iter().flat_map(|curve| match curve {
+                OutlineCurve::Line(a, b) => vec![*a, *b],
+                OutlineCurve::Quad(a, b, c) => vec![*a, *b, *c],
+                OutlineCurve::Cubic(a, b, c, d) => vec![*a, *b, *c, *d],
+            })
+        };
+        let (mut min, mut max) = (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN));
+        for p in points() {
+            min = point(min.x.min(p.x), min.y.min(p.y));
+            max = point(max.x.max(p.x), max.y.max(p.y));
+        }
+        let centre = point((min.x + max.x) / 2.0, (min.y + max.y) / 2.0);
+        let radius = points()
+            .map(|p| (p.x - centre.x).hypot(p.y - centre.y))
+            .fold(1.0, f32::max);
+        let em = (size / 2.0 - GLYPH_RING) * upem / radius;
+        SymbolFit {
+            em,
+            dx: -centre.x * em / upem,
+            baseline: centre.y * em / upem,
+        }
     }
 
     /// Whether `c` prints as itself in **every** text face (each regular weight and the
@@ -206,7 +252,8 @@ impl Measurer for Fonts {
         if symbol_glyph(body).is_some() {
             return size + 2.0;
         }
-        let label = self.text(body, symbol_text_font(size)).ceil() + 8.0;
+        // Padding in proportion, so the label clears the pill's round ends.
+        let label = self.text(body, symbol_text_font(size)).ceil() + (size * 0.45).round();
         label.max(size) + 2.0
     }
 }
@@ -232,6 +279,7 @@ mod tests {
         assert_eq!(symbol_glyph("W/U"), None);
         assert_eq!(symbol_glyph("2/W"), None);
         assert_eq!(symbol_glyph("H"), None);
+        assert_eq!(symbol_glyph("100"), None);
         assert_eq!(symbol_glyph("G/P"), Some('\u{E618}'));
     }
 
@@ -250,6 +298,45 @@ mod tests {
             assert!(fonts.can_print_symbol(body), "{body}");
         }
         assert!(!fonts.can_print_symbol("猫"));
+    }
+
+    /// Every glyph's ink stays inside its disc, centred, at each size a card prints.
+    #[test]
+    fn symbol_glyphs_never_touch_the_edge_of_their_disc() {
+        let fonts = &*FONTS;
+        let numbers: Vec<String> = (0..=20).map(|n| n.to_string()).collect();
+        let letters = [
+            "W", "U", "B", "R", "G", "C", "S", "E", "P", "X", "Y", "Z", "T", "Q", "CHAOS", "A",
+            "TK", "PW", "∞",
+        ];
+        for size in [22.0f32, 26.0, 32.0] {
+            for body in letters
+                .into_iter()
+                .chain(numbers.iter().map(String::as_str))
+            {
+                let glyph = symbol_glyph(body).expect(body);
+                let fit = fonts.fit_symbol(glyph, size);
+                // The disc's centre is the origin.
+                let mut reach = 0.0f32;
+                for outlined in Fonts::outline(
+                    fonts.mana(),
+                    &glyph.to_string(),
+                    fit.em,
+                    fit.dx,
+                    fit.baseline,
+                ) {
+                    let min = outlined.px_bounds().min;
+                    outlined.draw(|x, y, coverage| {
+                        if coverage >= 0.5 {
+                            let (x, y) = (min.x + x as f32 + 0.5, min.y + y as f32 + 0.5);
+                            reach = reach.max(x.hypot(y));
+                        }
+                    });
+                }
+                assert!(reach > size * 0.25, "{body} at {size}: {reach}");
+                assert!(reach <= size / 2.0 - 1.0, "{body} at {size}: {reach}");
+            }
+        }
     }
 
     #[test]

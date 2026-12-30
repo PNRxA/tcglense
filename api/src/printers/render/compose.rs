@@ -112,29 +112,34 @@ impl Canvas {
 }
 
 /// A black disc (or a pill for a text label wider than one) with the glyph — or the label —
-/// knocked out in white, centred.
+/// knocked out in white, centred. The disc starts on a whole dot, so the same symbol prints
+/// the same wherever it falls in a line.
 fn draw_symbol(canvas: &mut Canvas, fonts: &Fonts, x: f32, cy: f32, size: f32, body: &str) {
-    let width = fonts.symbol(body, size) - 2.0;
+    let x = x.round();
+    let width = (fonts.symbol(body, size) - 2.0).max(size);
     let r = size / 2.0;
-    canvas.fill_round_rect(x, cy - r, width.max(size), size, r, BLACK);
-    let middle = cy + size * 0.04;
-    let (face, text, em) = match symbol_glyph(body) {
-        Some(glyph) => (fonts.mana(), glyph.to_string(), (size * 0.72).round()),
+    canvas.fill_round_rect(x, cy - r, width, size, r, BLACK);
+    let cx = x + width / 2.0;
+    match symbol_glyph(body) {
+        Some(glyph) => {
+            let fit = fonts.fit_symbol(glyph, size);
+            canvas.fill_text(
+                fonts.mana(),
+                &glyph.to_string(),
+                fit.em,
+                cx + fit.dx,
+                cy + fit.baseline,
+                WHITE,
+            );
+        }
         None => {
             let font = symbol_text_font(size);
-            (fonts.face(font), body.to_string(), font.size)
+            let face = fonts.face(font);
+            let start = cx - Fonts::advance(face, body, font.size) / 2.0;
+            let baseline = cy + Fonts::middle_offset(face, font.size);
+            canvas.fill_text(face, body, font.size, start, baseline, WHITE);
         }
-    };
-    let advance = Fonts::advance(face, &text, em);
-    let baseline = middle + Fonts::middle_offset(face, em);
-    canvas.fill_text(
-        face,
-        &text,
-        em,
-        x + width.max(size) / 2.0 - advance / 2.0,
-        baseline,
-        WHITE,
-    );
+    }
 }
 
 fn draw_line_ops(canvas: &mut Canvas, fonts: &Fonts, ops: &[DrawOp]) {

@@ -44,7 +44,7 @@ use self::{
 
 /// Bumped whenever the rendered output for the same card can change (layout numbers, fonts,
 /// tone curve): it keys the preview memo.
-pub const RENDER_VERSION: u32 = 1;
+pub const RENDER_VERSION: u32 = 2;
 
 /// White rows kept under the last ink, so the tear-off doesn't clip the footer.
 const BOTTOM_MARGIN: usize = 12;
