@@ -265,12 +265,16 @@ fn layout_name(c: &mut Cursor<'_>, face: &PrintFace) {
     // advances match what `place_line` will draw.
     let cost_font = FontSpec::new(font_size_for_symbol(c.preset.cost_size), name_font.weight);
     let cost_width = measure_runs(&cost_runs, cost_font, c.measure);
-    let side_by_side = cost_width <= c.inner() * 0.5;
-    let name_width = if side_by_side {
-        c.inner() - cost_width - 8.0
-    } else {
-        c.inner()
-    };
+    // Beside the name only when that leaves room for the name's longest word: a name is never
+    // broken mid-word to make way for its cost.
+    let beside_cost = c.inner() - cost_width - 8.0;
+    let longest_word = face
+        .name
+        .split_whitespace()
+        .map(|word| c.measure.text(word, name_font))
+        .fold(0.0, f32::max);
+    let side_by_side = cost_width <= c.inner() * 0.5 && longest_word <= beside_cost;
+    let name_width = if side_by_side { beside_cost } else { c.inner() };
     let tops = c.paragraph(&name_runs, name_font, name_width);
     if side_by_side {
         let line_runs = place_runs(&cost_runs, cost_font, c.measure);
@@ -608,6 +612,23 @@ mod tests {
             assert_eq!(bottom - top, preset.cost_size);
             // The strip opens with a 4-dot gap, then the name line.
             assert!(top >= 4.0 && bottom <= 4.0 + name_line, "{boxes:?}");
+        }
+    }
+
+    #[test]
+    fn a_cost_drops_below_a_name_whose_longest_word_it_would_split() {
+        let fonts = &*crate::printers::render::fonts::FONTS;
+        let mut plan = bear();
+        plan.faces[0].mana_cost = Some("{W}{U}{B}{R}{G}".into());
+        for (name, beside) in [("Counterbalance", false), ("Bear", true)] {
+            plan.faces[0].name = name.into();
+            let layout = layout_card(&plan, fonts, &[], REGULAR_PRESET);
+            let baseline = layout.ops.iter().find_map(|op| match op {
+                DrawOp::Text { y, text, .. } if text == name => Some(*y),
+                _ => None,
+            });
+            let baseline = baseline.unwrap_or_else(|| panic!("{name} was split"));
+            assert_eq!(symbol_boxes(&layout)[0].0 < baseline, beside, "{name}");
         }
     }
 
