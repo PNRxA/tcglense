@@ -1,6 +1,5 @@
 //! Rich-text tokenising and word wrapping for the print layout — pure, with text measurement
-//! injected ([`Measurer`]), so it is unit-tested without a font. The Rust port of
-//! `web/src/lib/printer/text.ts`: the same runs, the same greedy wrap, the same symbol sizing.
+//! injected ([`Measurer`]), so it is unit-tested without a font.
 
 use std::sync::LazyLock;
 
@@ -76,6 +75,14 @@ pub struct WrappedLine {
     pub width: f32,
 }
 
+impl WrappedLine {
+    pub fn has_symbol(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|placed| matches!(placed.run, RichRun::Symbol { .. }))
+    }
+}
+
 /// The concrete font a run is drawn in, given its block's base font.
 pub fn run_font(run: &RichRun, base: FontSpec) -> FontSpec {
     match run {
@@ -92,9 +99,19 @@ pub fn run_font(run: &RichRun, base: FontSpec) -> FontSpec {
     }
 }
 
-/// Size a symbol is drawn at inside text of `font_size` (slightly under the em, like print).
+/// A symbol's disc as a multiple of the font size it is set in: bigger than the text, so the
+/// glyph inside still reads on receipt paper (unlike a real card, where it is under the em).
+const SYMBOL_RATIO: f32 = 1.24;
+
+/// Size a symbol is drawn at inside text of `font_size`.
 pub fn symbol_size(font_size: f32) -> f32 {
-    (font_size * 0.92).round()
+    (font_size * SYMBOL_RATIO).round()
+}
+
+/// The (whole) font size whose [`symbol_size`] is `size` — for a block sized by its symbols,
+/// i.e. the mana cost.
+pub fn font_size_for_symbol(size: f32) -> f32 {
+    (size / SYMBOL_RATIO).round()
 }
 
 fn run_width(run: &RichRun, base: FontSpec, measure: &dyn Measurer) -> f32 {
@@ -467,6 +484,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_symbol_is_bigger_than_the_text_it_is_set_in() {
+        for size in 12..40 {
+            let size = size as f32;
+            assert!(symbol_size(size) > size, "{size}");
+        }
+        assert_eq!(symbol_size(21.0), 26.0);
+        assert_eq!(symbol_size(18.0), 22.0);
+    }
+
+    #[test]
     fn wrapping_breaks_at_spaces_and_merges_same_style_runs() {
         // 10 dots a character: "Flying, vigilance" is 170 wide.
         let lines = wrap_rich(
@@ -504,7 +531,7 @@ pub(crate) mod tests {
 
     #[test]
     fn symbols_stay_glued_to_their_word() {
-        let lines = wrap_rich(&tokenize_rules("Pay {2}{G}: go"), 60.0, BASE, &Mono);
+        let lines = wrap_rich(&tokenize_rules("Pay {2}{G}: go"), 70.0, BASE, &Mono);
         let got: Vec<Vec<String>> = lines.iter().map(texts).collect();
         assert_eq!(
             got,
