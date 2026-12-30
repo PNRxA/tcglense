@@ -18,7 +18,7 @@ vi.mock('@/stores/auth', () => ({
   }),
 }))
 
-type Flags = { life_devices_enabled: boolean; print_assistant_voice_enabled: boolean }
+type Flags = { life_devices_enabled: boolean; life_voice_print_enabled: boolean }
 
 async function mountView(
   view: typeof LifeDevicePairView | typeof LifeDevicesView,
@@ -47,7 +47,7 @@ async function mountView(
 const pairPage = (flags: Flags) =>
   mountView(LifeDevicePairView, '/life-devices/pair?code=ABCD-EFGH', flags)
 
-// What leaves for whom, as the print assistant's own dialog says it.
+// What leaves for whom.
 const DISCLOSURE = [
   "The voice clip goes to ElevenLabs to be written out, with the names of tokens that game's decks make.",
   "The request goes to Anthropic's Claude, along with that game's player names and decks and what it looks up, which can be your other decks",
@@ -67,7 +67,7 @@ describe('what a life counter may do', () => {
   it('is asked with voice clips and printing named where the server can print by voice', async () => {
     const text = await pairPage({
       life_devices_enabled: true,
-      print_assistant_voice_enabled: true,
+      life_voice_print_enabled: true,
     })
     expect(text).toContain('change life totals in them. It can also take a spoken print request.')
     for (const sentence of DISCLOSURE) expect(text).toContain(sentence)
@@ -79,7 +79,7 @@ describe('what a life counter may do', () => {
   it('stays games only where it can not', async () => {
     const text = await pairPage({
       life_devices_enabled: true,
-      print_assistant_voice_enabled: false,
+      life_voice_print_enabled: false,
     })
     expect(text).toContain(
       "change life totals in them — and nothing else: it can't see your collection, decks or account details. If someone",
@@ -92,7 +92,7 @@ describe('what a life counter may do', () => {
     const page = (voice: boolean) =>
       mountView(LifeDevicesView, '/life-devices', {
         life_devices_enabled: true,
-        print_assistant_voice_enabled: voice,
+        life_voice_print_enabled: voice,
       })
     const text = await page(true)
     expect(text).toContain('spoken print request')

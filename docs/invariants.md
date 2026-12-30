@@ -3093,66 +3093,6 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   **Never tools**: pairing, renaming and unpairing (session-only), the device protocol, and the
   raw-raster enqueue — a model cannot usefully author bitmap bytes and the user could not confirm
   what they would print.
-- **The print assistant proposes; it never prints.** `api/src/print_assistant/` turns a plain
-  request ("a random human token", "the zombie my commander makes") into 0–5 prints for the user
-  to look over; the SPA queues what they confirm through the ordinary `…/print` and `…/slips`
-  routes. There is no print tool and no write tool in its loop, and adding one breaks the
-  feature's whole safety argument.
-  - *Gate.* On iff `PRINT_ASSISTANT_ENABLED`, resolved once at boot by
-    `print_assistant::settings::resolve`: on without `PRINTERS_ENABLED`, `ANTHROPIC_API_KEY` or
-    `PRINT_ASSISTANT_MODEL`, or with a cap that is not a whole number ≥ 1, **refuses to start**.
-    The model has no default and no model id appears anywhere in the repo (a default would go
-    stale silently); tests use a made-up one. Voice is on iff `ELEVENLABS_API_KEY` is set too.
-    Off = the route is not registered (`/api/printers/assist` then answers `405`, exactly like any
-    other unknown `/api/printers/{segment}`, whose `PATCH`/`DELETE` it matches; `404` with
-    printers off). `/api/config`'s `print_assistant_enabled` / `print_assistant_voice_enabled` are
-    display-only.
-  - *Who.* Both `/api/printers/assist…` routes are `SessionUser` (a delegated credential is
-    **403** `session_required`) and `INTENTIONALLY_UNDOCUMENTED`, so `oauthConsent.ts` is
-    untouched; an API-key or OAuth door means revisiting it. The one other door is a paired life
-    counter's own token, on its own routes over the same cores and budgets (§ Life-counter
-    devices, *A spoken print*). The cores (`assist_for`, `voice::transcribe_for`) take no HTTP
-    types.
-  - *Tools.* Exactly `tools::MCP_TOOLS` — a hand-picked list of MCP **read** tools about cards,
-    decks and tags, run in-process through the one `mcp::server::dispatch` (so undeclared
-    arguments, the deck seal and the tools' own rate classes all hold) — plus four of its own:
-    `find_cards` (the listing's filter through `filter_cards`, ≤ 30 rows that carry type line,
-    size, colours and short text, so same-named tokens can be told apart; it replaces
-    `search_cards` here, in the shared tools' descriptions too, and the shared MCP row is
-    untouched), `get_deck_tokens` (a deck's tokens, Analytics class, or one card's for a seat with
-    only a commander; `made_by_commander` is judged over every source, before the source lists are
-    cut), `pick_random_cards` (the server draws, over distinct cards, never the model) and
-    `propose_prints`. The shared ones are pinned by test to be reads that exist. Nothing about the collection,
-    sharing, alerts or the account. A name off the list is an error result, never dispatched.
-    It works with `MCP_ENABLED` off and changes nothing at `/api/mcp`.
-  - *Proposals are checked, not trusted.* Every `propose_prints` item is resolved to a real card
-    or a slip the renderer can print; one bad item sends the whole call back to the model as an
-    error it can correct. `refusal` and `max_tokens` replies are never acted on, even with a
-    whole-looking tool call in them.
-  - *Bounds.* 6 turns, 8 tool calls a turn, 24 KiB a tool result, 96 KiB of them a conversation
-    (every turn re-sends them all, so this is what keeps one counted request near one request's
-    price; past it lookups answer an error and only `propose_prints` runs), 45 s in all, 8
-    conversations at once per process and one per account (a drop guard, taken before the spend
-    charge). A compressed clip is ≤ 256 KiB, WAV/PCM ≤ 512: bytes, not seconds — the ten-second
-    limit is the browser's. The key terms' deck reads charge the Analytics class; with none left
-    the clip is transcribed with fewer terms. A life session is read through `load_session` first (foreign = **404**); its
-    names, like the request, reach the model inside one delimited block they cannot close.
-  - *Spend caps fail closed.* `ratelimit/spend.rs` (per user a minute and a day, and per
-    deployment a day; shared through Redis when it is configured) is charged after the shape
-    checks and **before** any database, model or speech work. It is not `RATE_LIMIT_ENABLED`'s:
-    turning rate limiting off does not turn these off, and a Redis that is configured but can't
-    answer is a **503**, never a free pass. Voice has its own pool. A refused charge spends
-    nothing; a failed upstream call is not refunded.
-  - *Privacy.* Never logged, at any level by our code: the request, the audio, the transcript, the
-    keys, an upstream error's body (status and request id only; the client gets one fixed `503`).
-    No DB connection is held while Claude or ElevenLabs is awaited. The speech client follows no
-    redirects, so the key and the clip go to one host.
-  - *The browser.* `Permissions-Policy: microphone=(self)` is in five places that must agree
-    (`router.rs` + `security_tests/headers.rs`, and the four `deploy/*.Caddyfile`s).
-    `useVoiceRecorder` asks for the microphone only from the click, stops itself at 10 s, and
-    releases every track however the recording ends (stop, cancel, error, close, unmount).
-    `usePrintProposals` queues one print at a time and never sends one twice: a print whose
-    request got no clear answer is `unsure` and is left alone, not retried.
 
 ## Life-counter devices
 
@@ -3244,11 +3184,60 @@ and `api/src/handlers/devices/`; the wire contract in
   `reorder_players_for`, `update_session_for`, `finish_session_for`, `delete_session_for`. A
   missed wake is latency, not a bug (the re-check and the digest), but a new such core should
   join the list.
+- **The print assistant proposes; it never prints.** `api/src/print_assistant/` turns what someone
+  says to their paired counter ("a random human token", "the zombie my commander makes") into 0–5
+  prints for them to confirm on it. There is no print tool and no write tool in its loop, and
+  adding one breaks the feature's whole safety argument.
+  - *Gate.* On iff `PRINT_ASSISTANT_ENABLED`, resolved once at boot by
+    `print_assistant::settings::resolve`: on without any one of `PRINTERS_ENABLED`,
+    `LIFE_DEVICES_ENABLED`, `ANTHROPIC_API_KEY`, `PRINT_ASSISTANT_MODEL` and
+    `ELEVENLABS_API_KEY`, or with a cap that is not a whole number ≥ 1, **refuses to start**, so
+    there is no half-configured state to handle. The model has no default and no model id appears
+    anywhere in the repo (a default would go stale silently); tests use a made-up one.
+  - *Who.* A paired life counter, on its own voice routes, and nobody else: the web app, an API
+    key, an OAuth app and an MCP client have no route to it (pinned by
+    `security_tests::print_assistant`). Someone at a browser who wants to print in plain words
+    connects an assistant over MCP (`print_card` / `print_slip`). A second door means revisiting
+    `oauthConsent.ts` and the spend caps. The cores (`assist_for`, `voice::transcribe_for`) take no
+    HTTP types.
+  - *Tools.* Exactly `tools::MCP_TOOLS` — a hand-picked list of MCP **read** tools about cards,
+    decks and tags, run in-process through the one `mcp::server::dispatch` (so undeclared
+    arguments, the deck seal and the tools' own rate classes all hold) — plus four of its own:
+    `find_cards` (the listing's filter through `filter_cards`, ≤ 30 rows that carry type line,
+    size, colours and short text, so same-named tokens can be told apart; it replaces
+    `search_cards` here, in the shared tools' descriptions too, and the shared MCP row is
+    untouched), `get_deck_tokens` (a deck's tokens, Analytics class, or one card's for a seat with
+    only a commander; `made_by_commander` is judged over every source, before the source lists are
+    cut), `pick_random_cards` (the server draws, over distinct cards, never the model) and
+    `propose_prints`. The shared ones are pinned by test to be reads that exist. Nothing about the
+    collection, sharing, alerts or the account. A name off the list is an error result, never
+    dispatched. It works with `MCP_ENABLED` off and changes nothing at `/api/mcp`.
+  - *Proposals are checked, not trusted.* Every `propose_prints` item is resolved to a real card
+    or a slip the renderer can print; one bad item sends the whole call back to the model as an
+    error it can correct. `refusal` and `max_tokens` replies are never acted on, even with a
+    whole-looking tool call in them.
+  - *Bounds.* 6 turns, 8 tool calls a turn, 24 KiB a tool result, 96 KiB of them a conversation
+    (every turn re-sends them all, so this is what keeps one counted request near one request's
+    price; past it lookups answer an error and only `propose_prints` runs), 45 s in all, 8
+    conversations at once per process and one per account (a drop guard, taken before the spend
+    charge). A clip is raw 16 kHz mono PCM, ≤ 512 KiB, so its bytes bound its length (16 s). The
+    key terms' deck reads charge the Analytics class; with none left the clip is transcribed with
+    fewer terms. The life session is read through `load_session` (foreign = **404**); its names,
+    like the request, reach the model inside one delimited block they cannot close.
+  - *Spend caps fail closed.* `ratelimit/spend.rs` (per user a minute and a day, and per
+    deployment a day; shared through Redis when it is configured) is charged after the shape
+    checks and **before** any model or speech work. It is not `RATE_LIMIT_ENABLED`'s: turning rate
+    limiting off does not turn these off, and a Redis that is configured but can't answer is a
+    **503**, never a free pass. Voice has its own pool. A refused charge spends nothing; a failed
+    upstream call is not refunded.
+  - *Privacy.* Never logged, at any level by our code: the request, the audio, the transcript, the
+    keys, an upstream error's body (status and request id only; the client gets one fixed `503`).
+    No DB connection is held while Claude or ElevenLabs is awaited. The speech client follows no
+    redirects, so the key and the clip go to one host.
 - **A spoken print** (`life_devices/{voice,proposals}.rs`, handlers `life_devices/voice.rs`):
   a clip into words, the words into prints to confirm, one confirmed print onto a printer.
-  - *Gate.* `Config::life_voice_print_enabled` — life devices, printers **and** the print
-    assistant with voice; without any of them the three routes are not registered (404). The
-    games list's top-level `voice_print` tells the device. It is **never** a `DeviceGame` field:
+  - *Gate.* `Config::life_voice_print_enabled` — the print assistant is on, which needs all the
+    rest; without it the three routes are not registered (404). The games list's top-level `voice_print` tells the device. It is **never** a `DeviceGame` field:
     that would move every game's `version`.
   - *The token prints only what was proposed to it.* It names a proposal, never a card or a
     slip: `assist` remembers each proposal in `life_device_proposals` under an unguessable id
@@ -3268,18 +3257,18 @@ and `api/src/handlers/devices/`; the wire contract in
     its own attempt only: after a lost answer only a `200` settles it. A printed proposal is recognised before the copies, the rate class and the printer
     are looked at, and past the 10 minutes, until the prune takes it with its job's day
     (`PRINTED_PROPOSAL_RETENTION`): a late retry must not be told nothing was queued.
-  - *Budgets are the account's.* The same cores as the app's, so one set of spend caps, one
-    running request per account and the same clip bounds. The device routes sit outside the
-    per-user limiter, so the print charges the **Import** class itself, as every print route
-    does. An account with no printer is **409** `no_printer` before anything is charged or sent;
-    the game (`load_session`, **404**) and the printers are therefore read before the spend
-    charge here, unlike on the app's routes.
+  - *Budgets are the account's.* One set of spend caps and one running request per account,
+    whichever of its counters asks. The device routes sit outside the per-user limiter, so the
+    print charges the **Import** class itself, as every print route does. An account with no
+    printer is **409** `no_printer` before anything is charged or sent, so the game
+    (`load_session`, **404**) and the printers are read before the spend charge.
   - *Kept.* A row holds a card id, or the slip the assistant wrote; never the clip or the words
     spoken, which are not logged either. Unpair, a password reset, the device prune and account
     deletion remove rows. No DB connection is held across speech, the model, the art fetch or
     the render.
   - *Said when pairing.* With it on, `/life-devices/pair` and `/life-devices` say what a counter
-    may send and print (`useLifeVoicePrintEnabled`). Keep the wording in step with the token's
+    may send and print (`useLifeVoicePrintEnabled`, off `/api/config`'s display-only
+    `life_voice_print_enabled`). Keep the wording in step with the token's
     reach.
 - **Rate limiting.** Five per-IP classes (failing open): `LifeDevicePair` (`/device/pair`,
   10/min), `LifeDeviceToken` (`/device/token`, 120/min), `LifeDevice` (the four game routes,

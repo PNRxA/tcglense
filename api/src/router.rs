@@ -108,7 +108,7 @@ use crate::{
                 preview_pairing as preview_life_device_pairing,
             },
             voice::{
-                assist as life_device_assist, print as life_device_print,
+                MAX_ASSIST_REQUEST_BYTES, assist as life_device_assist, print as life_device_print,
                 transcribe as life_device_transcribe,
             },
         },
@@ -132,7 +132,6 @@ use crate::{
         },
         printers::{
             MAX_PRINT_JOB_REQUEST_BYTES, MAX_PRINTER_REQUEST_BYTES,
-            assist::{MAX_ASSIST_REQUEST_BYTES, assist, transcribe},
             device::{
                 ack_job as printer_ack_job, job_raster as printer_job_raster,
                 next_job as printer_next_job, pair as printer_pair, token as printer_token,
@@ -943,29 +942,6 @@ pub fn build_router(state: AppState) -> Router {
             )
     } else {
         private
-    };
-
-    // The print assistant (`PRINT_ASSISTANT_ENABLED`, which needs printers on — see
-    // `print_assistant`): a plain request into prints to confirm, and — only with an
-    // ElevenLabs key — a voice clip into the words of one. `SessionUser`; in this group for the
-    // per-user General bucket and `no-store`. The spend caps are charged in the cores, after
-    // the shape checks and before any other work.
-    let private = match &state.config.print_assistant {
-        Some(assistant) => {
-            let private = private.route(
-                "/api/printers/assist",
-                post(assist).layer(DefaultBodyLimit::max(MAX_ASSIST_REQUEST_BYTES)),
-            );
-            if assistant.voice.is_some() {
-                private.route(
-                    "/api/printers/assist/transcribe",
-                    post(transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
-                )
-            } else {
-                private
-            }
-        }
-        None => private,
     };
 
     // The signed-in user's half of the life-counter devices (`LIFE_DEVICES_ENABLED`, see
@@ -1923,7 +1899,7 @@ async fn security_headers_middleware(
         ),
         (
             "permissions-policy",
-            "geolocation=(), microphone=(self), camera=(self)",
+            "geolocation=(), microphone=(), camera=(self)",
         ),
     ] {
         insert_header_if_missing(headers, name, value);

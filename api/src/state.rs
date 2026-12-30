@@ -142,8 +142,8 @@ pub struct AppState {
     /// The SPA document service (`handlers::spa`): the cached shell + render permits, when
     /// the API serves documents (`WEB_ROOT` or `WEB_SHELL_URL`); `None` = it serves none.
     pub spa: Option<Arc<SpaDocuments>>,
-    /// The print assistant's running half (its clients to Claude and, with voice on,
-    /// ElevenLabs, and what bounds them); `None` while `PRINT_ASSISTANT_ENABLED` is off.
+    /// The print assistant's running half (its clients to Claude and ElevenLabs, and what bounds
+    /// them); `None` while `PRINT_ASSISTANT_ENABLED` is off.
     pub print_assistant: Option<Arc<PrintAssistant>>,
     /// The spend caps in front of those paid services. Unlike the rate limiters it fails
     /// closed (see `ratelimit`'s `spend` module).

@@ -1,6 +1,5 @@
 //! The words the transcription should listen for: the names of the tokens the table's decks
-//! make, and the helper slips'. Only for a clip spoken at a game — without one there is
-//! nothing to bias towards, and key terms cost extra.
+//! make, and the helper slips'.
 
 use std::collections::BTreeSet;
 

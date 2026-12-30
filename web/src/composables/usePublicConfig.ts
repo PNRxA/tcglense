@@ -79,29 +79,11 @@ export function useCardDisplaysEnabled() {
 }
 
 /**
- * Whether this deployment has the print assistant (`print_assistant_enabled`). Same semantics
- * as `usePrintersEnabled`: `false` until the config answers, and on a failed or older
- * (field-less) config — so its button never shows on a server that would 404 it.
- */
-export function usePrintAssistantEnabled() {
-  const query = usePublicConfigQuery()
-  return computed(() => query.data.value?.print_assistant_enabled === true)
-}
-
-/** Whether the print assistant also takes a spoken request (`print_assistant_voice_enabled`). */
-export function usePrintAssistantVoiceEnabled() {
-  const query = usePublicConfigQuery()
-  return computed(() => query.data.value?.print_assistant_voice_enabled === true)
-}
-
-/**
- * Whether a paired life counter can print by voice here: life-counter devices and the print
- * assistant's voice both on (the server's own rule, `Config::life_voice_print_enabled`; the
- * assistant already needs printers). Decides what the pairing page says a device may do, so it
- * is `false` only where the server has no such routes, or the config is not in yet.
+ * Whether a paired life counter can print by voice here (`life_voice_print_enabled`). Decides
+ * what the pairing and devices pages say a counter may send and print; `false` until the config
+ * answers, and on a failed or older (field-less) config.
  */
 export function useLifeVoicePrintEnabled() {
-  const devices = useLifeDevicesEnabled()
-  const voice = usePrintAssistantVoiceEnabled()
-  return computed(() => devices.value && voice.value)
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.life_voice_print_enabled === true)
 }

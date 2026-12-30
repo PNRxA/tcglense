@@ -17,7 +17,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use crate::error::AppError;
 use crate::print_assistant::settings::VoiceConfig;
 
-use super::audio::{AudioFormat, nothing_heard};
+use super::audio::nothing_heard;
 
 pub const ENDPOINT: &str = "https://api.elevenlabs.io/v1/speech-to-text";
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -56,30 +56,23 @@ impl SpeechToText {
         self.permits.try_acquire().ok()
     }
 
-    /// The words in `audio`, as the service heard them (possibly none).
+    /// The words in `audio` ([`super::audio`]'s one format), as the service heard them (possibly
+    /// none).
     pub(super) async fn transcribe(
         &self,
         audio: Bytes,
-        format: AudioFormat,
         keyterms: &[String],
     ) -> Result<String, AppError> {
-        let (file_name, media_type) = format.upload();
         let file = Part::stream(audio)
-            .file_name(file_name)
-            .mime_str(media_type)
+            .file_name("clip.pcm")
+            .mime_str("application/octet-stream")
             .map_err(|_| AppError::Internal("bad clip media type".to_string()))?;
         let mut form = Form::new()
             .text("model_id", self.model.clone())
             .text("tag_audio_events", "false")
             .text("diarize", "false")
             .text("timestamps_granularity", "none")
-            .text(
-                "file_format",
-                match format {
-                    AudioFormat::Pcm16k => "pcm_s16le_16",
-                    _ => "other",
-                },
-            );
+            .text("file_format", "pcm_s16le_16");
         for term in keyterms {
             form = form.text("keyterms", term.clone());
         }
@@ -123,7 +116,6 @@ fn unreachable(err: &reqwest::Error) -> AppError {
 
 fn unavailable() -> AppError {
     AppError::ServiceUnavailable(
-        "voice requests are unavailable right now; type it instead, or try again in a moment"
-            .to_string(),
+        "voice requests are unavailable right now; try again in a moment".to_string(),
     )
 }

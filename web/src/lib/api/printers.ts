@@ -1,8 +1,6 @@
 import { request } from './client'
 import { makePairedDeviceApi } from './devicePairing'
 import type {
-  PrintAssistRequest,
-  PrintAssistResponse,
   PrintCardRequest,
   PrintCardResponse,
   PrintPreview,
@@ -11,7 +9,6 @@ import type {
   PrintJobInfo,
   PrintJobList,
   PrintSlipRequest,
-  PrintTranscript,
   SlipCatalog,
   SlipRequest,
 } from './generated'
@@ -27,10 +24,6 @@ import type {
 
 export type {
   PairingPreview,
-  PrintAssistRequest,
-  PrintAssistResponse,
-  PrintProposal,
-  PrintTranscript,
   PrinterList,
   PrintCardRequest,
   PrintCardResponse,
@@ -122,48 +115,6 @@ export function printSlip(
     method: 'POST',
     token,
     body,
-  })
-}
-
-// The print assistant (`PRINT_ASSISTANT_ENABLED`): a plain request into prints to confirm. It
-// queues nothing; confirming is `printCard` / `printSlip` above.
-
-/** Longest request the assistant takes (a longer one is a 422). */
-export const MAX_ASSIST_REQUEST_CHARS = 500
-/** Largest voice clip it takes, in bytes (a larger one is a 413). */
-export const MAX_VOICE_CLIP_BYTES = 512 * 1024
-
-/** What a plain request could print. The server gives up after 45 s; so do we, just after. */
-export function assistPrint(
-  token: string,
-  body: PrintAssistRequest,
-  signal?: AbortSignal,
-): Promise<PrintAssistResponse> {
-  return request<PrintAssistResponse>('/api/printers/assist', {
-    method: 'POST',
-    token,
-    body,
-    signal,
-    timeoutMs: 55_000,
-  })
-}
-
-/** The words of a spoken request (`print_assistant_voice_enabled`); ask with them through
- *  `assistPrint`. A life session's decks help it hear their tokens' names. */
-export function transcribePrintRequest(
-  token: string,
-  clip: Blob,
-  lifeSessionId?: number,
-  signal?: AbortSignal,
-): Promise<PrintTranscript> {
-  const query = lifeSessionId === undefined ? '' : `?life_session_id=${lifeSessionId}`
-  return request<PrintTranscript>(`/api/printers/assist/transcribe${query}`, {
-    method: 'POST',
-    token,
-    rawBody: clip,
-    contentType: clip.type,
-    signal,
-    timeoutMs: 40_000,
   })
 }
 

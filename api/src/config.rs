@@ -231,11 +231,12 @@ pub struct Config {
     /// registered (they 404) and a `tcge_` device token is a plain `401` everywhere (it is
     /// anyway, everywhere but those routes). **Not** a secret.
     pub card_displays_enabled: bool,
-    /// The **print assistant** (`PRINT_ASSISTANT_ENABLED` with `ANTHROPIC_API_KEY` and
-    /// `PRINT_ASSISTANT_MODEL`, see [`crate::print_assistant`]): a plain request ("two
-    /// treasures") turned by Claude into prints to confirm, and with `ELEVENLABS_API_KEY` a
-    /// spoken one. `None` (the default) = off: none of its routes are registered. Both keys
-    /// are **secret**, redacted by the struct's own `Debug`.
+    /// The **print assistant** (`PRINT_ASSISTANT_ENABLED`, see [`crate::print_assistant`]): a
+    /// request spoken to a paired life counter ("two treasures") turned by Claude into prints to
+    /// confirm there. `Some` only when complete: printers, life-counter devices,
+    /// `ANTHROPIC_API_KEY`, `PRINT_ASSISTANT_MODEL` and `ELEVENLABS_API_KEY`, or the boot fails.
+    /// `None` (the default) = off: none of its routes are registered. Both keys are **secret**,
+    /// redacted by the struct's own `Debug`.
     pub print_assistant: Option<PrintAssistantConfig>,
     /// Version tag stamped on built fingerprints and used to load the match index.
     /// Bump it to invalidate every stored fingerprint and force a rebuild when the hash
@@ -1088,6 +1089,7 @@ impl Config {
         let print_assistant = settings::resolve(settings::RawSettings {
             enabled: env_bool("PRINT_ASSISTANT_ENABLED", false),
             printers_enabled,
+            life_devices_enabled,
             anthropic_api_key: env_trimmed("ANTHROPIC_API_KEY").as_deref(),
             model: env_trimmed("PRINT_ASSISTANT_MODEL").as_deref(),
             user_daily_limit: env_trimmed("PRINT_ASSISTANT_USER_DAILY_LIMIT").as_deref(),
@@ -1226,16 +1228,11 @@ impl Config {
         &self.public_site_url
     }
 
-    /// Whether a paired life counter can ask for a print by voice: life-counter devices, and
-    /// the print assistant (which needs printers) with voice on. The one gate for the device's
-    /// voice routes and the `voice_print` it is told.
+    /// Whether a paired life counter can ask for a print by voice: the print assistant is on
+    /// (which needs all the rest, see [`settings::resolve`]). The one gate for the device's voice
+    /// routes, the `voice_print` it is told and what the pairing page says it may do.
     pub fn life_voice_print_enabled(&self) -> bool {
-        self.life_devices_enabled
-            && self.printers_enabled
-            && self
-                .print_assistant
-                .as_ref()
-                .is_some_and(|assistant| assistant.voice.is_some())
+        self.print_assistant.is_some()
     }
 
     /// Whether the OAuth 2.1 authorization server is on: `OAUTH_ENABLED` **or**

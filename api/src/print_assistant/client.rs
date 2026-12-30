@@ -67,7 +67,7 @@ impl AssistantModel for ClaudeModel {
 }
 
 /// Log a failed call. Never the error's own text: an API error can quote the request, which
-/// holds what the person typed.
+/// holds what the person said.
 fn report(err: &CallError) -> ModelError {
     match err {
         CallError::Api(api) => tracing::warn!(

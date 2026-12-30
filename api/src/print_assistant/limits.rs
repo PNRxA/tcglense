@@ -9,7 +9,7 @@ use crate::{
 
 use super::settings::DailyLimits;
 
-/// Requests a minute one account may make: a person retyping, not a script.
+/// Requests a minute one account may make: a person asking again, not a script.
 const ASSIST_PER_MINUTE: u32 = 5;
 /// Voice clips a minute one account may have transcribed.
 const VOICE_PER_MINUTE: u32 = 5;

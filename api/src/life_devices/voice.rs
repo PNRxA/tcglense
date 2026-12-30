@@ -1,9 +1,9 @@
 //! A spoken print from a life counter: a clip into words, the words into prints to confirm, and
-//! one of those onto a printer. The first two are the print assistant's own cores
-//! ([`crate::print_assistant`]), run for the device's owner about the game on its screen, so
-//! every bound the app's routes have — spend caps, one request at a time, the shape of a clip —
-//! is the same one here, drawn from the same budgets. The third is the only way a device token
-//! reaches a printer, and only for what [`super::proposals`] remembers offering it.
+//! one of those onto a printer. The first two are the print assistant's cores
+//! ([`crate::print_assistant`]), run for the device's owner about the game on its screen: its
+//! bounds — spend caps, one request at a time — are the account's, whichever of its counters
+//! asks. The third is the only way a device token reaches a printer, and only for what
+//! [`super::proposals`] remembers offering it.
 //!
 //! An account with no printer is told so (`409 no_printer`) before anything is spent. The words
 //! and the clip are neither stored nor logged.
@@ -21,10 +21,7 @@ use crate::{
     entities::{paired_device, prelude::User, user},
     error::AppError,
     handlers::{printers::dto::SlipRequest, shared::CardResponse, tools::life::load_session},
-    print_assistant::{
-        AssistRequest, Proposal, assist_for, clean,
-        voice::{Clip, audio::AudioFormat, transcribe_for},
-    },
+    print_assistant::{Proposal, assist_for, clean, voice::transcribe_for},
     printers::{print, slips::HelperSlip},
     ratelimit::{StricterClass, charge_user_class},
     state::AppState,
@@ -101,13 +98,7 @@ pub async fn transcribe(
     audio: Bytes,
 ) -> Result<String, AppError> {
     let owner = ready(state, device, game_id).await?;
-    let clip = Clip {
-        audio,
-        format: AudioFormat::Pcm16k,
-        game: Some(DEVICE_GAME.to_string()),
-        life_session_id: Some(game_id),
-    };
-    transcribe_for(state, &owner, clip).await
+    transcribe_for(state, &owner, DEVICE_GAME, game_id, audio).await
 }
 
 /// Prints for `request`, made at `game_id`, each remembered for this device.
@@ -115,15 +106,10 @@ pub async fn assist(
     state: &AppState,
     device: &paired_device::Model,
     game_id: i32,
-    request: String,
+    request: &str,
 ) -> Result<DeviceAnswer, AppError> {
     let owner = ready(state, device, game_id).await?;
-    let request = AssistRequest {
-        request,
-        game: Some(DEVICE_GAME.to_string()),
-        life_session_id: Some(game_id),
-    };
-    let answer = assist_for(state, &owner, request).await?;
+    let answer = assist_for(state, &owner, DEVICE_GAME, game_id, request).await?;
     let mut subjects = Vec::with_capacity(answer.proposals.len());
     let mut lines = Vec::with_capacity(answer.proposals.len());
     for proposal in answer.proposals {

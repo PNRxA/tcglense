@@ -770,14 +770,6 @@ mod coverage_drift {
             "rename / unpair a printer; SPA session flow, opt-in",
         ),
         (
-            "/api/printers/assist",
-            "the SPA's print assistant (a paid model call per request); session-only, opt-in",
-        ),
-        (
-            "/api/printers/assist/transcribe",
-            "the SPA's spoken print request (a paid transcription per clip); session-only, opt-in",
-        ),
-        (
             "/api/printers/device/pair",
             "printer firmware protocol: open a pairing; device-only, opt-in",
         ),

@@ -1,31 +1,27 @@
 //! A spoken print from a paired life counter (`/api/life-devices/device/…/voice/…`) over the
 //! real router, with a scripted model and a stand-in for ElevenLabs: when the routes exist and
 //! how the device learns it, the one credential, whose games, that an account without a printer
-//! spends nothing, that the caps are the account's own — shared with the app — and that the
-//! token prints only what was proposed to that very device, once.
-
-use std::sync::Arc;
+//! spends nothing, that the caps are the account's own — whichever of its counters asks — and that
+//! the token prints only what was proposed to that very device, once.
 
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
-    sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, sea_query::Expr,
 };
 
 use super::harness::*;
 use super::life_devices::{PW, device_app, paired_device, reset_password};
 use super::mcp::{API_RESOURCE, token_for, user_with_key};
-use super::print_assistant::{ASSIST, ROOMY, Setup, assistant_app, game_with_deck, treasure_deck};
-use super::print_assistant_voice::{Upstream, clip};
 use super::printers::paired_printer;
+use super::voice_table::{CLIP, DEVICE, Player, ROOMY, clip, proposes, table, table_with};
 use crate::{
     entities::{
-        card, life_device_proposal, paired_device as device_row,
+        card, paired_device as device_row,
         prelude::{Card, LifeDeviceProposal, PairedDevice, PrintJob},
         print_job,
     },
     life_devices::{PRINTED_PROPOSAL_RETENTION, PROPOSAL_TTL},
     print_assistant::{
-        scripted::{Script, Step, says, uses},
+        scripted::{Step, says},
         settings::DailyLimits,
         voice::MAX_AUDIO_BYTES,
     },
@@ -33,124 +29,6 @@ use crate::{
     ratelimit::{StricterClass, charge_user_class},
     test_support::card_model,
 };
-
-const DEVICE: &str = "/api/life-devices/device";
-/// A fifth of a second of raw PCM.
-const CLIP: usize = 6_400;
-
-struct Table {
-    app: TestApp,
-    script: Arc<Script>,
-    upstream: Upstream,
-}
-
-async fn table_with(steps: Vec<Step>, limits: DailyLimits, mcp: bool) -> Table {
-    let upstream = Upstream::start().await;
-    let (app, script) = assistant_app(Setup {
-        steps,
-        limits,
-        voice: Some((upstream.url.clone(), limits)),
-        mcp,
-        life_devices: true,
-    })
-    .await;
-    Table {
-        app,
-        script,
-        upstream,
-    }
-}
-
-async fn table() -> Table {
-    table_with(Vec::new(), ROOMY, false).await
-}
-
-/// Who is sitting at the table: an account, its life counter, its game.
-struct Player {
-    session: String,
-    token: String,
-    game: i64,
-}
-
-impl Table {
-    async fn post(&self, path: &str, bearer: &str, body: Value) -> (StatusCode, HeaderMap, Value) {
-        let request = json_with_bearer("POST", &format!("{DEVICE}{path}"), bearer, body);
-        send(&self.app, request).await
-    }
-
-    async fn player(&self, email: &str, ip: &str) -> Player {
-        let (session, _) = register(&self.app, email, PW).await;
-        let (_, token) = paired_device(&self.app, &session, ip).await;
-        let body = json!({ "player_count": 2 });
-        let (status, _, created) = self.post("/games", &token, body).await;
-        assert_eq!(status, StatusCode::CREATED, "{created:?}");
-        Player {
-            session,
-            token,
-            game: created["game"]["id"].as_i64().unwrap(),
-        }
-    }
-
-    async fn say(&self, token: &str, game: i64) -> (StatusCode, HeaderMap, Value) {
-        let uri = format!("{DEVICE}/games/{game}/voice/transcribe");
-        send(&self.app, clip(&uri, token, "audio/pcm", vec![0; CLIP])).await
-    }
-
-    async fn ask(&self, token: &str, game: i64) -> (StatusCode, HeaderMap, Value) {
-        let body = json!({ "request": "print the monarch" });
-        self.post(&format!("/games/{game}/voice/assist"), token, body)
-            .await
-    }
-
-    async fn print(
-        &self,
-        token: &str,
-        proposal: &str,
-        printer: i64,
-        copies: i64,
-    ) -> (StatusCode, Value) {
-        let body = json!({ "printer_id": printer, "copies": copies });
-        let path = format!("/voice/proposals/{proposal}/print");
-        let (status, _, answer) = self.post(&path, token, body).await;
-        (status, answer)
-    }
-
-    /// Have the monarch proposed to `player`'s device: the proposal's id.
-    async fn monarch(&self, player: &Player) -> String {
-        self.script.push(proposes(json!([{ "helper": "monarch" }])));
-        let (status, _, answer) = self.ask(&player.token, player.game).await;
-        assert_eq!(status, StatusCode::OK, "{answer:?}");
-        answer["proposals"][0]["id"].as_str().unwrap().to_string()
-    }
-
-    async fn jobs(&self) -> Vec<print_job::Model> {
-        PrintJob::find().all(&self.app.state.db).await.unwrap()
-    }
-
-    /// Make every remembered proposal `age` old.
-    async fn age(&self, age: chrono::Duration) {
-        LifeDeviceProposal::update_many()
-            .col_expr(
-                life_device_proposal::Column::CreatedAt,
-                Expr::value(chrono::Utc::now() - age),
-            )
-            .exec(&self.app.state.db)
-            .await
-            .unwrap();
-    }
-
-    async fn remembered(&self) -> u64 {
-        let db = &self.app.state.db;
-        LifeDeviceProposal::find().count(db).await.unwrap()
-    }
-}
-
-fn proposes(prints: Value) -> Step {
-    uses(&[(
-        "propose_prints",
-        json!({ "message": "Here you go.", "prints": prints }),
-    )])
-}
 
 /// One call to each of the three routes, as `bearer`.
 fn voice_calls(bearer: &str) -> Vec<Request<Body>> {
@@ -168,7 +46,7 @@ fn voice_calls(bearer: &str) -> Vec<Request<Body>> {
 }
 
 #[tokio::test]
-async fn the_routes_and_the_flag_come_with_every_part_and_not_without() {
+async fn the_routes_and_the_flag_come_with_the_assistant_and_not_without() {
     let voice_print = async |app: &TestApp, token: &str| {
         let games = get_with_bearer(&format!("{DEVICE}/games"), token);
         let (status, _, listed) = send(app, games).await;
@@ -183,33 +61,15 @@ async fn the_routes_and_the_flag_come_with_every_part_and_not_without() {
         }
     };
 
-    // Devices and printers, but no assistant.
+    // Devices and printers, but no assistant (which needs both, or the server doesn't start:
+    // `print_assistant::settings`).
     let app = device_app().await;
     let (session, _) = register(&app, "none@example.com", PW).await;
     let (_, token) = paired_device(&app, &session, "198.51.103.1").await;
     assert_eq!(voice_print(&app, &token).await, json!(false));
     absent(&app, &token).await;
 
-    // An assistant that only reads.
-    let (app, _) = assistant_app(Setup {
-        life_devices: true,
-        ..Setup::default()
-    })
-    .await;
-    let (session, _) = register(&app, "text@example.com", PW).await;
-    let (_, token) = paired_device(&app, &session, "198.51.103.2").await;
-    assert_eq!(voice_print(&app, &token).await, json!(false));
-    absent(&app, &token).await;
-
-    // Voice, but no life-counter devices.
-    let (app, _) = assistant_app(Setup {
-        voice: Some(("http://127.0.0.1:9/".to_string(), ROOMY)),
-        ..Setup::default()
-    })
-    .await;
-    absent(&app, &format!("tcgd_{}", "a".repeat(64))).await;
-
-    // All of it.
+    // With it.
     let table = table().await;
     let player = table.player("all@example.com", "198.51.103.3").await;
     assert_eq!(voice_print(&table.app, &player.token).await, json!(true));
@@ -238,13 +98,6 @@ async fn only_a_life_counters_token_is_taken() {
             let (status, _, _) = send(app, request).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
         }
-    }
-    // And the app's own two routes stay closed to the device's.
-    let (_, token) = paired_device(app, &session, "198.51.103.5").await;
-    for uri in [ASSIST, "/api/printers/assist/transcribe"] {
-        let body = json!({ "request": "x" });
-        let (status, _, _) = send(app, json_with_bearer("POST", uri, &token, body)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
     }
     assert_eq!(table.upstream.calls(), 0);
     assert!(table.script.requests().is_empty());
@@ -386,52 +239,51 @@ async fn without_a_printer_nothing_is_spent() {
 }
 
 #[tokio::test]
-async fn the_caps_are_the_accounts_whichever_door_it_uses() {
+async fn the_caps_are_the_accounts_whichever_counter_asks() {
     let two = DailyLimits {
         per_user: 2,
         total: 10,
     };
-    let steps = vec![says("One."), says("Two.")];
-    let table = table_with(steps, two, false).await;
-    let app = &table.app;
-    let player = table.player("caps@example.com", "198.51.103.13").await;
-    paired_printer(app, &player.session, "198.51.103.14").await;
+    let table = table_with(vec![says("One."), says("Two.")], two, false).await;
+    let player = table
+        .printing_player("caps@example.com", "198.51.103.13")
+        .await;
+    let (_, second) = paired_device(&table.app, &player.session, "198.51.103.14").await;
 
-    // One request from the app, one from the device: that was the day.
-    let in_app = || {
-        let body = json!({ "request": "a treasure" });
-        json_with_bearer("POST", ASSIST, &player.session, body)
-    };
-    assert_eq!(send(app, in_app()).await.0, StatusCode::OK);
-    let (status, _, _) = table.ask(&player.token, player.game).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, headers, refused) = table.ask(&player.token, player.game).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused:?}");
-    assert!(headers.contains_key("retry-after"));
-    assert_eq!(send(app, in_app()).await.0, StatusCode::TOO_MANY_REQUESTS);
+    // One request from each counter: that was the day, for both.
+    for token in [&player.token, &second] {
+        let (status, _, _) = table.ask(token, player.game).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    for token in [&player.token, &second] {
+        let (status, headers, refused) = table.ask(token, player.game).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused:?}");
+        assert!(headers.contains_key("retry-after"));
+    }
     assert_eq!(table.script.requests().len(), 2);
 
-    // Voice has its own count, and the device draws on that too.
-    let uri = "/api/printers/assist/transcribe";
-    let spoken = || clip(uri, &player.session, "audio/pcm", vec![0; CLIP]);
-    assert_eq!(send(app, spoken()).await.0, StatusCode::OK);
-    let (status, _, _) = table.say(&player.token, player.game).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, headers, _) = table.say(&player.token, player.game).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(headers.contains_key("retry-after"));
+    // Voice has its own count, shared the same way.
+    for token in [&player.token, &second] {
+        let (status, _, _) = table.say(token, player.game).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    for token in [&player.token, &second] {
+        let (status, headers, _) = table.say(token, player.game).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(headers.contains_key("retry-after"));
+    }
     assert_eq!(table.upstream.calls(), 2);
 }
 
 #[tokio::test]
-async fn an_account_has_one_request_running_whichever_door_it_uses() {
+async fn an_account_has_one_request_running_whichever_counter_asks() {
     let table = table_with(vec![Step::Hang], ROOMY, false).await;
-    let player = table.player("twice@example.com", "198.51.103.15").await;
-    paired_printer(&table.app, &player.session, "198.51.103.16").await;
-    let body = json!({ "request": "a treasure" });
-    let in_app = json_with_bearer("POST", ASSIST, &player.session, body);
+    let player = table
+        .printing_player("twice@example.com", "198.51.103.15")
+        .await;
+    let (_, second) = paired_device(&table.app, &player.session, "198.51.103.16").await;
     tokio::select! {
-        _ = send(&table.app, in_app) => panic!("the model never answers"),
+        _ = table.ask(&second, player.game) => panic!("the model never answers"),
         () = async {
             while table.script.requests().is_empty() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -440,7 +292,7 @@ async fn an_account_has_one_request_running_whichever_door_it_uses() {
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         } => {}
     }
-    // The app's request was dropped with its turn: the device may ask.
+    // The first counter's request was dropped with its turn: the other may ask.
     table.script.push(says("Here."));
     let (status, _, _) = table.ask(&player.token, player.game).await;
     assert_eq!(status, StatusCode::OK);
@@ -448,13 +300,18 @@ async fn an_account_has_one_request_running_whichever_door_it_uses() {
 
 #[tokio::test]
 async fn a_bad_body_costs_nothing() {
-    let table = table().await;
+    let one = DailyLimits {
+        per_user: 1,
+        total: 1,
+    };
+    let table = table_with(vec![says("Nothing fits.")], one, false).await;
     let app = &table.app;
     let player = table.player("shape@example.com", "198.51.103.17").await;
     paired_printer(app, &player.session, "198.51.103.18").await;
     let uri = format!("{DEVICE}/games/{}/voice/transcribe", player.game);
     for (content_type, bytes, expected) in [
         ("audio/webm", CLIP, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        ("audio/mpeg", CLIP, StatusCode::UNSUPPORTED_MEDIA_TYPE),
         ("application/json", 2, StatusCode::UNSUPPORTED_MEDIA_TYPE),
         (
             "audio/pcm; rate=8000",
@@ -476,6 +333,7 @@ async fn a_bad_body_costs_nothing() {
         assert!(refused["error"].is_string());
     }
     assert_eq!(table.upstream.calls(), 0);
+    // The one clip of the day is still there.
     let largest = clip(&uri, &player.token, "audio/pcm", vec![0; MAX_AUDIO_BYTES]);
     assert_eq!(send(app, largest).await.0, StatusCode::OK);
 
@@ -492,6 +350,11 @@ async fn a_bad_body_costs_nothing() {
     let (status, _, _) = table.post(&path, &player.token, huge).await;
     assert!(status.is_client_error());
     assert!(table.script.requests().is_empty());
+    // And so is the one request.
+    let longest = "é".repeat(500);
+    let (status, _, answer) = table.ask_for(&player.token, player.game, &longest).await;
+    assert_eq!(status, StatusCode::OK, "{answer:?}");
+    assert_eq!(answer["message"], "Nothing fits.");
 }
 
 #[tokio::test]
@@ -534,20 +397,6 @@ async fn a_game_or_a_proposal_that_is_not_the_devices_does_not_exist() {
     assert!(table.jobs().await.is_empty());
     let (status, _) = table.print(&ann.token, &proposal, ann_printer, 1).await;
     assert_eq!(status, StatusCode::OK);
-}
-
-/// The clip listens for the tokens of the decks at the table, read as the device's owner.
-#[tokio::test]
-async fn a_clip_listens_for_the_games_tokens() {
-    let table = table().await;
-    let player = table.player("terms@example.com", "198.51.103.24").await;
-    paired_printer(&table.app, &player.session, "198.51.103.25").await;
-    let deck_id = treasure_deck(&table.app, &player.session, "Prosper").await;
-    let game = game_with_deck(&table.app, &player.session, deck_id).await;
-    let (status, _, _) = table.say(&player.token, game).await;
-    assert_eq!(status, StatusCode::OK);
-    let term = ("keyterms".to_string(), "Treasure".to_string());
-    assert!(table.upstream.fields().contains(&term));
 }
 
 #[tokio::test]

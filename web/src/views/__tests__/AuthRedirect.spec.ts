@@ -75,8 +75,7 @@ beforeEach(() => {
     printers_enabled: false,
     life_devices_enabled: false,
     card_displays_enabled: false,
-    print_assistant_enabled: false,
-    print_assistant_voice_enabled: false,
+    life_voice_print_enabled: false,
   })
   mocks.register.mockReset()
 })

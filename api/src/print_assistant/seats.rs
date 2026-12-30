@@ -1,4 +1,4 @@
-//! The life-counter game a request is made from: who sits where, with which deck.
+//! The life-counter game a request is made at: who sits where, with which deck.
 
 use serde::Serialize;
 

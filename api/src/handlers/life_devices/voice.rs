@@ -1,14 +1,14 @@
 //! The device's three voice-print routes, thin shells over [`crate::life_devices::voice`]: a
 //! clip into words, the words into prints to confirm, and one confirmed print onto a printer.
 //! [`LifeCounterDevice`] only, like the game routes. Registered only while
-//! `Config::life_voice_print_enabled` (life-counter devices, printers and the print assistant
-//! with voice); the games list's `voice_print` says so to the device.
+//! `Config::life_voice_print_enabled` (the print assistant is on); the games list's
+//! `voice_print` says so to the device.
 
 use axum::{
     Json,
     body::Bytes,
     extract::{State, rejection::BytesRejection},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 
@@ -20,11 +20,27 @@ use crate::{
     devices::store,
     error::AppError,
     extract::{JsonBody, Path},
-    handlers::printers::assist::{clip_format, read_clip},
     life_devices::{extractor::LifeCounterDevice, voice as core},
-    print_assistant::voice::audio::AudioFormat,
+    print_assistant::voice::{MAX_AUDIO_BYTES, audio::is_clip},
     state::AppState,
 };
+
+/// Body cap of `assist`: 500 characters of any script, JSON-escaped.
+pub const MAX_ASSIST_REQUEST_BYTES: usize = 8 * 1024;
+
+/// The clip in a request's body, or the refusal to answer with.
+fn read_clip(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Box<Response>> {
+    body.map_err(|rejection| {
+        Box::new(if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            let limit = MAX_AUDIO_BYTES / 1024;
+            let error = format!("that recording is too long; the limit is {limit} KB");
+            let body = Json(serde_json::json!({ "error": error }));
+            (StatusCode::PAYLOAD_TOO_LARGE, body).into_response()
+        } else {
+            AppError::BadRequest("could not read the recording".to_string()).into_response()
+        })
+    })
+}
 
 /// `POST /api/life-devices/device/games/{game_id}/voice/transcribe` — the body is the clip, raw
 /// PCM and nothing else.
@@ -35,7 +51,8 @@ pub async fn transcribe(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    if clip_format(&headers) != Some(AudioFormat::Pcm16k) {
+    let content_type = headers.get(header::CONTENT_TYPE);
+    if !content_type.is_some_and(|value| value.to_str().is_ok_and(is_clip)) {
         return AppError::UnsupportedMediaType(
             "send audio/pcm: 16 kHz, mono, signed 16-bit little-endian".to_string(),
         )
@@ -58,7 +75,7 @@ pub async fn assist(
     Path(game_id): Path<i32>,
     JsonBody(body): JsonBody<VoiceAssistRequest>,
 ) -> Result<Json<VoiceAssistResponse>, AppError> {
-    let answer = core::assist(&state, &device, game_id, body.request).await?;
+    let answer = core::assist(&state, &device, game_id, &body.request).await?;
     let now = chrono::Utc::now();
     Ok(Json(VoiceAssistResponse {
         message: answer.message,

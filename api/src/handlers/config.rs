@@ -71,20 +71,17 @@ pub struct PublicConfig {
     /// the "send to display" actions; the `/api/card-displays…` routes themselves (404 when
     /// off) are the source of truth.
     pub card_displays_enabled: bool,
-    /// Whether this deployment has the print assistant (`PRINT_ASSISTANT_ENABLED`): a plain
-    /// request turned into prints to confirm. Display only — to show or hide its buttons; the
-    /// `/api/printers/assist` route itself (404 when off) is the source of truth.
-    pub print_assistant_enabled: bool,
-    /// Whether the print assistant also takes a spoken request (`ELEVENLABS_API_KEY`). Display
-    /// only — to show or hide the microphone; never `true` without `print_assistant_enabled`.
-    pub print_assistant_voice_enabled: bool,
+    /// Whether a paired life counter can print by voice (`PRINT_ASSISTANT_ENABLED`). Display
+    /// only — for what the life-devices and pairing pages say such a device may send and
+    /// print; the app itself has no such feature.
+    pub life_voice_print_enabled: bool,
 }
 
 /// `GET /api/config` -> `200 { "maintenance_mode": …, "turnstile_site_key": … ,
 /// "signups_enabled": …, "signups_disabled_message": …, "alerts_email_enabled": …,
 /// "oauth_enabled": …, "mcp_enabled": …, "mcp_url": …, "printers_enabled": …,
 /// "life_devices_enabled": …, "card_displays_enabled": …,
-/// "print_assistant_enabled": …, "print_assistant_voice_enabled": … }`.
+/// "life_voice_print_enabled": … }`.
 ///
 /// Registered in the private (no-store) router group: the value only changes on a
 /// redeploy and the payload is tiny, so there is nothing to cache. Panic-free.
@@ -115,11 +112,6 @@ pub async fn public_config(State(state): State<AppState>) -> impl IntoResponse {
         printers_enabled: state.config.printers_enabled,
         life_devices_enabled: state.config.life_devices_enabled,
         card_displays_enabled: state.config.card_displays_enabled,
-        print_assistant_enabled: state.config.print_assistant.is_some(),
-        print_assistant_voice_enabled: state
-            .config
-            .print_assistant
-            .as_ref()
-            .is_some_and(|assistant| assistant.voice.is_some()),
+        life_voice_print_enabled: state.config.life_voice_print_enabled(),
     })
 }

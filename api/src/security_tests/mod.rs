@@ -143,6 +143,7 @@ mod spa_html;
 mod subtypes;
 mod tag_browse;
 mod universal_search;
+mod voice_table;
 mod web_root;
 mod wishlist;
 mod wishlist_products;

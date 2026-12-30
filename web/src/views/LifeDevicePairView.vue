@@ -33,8 +33,8 @@ const pairing = useLifeDevicePairing()
         >. It can also take a spoken print request. The voice clip goes to ElevenLabs to be written
         out, with the names of tokens that game's decks make. The request goes to Anthropic's
         Claude, along with that game's player names and decks and what it looks up, which can be
-        your other decks, and counts towards your daily requests. What is found prints on your
-        printers after it's confirmed on the counter. The device can't see your collection or
+        your other decks, and counts towards your account's daily requests. What is found prints on
+        your printers after it's confirmed on the counter. The device can't see your collection or
         account details, or print anything else.</template
       ><template v-else>
         — and nothing else: it can't see your collection, decks or account details.</template

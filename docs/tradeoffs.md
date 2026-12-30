@@ -1151,47 +1151,6 @@ rules in `invariants.md` § Thermal printers):
   not something an app acting for the user should change. The MCP printer writes have no preview
   and no carve-out: the preview the SPA shows is the REST preview, and an assistant must show the
   user the card or slip, printer and copies and get a yes, because paper cannot be un-printed.
-- **The print assistant is a tool loop, not one prompt that answers in JSON.** Asking a model
-  for structured output in one shot is cheaper and faster, but it can only name what it already
-  remembers: it invents card ids, misses new sets, and can't know what "the token my commander
-  makes" is. Letting it search the catalog and read the user's decks — the same tools that work
-  well over MCP — is what makes a loose request land. The final answer is still structured:
-  `propose_prints` is a tool whose input the server checks, and a bad one goes back to be
-  corrected.
-- **It proposes and the person prints.** Paper can't be undone, a request can be misheard, and
-  decks and card text are other people's words in the model's context. With no print tool, the
-  worst a confused or manipulated answer can do is show a wrong proposal. The cost is one more
-  tap.
-- **The assistant is session-only.** An API key or an OAuth app has better ways to print, and
-  each call spends the operator's money at Anthropic. Opening it to them later means wording it in
-  the consent screen. A paired life counter is the exception ([below](#life-counter-devices)): its
-  owner approved it by hand, and it draws on the same daily caps.
-- **Its spend caps fail closed, unlike every other limiter here.** The rate limiters protect
-  capacity, so an outage of Redis should not take the site down with it; these protect a bill, and
-  an unreadable budget must be treated as spent. They are fixed windows on UTC days rather than a
-  smooth rate, because "30 a day" should mean 30 and be explainable; without Redis they are per
-  process and start over on a restart. An operator who wants a hard ceiling sets one at the
-  provider too.
-- **A clip's length is bounded by bytes.** Speech is billed by duration, but reading that from
-  WebM, MP4 and Ogg would mean three container parsers over untrusted input. A small cap for the
-  compressed formats and the daily count limit what a hand-made clip can cost, though they don't fix it in seconds; the cap
-  leaves room for a browser that ignores the recorder's bitrate hint.
-- **The assistant has its own card search.** The MCP server's compact rows suit an assistant that
-  shows links and prices; here a dozen tokens called "Bird" must be told apart by size, colours
-  and text, and links are dead weight. A second small tool over the same filter is cheaper than
-  widening every MCP answer.
-- **`PRINT_ASSISTANT_MODEL` has no default.** Models are retired on their own schedule, and a
-  baked-in id would break (or change the bill) long after anyone looked at it. The speech model
-  does have one, since it affects neither what is looked up nor what is proposed.
-- **What leaves the server.** The request, the seats' names and decks of the life game it was
-  asked from, and whatever the tools look up go to Anthropic; a recording and the names of the
-  tokens those decks make go to ElevenLabs. The dialog says so next to the field. Nothing is
-  logged or stored here. The SDK can log request bodies at `trace` under
-  `anthropic::http::body`, so don't run `RUST_LOG` at that level in production. ElevenLabs'
-  no-retention mode is an enterprise-only option we don't send.
-- **Speech is a separate step from asking.** The transcribe route only answers words; the app
-  shows them in the field and then asks. A mishearing is visible and can be edited, text keeps
-  working when speech is down, and a device can use either half.
 - **Device code flow, not a password or an API key on the device.** The printer has no
   keyboard; typing account credentials onto it is out of the question and a pasted API key
   would be a full-account credential sitting in a cheap device's flash. Instead it shows a
@@ -1287,6 +1246,48 @@ calls made, and what each costs:
   a phone. The device's view omits what it can't change, which is also what keeps the version
   from moving on things the device doesn't show. The game slug is fixed to `mtg` server-side
   (the reference firmware's only game); a `?game=` is reserved.
+- **Plain-words printing is the counter's alone.** A small round screen has no keyboard and no
+  assistant of its own, so there the server pays for one. Someone at a browser can already say
+  "print two treasures" to their own assistant over MCP; a second, server-paid way to do that in
+  the app is deliberately left out.
+- **The print assistant is a tool loop, not one prompt that answers in JSON.** Asking a model
+  for structured output in one shot is cheaper and faster, but it can only name what it already
+  remembers: it invents card ids, misses new sets, and can't know what "the token my commander
+  makes" is. Letting it search the catalog and read the user's decks — the same tools that work
+  well over MCP — is what makes a loose request land. The final answer is still structured:
+  `propose_prints` is a tool whose input the server checks, and a bad one goes back to be
+  corrected.
+- **It proposes and the person prints.** Paper can't be undone, a request can be misheard, and
+  decks and card text are other people's words in the model's context. With no print tool, the
+  worst a confused or manipulated answer can do is show a wrong proposal. The cost is one more
+  press.
+- **Its spend caps fail closed, unlike every other limiter here.** The rate limiters protect
+  capacity, so an outage of Redis should not take the site down with it; these protect a bill, and
+  an unreadable budget must be treated as spent. They are fixed windows on UTC days rather than a
+  smooth rate, because "30 a day" should mean 30 and be explainable; without Redis they are per
+  process and start over on a restart. An operator who wants a hard ceiling sets one at the
+  provider too.
+- **Only raw PCM is taken.** It is what the device has, and speech is billed by duration: with one
+  uncompressed format the byte cap is a length cap, and no container parser runs over untrusted
+  input.
+- **The assistant has its own card search.** The MCP server's compact rows suit an assistant that
+  shows links and prices; here a dozen tokens called "Bird" must be told apart by size, colours
+  and text, and links are dead weight. A second small tool over the same filter is cheaper than
+  widening every MCP answer.
+- **`PRINT_ASSISTANT_MODEL` has no default.** Models are retired on their own schedule, and a
+  baked-in id would break (or change the bill) long after anyone looked at it. The speech model
+  does have one, since it affects neither what is looked up nor what is proposed.
+- **The assistant is all or nothing at boot.** Without printers, counters or either service's key
+  it could do nothing, so the server refuses to start and names the missing setting, instead of
+  running with a switch that is on and has no effect.
+- **What leaves the server.** The request, the seats' names and decks of the life game it was
+  asked at, and whatever the tools look up go to Anthropic; a recording and the names of the
+  tokens those decks make go to ElevenLabs. The pairing and devices pages say so. Nothing is
+  logged here. The SDK can log request bodies at `trace` under
+  `anthropic::http::body`, so don't run `RUST_LOG` at that level in production. ElevenLabs'
+  no-retention mode is an enterprise-only option we don't send.
+- **Speech is a separate step from asking.** The transcribe route only answers words; the counter
+  shows them and then asks, so a mishearing is visible before anything is worked out.
 - **A counter may ask for a print, but only confirm what it was offered.** The obvious route
   ("print this card on that printer") would have turned a life-counter token, sitting in a cheap
   device's flash, into a print credential. Instead the server remembers what the assistant
@@ -1300,14 +1301,14 @@ calls made, and what each costs:
   render is thrown away. `job_id` has no foreign key, since a job leaving its queue must not make
   its proposal printable again, and a printed proposal answers for about a day rather than ten
   minutes, so a late retry hears "already printed" and not "expired".
-- **Counters paired earlier gain it when the operator turns voice on.** Nothing is asked again.
+- **Counters paired earlier gain it when the operator turns it on.** Nothing is asked again.
   The new reach is narrow (the owner's own printers, only what was proposed to that device, inside
   the owner's own caps), and a re-approval would need a scope on every device token for one
   feature. The pairing page says it before approval, and the devices page says it to everyone
   else.
-- **`no_printer` is read before the budget is charged.** On the app's routes the spend cap comes
-  before any database work; here a game and a printer list are read first, so an account that
-  could never print spends nothing. Both are small indexed reads behind a 30/min class.
+- **`no_printer` is read before the budget is charged.** A game and a printer list are read
+  first, so an account that could never print spends nothing. Both are small indexed reads behind
+  a 30/min class.
 - **The web view polls only when the flag is on.** The live game had no background refresh (a
   read in flight could clobber a just-committed total). With a device able to change the game,
   it now re-reads every 5 s — only when devices are enabled on the server, the page is visible,

@@ -29,11 +29,10 @@ pub struct PrintAssistantConfig {
     /// The Claude model id (`PRINT_ASSISTANT_MODEL`): required, never defaulted.
     pub model: String,
     pub limits: DailyLimits,
-    /// Speech-to-text, on when `ELEVENLABS_API_KEY` is set too.
-    pub voice: Option<VoiceConfig>,
+    pub voice: VoiceConfig,
 }
 
-/// ElevenLabs speech-to-text. `Debug` redacts the key.
+/// The assistant's speech-to-text (ElevenLabs). `Debug` redacts the key.
 #[derive(Clone)]
 pub struct VoiceConfig {
     /// ElevenLabs API key (`ELEVENLABS_API_KEY`). Secret.
@@ -68,6 +67,7 @@ impl std::fmt::Debug for VoiceConfig {
 pub struct RawSettings<'a> {
     pub enabled: bool,
     pub printers_enabled: bool,
+    pub life_devices_enabled: bool,
     pub anthropic_api_key: Option<&'a str>,
     pub model: Option<&'a str>,
     pub user_daily_limit: Option<&'a str>,
@@ -95,6 +95,14 @@ pub fn resolve(raw: RawSettings<'_>) -> Result<Option<PrintAssistantConfig>, Str
                 .to_string(),
         );
     }
+    if !raw.life_devices_enabled {
+        return Err(
+            "PRINT_ASSISTANT_ENABLED is on but LIFE_DEVICES_ENABLED is not. The print assistant \
+             is asked by voice from a paired life counter, and nowhere else: set \
+             LIFE_DEVICES_ENABLED=true too, or turn PRINT_ASSISTANT_ENABLED off."
+                .to_string(),
+        );
+    }
     let api_key = trimmed(raw.anthropic_api_key).ok_or(
         "PRINT_ASSISTANT_ENABLED is on but ANTHROPIC_API_KEY is not set. Set the Anthropic API \
          key the print assistant calls Claude with, or turn PRINT_ASSISTANT_ENABLED off.",
@@ -103,6 +111,11 @@ pub fn resolve(raw: RawSettings<'_>) -> Result<Option<PrintAssistantConfig>, Str
         "PRINT_ASSISTANT_ENABLED is on but PRINT_ASSISTANT_MODEL is not set. There is no \
          default: set it to a current Claude model id from \
          https://platform.claude.com/docs/en/about-claude/models/overview, or turn \
+         PRINT_ASSISTANT_ENABLED off.",
+    )?;
+    let voice_api_key = trimmed(raw.elevenlabs_api_key).ok_or(
+        "PRINT_ASSISTANT_ENABLED is on but ELEVENLABS_API_KEY is not set. The print assistant is \
+         only ever spoken to: set the ElevenLabs API key it transcribes speech with, or turn \
          PRINT_ASSISTANT_ENABLED off.",
     )?;
     let limits = DailyLimits {
@@ -117,24 +130,21 @@ pub fn resolve(raw: RawSettings<'_>) -> Result<Option<PrintAssistantConfig>, Str
             DEFAULT_DAILY_LIMIT,
         )?,
     };
-    let voice = match trimmed(raw.elevenlabs_api_key) {
-        None => None,
-        Some(api_key) => Some(VoiceConfig {
-            api_key,
-            model: trimmed(raw.stt_model).unwrap_or_else(|| DEFAULT_STT_MODEL.to_string()),
-            limits: DailyLimits {
-                per_user: limit(
-                    "PRINT_ASSISTANT_VOICE_USER_DAILY_LIMIT",
-                    raw.voice_user_daily_limit,
-                    DEFAULT_VOICE_USER_DAILY_LIMIT,
-                )?,
-                total: limit(
-                    "PRINT_ASSISTANT_VOICE_DAILY_LIMIT",
-                    raw.voice_daily_limit,
-                    DEFAULT_VOICE_DAILY_LIMIT,
-                )?,
-            },
-        }),
+    let voice = VoiceConfig {
+        api_key: voice_api_key,
+        model: trimmed(raw.stt_model).unwrap_or_else(|| DEFAULT_STT_MODEL.to_string()),
+        limits: DailyLimits {
+            per_user: limit(
+                "PRINT_ASSISTANT_VOICE_USER_DAILY_LIMIT",
+                raw.voice_user_daily_limit,
+                DEFAULT_VOICE_USER_DAILY_LIMIT,
+            )?,
+            total: limit(
+                "PRINT_ASSISTANT_VOICE_DAILY_LIMIT",
+                raw.voice_daily_limit,
+                DEFAULT_VOICE_DAILY_LIMIT,
+            )?,
+        },
     };
     Ok(Some(PrintAssistantConfig {
         api_key,
@@ -172,8 +182,10 @@ mod tests {
         RawSettings {
             enabled: true,
             printers_enabled: true,
+            life_devices_enabled: true,
             anthropic_api_key: Some("sk-secret"),
             model: Some("test-model"),
+            elevenlabs_api_key: Some("el-secret"),
             ..RawSettings::default()
         }
     }
@@ -183,21 +195,27 @@ mod tests {
         let raw = RawSettings {
             enabled: false,
             daily_limit: Some("nonsense"),
-            elevenlabs_api_key: Some("el-secret"),
             ..complete()
         };
         assert!(resolve(raw).unwrap().is_none());
     }
 
     #[test]
-    fn on_needs_printers_a_key_and_a_model() {
+    fn on_needs_every_part_of_a_spoken_print() {
         for (raw, name) in [
             (
                 RawSettings {
                     printers_enabled: false,
                     ..complete()
                 },
-                "PRINTERS_ENABLED",
+                "PRINTERS_ENABLED is not",
+            ),
+            (
+                RawSettings {
+                    life_devices_enabled: false,
+                    ..complete()
+                },
+                "LIFE_DEVICES_ENABLED is not",
             ),
             (
                 RawSettings {
@@ -220,15 +238,30 @@ mod tests {
                 },
                 "PRINT_ASSISTANT_MODEL",
             ),
+            (
+                RawSettings {
+                    elevenlabs_api_key: None,
+                    ..complete()
+                },
+                "ELEVENLABS_API_KEY",
+            ),
+            (
+                RawSettings {
+                    elevenlabs_api_key: Some(" \n"),
+                    ..complete()
+                },
+                "ELEVENLABS_API_KEY",
+            ),
         ] {
             let message = resolve(raw).expect_err(name);
             assert!(message.contains(name), "{message}");
-            assert!(!message.contains("sk-secret"), "{message}");
+            assert!(message.contains("turn PRINT_ASSISTANT_ENABLED off"));
+            assert!(!message.contains("-secret"), "{message}");
         }
     }
 
     #[test]
-    fn defaults_fill_the_caps_and_voice_needs_only_its_key() {
+    fn defaults_fill_the_caps() {
         let config = resolve(complete()).unwrap().unwrap();
         assert_eq!(config.model, "test-model");
         assert_eq!(
@@ -238,7 +271,6 @@ mod tests {
                 total: 500
             }
         );
-        assert!(config.voice.is_none(), "no ElevenLabs key, no voice");
 
         let config = resolve(RawSettings {
             elevenlabs_api_key: Some(" el-secret\n"),
@@ -247,7 +279,7 @@ mod tests {
         })
         .unwrap()
         .unwrap();
-        let voice = config.voice.unwrap();
+        let voice = config.voice;
         assert_eq!(voice.api_key, "el-secret");
         assert_eq!(voice.model, DEFAULT_STT_MODEL);
         assert_eq!(voice.limits.per_user, 7);
@@ -263,16 +295,18 @@ mod tests {
             })
             .expect_err(bad);
             assert!(message.contains("PRINT_ASSISTANT_DAILY_LIMIT"), "{message}");
+            let message = resolve(RawSettings {
+                voice_daily_limit: Some(bad),
+                ..complete()
+            })
+            .expect_err(bad);
+            assert!(message.contains("PRINT_ASSISTANT_VOICE_DAILY_LIMIT"));
         }
     }
 
     #[test]
     fn debug_redacts_both_keys() {
-        let config = resolve(RawSettings {
-            elevenlabs_api_key: Some("el-secret"),
-            ..complete()
-        })
-        .unwrap();
+        let config = resolve(complete()).unwrap();
         let debug = format!("{config:?}");
         assert!(!debug.contains("secret"), "{debug}");
         assert!(debug.contains("[redacted]") && debug.contains("test-model"));

@@ -30,22 +30,6 @@ vi.mock('@/composables/usePublicConfig', async (importOriginal) => {
   }
 })
 
-// Whether the print assistant is on offer is its own composable's test; here, where it shows.
-const canPrint = vi.hoisted(() => ({ value: false }))
-vi.mock('@/composables/usePrintAssistantEntry', async () => {
-  const { ref } = await import('vue')
-  return {
-    usePrintAssistantEntry: () => {
-      const open = ref(false)
-      const opened = ref(false)
-      const show = () => {
-        open.value = opened.value = true
-      }
-      return { available: ref(canPrint.value), open, opened, show }
-    },
-  }
-})
-
 const { default: LifeSessionView } = await import('../LifeSessionView.vue')
 
 const GAME = {
@@ -66,10 +50,8 @@ const GAME = {
 
 let wrapper: VueWrapper
 let queryClient: QueryClient
-let render: () => Promise<void>
 
 beforeEach(async () => {
-  canPrint.value = false
   // A phone, so the running game opens in focus mode.
   vi.stubGlobal('matchMedia', () => ({
     matches: true,
@@ -87,15 +69,12 @@ beforeEach(async () => {
     history: createMemoryHistory(),
     routes: [{ path: '/:rest(.*)*', component: { template: '<div />' } }],
   })
-  render = async () => {
-    wrapper = mount(LifeSessionView, {
-      shallow: true,
-      props: { game: 'mtg', sessionId: '7' },
-      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
-    })
-    await flushPromises()
-  }
-  await render()
+  wrapper = mount(LifeSessionView, {
+    shallow: true,
+    props: { game: 'mtg', sessionId: '7' },
+    global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+  })
+  await flushPromises()
 })
 
 afterEach(() => {
@@ -139,24 +118,5 @@ describe('LifeSessionView full screen', () => {
 
     expect(wrapper.find('life-sign-in-prompt-stub').exists()).toBe(true)
     expect(useShellStore().fullViewport).toBe(false)
-  })
-})
-
-describe('LifeSessionView print assistant', () => {
-  const askButton = () => wrapper.find('[aria-label="Ask for a print"]')
-
-  it('is in the full-screen toolbar when it is on offer, and asks about this game', async () => {
-    expect(askButton().exists()).toBe(false)
-
-    wrapper.unmount()
-    canPrint.value = true
-    await render()
-    expect(useShellStore().fullViewport).toBe(true)
-    // Loaded only once it is asked for.
-    expect(wrapper.find('print-assistant-dialog-stub').exists()).toBe(false)
-    await askButton().trigger('click')
-    await flushPromises()
-    const dialog = wrapper.find('print-assistant-dialog-stub')
-    expect(dialog.attributes('life-session-id')).toBe('7')
   })
 })

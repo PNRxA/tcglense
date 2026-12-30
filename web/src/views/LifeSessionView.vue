@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
 import {
   Maximize2,
   Minimize2,
   MoreVertical,
-  Printer,
   Repeat2,
   Sigma,
   Trash2,
@@ -43,7 +42,6 @@ import {
 } from '@/composables/useLifeCounter'
 import { useLifeSession } from '@/composables/useLifeSession'
 import { countersFor, type LifeCounterKind } from '@/lib/lifeCounters'
-import { usePrintAssistantEntry } from '@/composables/usePrintAssistantEntry'
 import { durationLabel } from '@/lib/lifeSeries'
 import { lifePath, lifeSessionPath } from '@/lib/tools'
 import { usePageMeta } from '@/lib/seo'
@@ -59,10 +57,6 @@ import type { LifeRotation } from '@/lib/api/life'
 const props = defineProps<{ game: string; sessionId: string }>()
 const game = toRef(props, 'game')
 const sessionId = computed(() => Number(props.sessionId))
-
-const PrintAssistantDialog = defineAsyncComponent(
-  () => import('@/components/printers/PrintAssistantDialog.vue'),
-)
 
 const router = useRouter()
 const gameName = useGameName(game)
@@ -124,11 +118,6 @@ async function saveGameCounters(next: LifeCounterKind[]) {
     body: { counters: next },
   })
 }
-
-// Tokens for the table, from the decks at it — while a printer is paired and the server has the
-// assistant.
-const printAssistant = usePrintAssistantEntry()
-const { open: printOpen, available: canAskForPrint } = printAssistant
 
 const winnerId = computed(() => seats.value.find((seat) => seat.result === 'win')?.id ?? null)
 
@@ -289,18 +278,6 @@ const finishedDuration = computed(() =>
         >
           <Undo2 class="size-4" />
         </Button>
-        <!-- On the narrowest phones the toolbar has no room for it; it is in the menu instead. -->
-        <Button
-          v-if="isActive && canAskForPrint"
-          variant="ghost"
-          size="icon-sm"
-          class="max-md:size-11 max-[400px]:hidden"
-          aria-label="Ask for a print"
-          title="Ask for a print — a token, a card, the Monarch"
-          @click="printAssistant.show"
-        >
-          <Printer class="size-4" />
-        </Button>
         <Button
           v-if="isActive"
           variant="ghost"
@@ -335,13 +312,6 @@ const finishedDuration = computed(() =>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="isActive" @select="countersOpen = true">
               <Sigma class="size-4" /> Counters
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              v-if="isActive && canAskForPrint"
-              class="min-[401px]:hidden"
-              @select="printAssistant.show"
-            >
-              <Printer class="size-4" /> Ask for a print
             </DropdownMenuItem>
             <DropdownMenuItem v-if="!isActive" @select="playAgain">
               <Repeat2 class="size-4" /> Play again
@@ -418,13 +388,6 @@ const finishedDuration = computed(() =>
           life.finishGame(winner)
         }
       "
-    />
-
-    <PrintAssistantDialog
-      v-if="printAssistant.opened.value"
-      v-model:open="printOpen"
-      :game="game"
-      :life-session-id="sessionId"
     />
 
     <GameCountersDialog

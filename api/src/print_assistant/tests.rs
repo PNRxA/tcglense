@@ -4,32 +4,45 @@
 use std::{sync::Arc, time::Duration};
 
 use anthropic::types::messages::{Message, StopReason};
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, Set};
 use serde_json::{Value, json};
 
 use super::{
-    AssistAnswer, AssistRequest, PrintAssistant, Proposal, assist_for,
+    AssistAnswer, PrintAssistant, Proposal, assist_for,
     run_loop::{MAX_LOOKUP_BYTES, MAX_TURNS},
     scripted::{Script, Step, says, stopped, uses},
-    settings::{DailyLimits, PrintAssistantConfig},
+    settings::{DailyLimits, PrintAssistantConfig, VoiceConfig},
+    voice::SpeechToText,
 };
 use crate::{
-    entities::{prelude::User, user},
+    entities::{life_session, prelude::User, user},
     error::AppError,
     state::AppState,
     test_support::{card_model, insert_user, migrated_memory_db, test_config},
 };
 
 pub(super) fn config() -> PrintAssistantConfig {
+    let limits = DailyLimits {
+        per_user: 1_000,
+        total: 1_000,
+    };
     PrintAssistantConfig {
         api_key: "test-key".to_string(),
         model: "test-model".to_string(),
-        limits: DailyLimits {
-            per_user: 1_000,
-            total: 1_000,
+        limits,
+        voice: VoiceConfig {
+            api_key: "test-voice-key".to_string(),
+            model: "test-stt".to_string(),
+            limits,
         },
-        voice: None,
     }
+}
+
+/// An assistant over `script`, whose speech service nobody here calls.
+fn scripted_assistant(config: PrintAssistantConfig, script: Arc<Script>) -> PrintAssistant {
+    let nowhere = "http://127.0.0.1:9/".to_string();
+    let speech = SpeechToText::new(&config.voice, reqwest::Client::new(), nowhere);
+    PrintAssistant::with_parts(config, script, speech)
 }
 
 pub(super) fn state_over(db: DatabaseConnection, assistant: Option<PrintAssistant>) -> AppState {
@@ -42,10 +55,29 @@ pub(super) fn state_over(db: DatabaseConnection, assistant: Option<PrintAssistan
 struct Bench {
     state: AppState,
     user: user::Model,
+    /// Their life-counter game: nobody seated.
+    game: i32,
     script: Arc<Script>,
 }
 
-/// One user, one Human token (`ext-1`) and a model that plays back `steps`.
+async fn life_game(db: &DatabaseConnection, user_id: i32) -> i32 {
+    let now = chrono::Utc::now();
+    let game = life_session::ActiveModel {
+        user_id: Set(user_id),
+        game: Set("mtg".to_string()),
+        starting_life: Set(40),
+        layout: Set("grid".to_string()),
+        counters: Set(String::new()),
+        status: Set("active".to_string()),
+        started_at: Set(now),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    };
+    game.insert(db).await.unwrap().id
+}
+
+/// One user in a game, one Human token (`ext-1`) and a model that plays back `steps`.
 async fn bench(steps: impl IntoIterator<Item = Step>) -> Bench {
     bench_with(config().limits, steps).await
 }
@@ -58,24 +90,21 @@ async fn bench_with(limits: DailyLimits, steps: impl IntoIterator<Item = Step>) 
     token.type_line = Some("Token Creature — Human".to_string());
     token.into_active_model().insert(&db).await.unwrap();
     let user = User::find_by_id(id).one(&db).await.unwrap().unwrap();
+    let game = life_game(&db, id).await;
     let script = Script::new(steps);
     let config = PrintAssistantConfig { limits, ..config() };
-    let assistant = PrintAssistant::with_parts(config, script.clone(), None);
+    let assistant = scripted_assistant(config, script.clone());
     Bench {
         state: state_over(db, Some(assistant)),
         user,
+        game,
         script,
     }
 }
 
 impl Bench {
     async fn ask(&self, request: &str) -> Result<AssistAnswer, AppError> {
-        let request = AssistRequest {
-            request: request.to_string(),
-            game: None,
-            life_session_id: None,
-        };
-        assist_for(&self.state, &self.user, request).await
+        assist_for(&self.state, &self.user, "mtg", self.game, request).await
     }
 }
 
@@ -287,16 +316,12 @@ async fn an_outage_and_a_hang_are_a_503_without_detail() {
     assert!(matches!(&error, AppError::ServiceUnavailable(m) if m.contains("unavailable")));
 
     let script = Script::new([Step::Hang]);
-    let assistant =
-        PrintAssistant::with_parts(config(), script, None).with_deadline(Duration::from_millis(50));
+    let assistant = scripted_assistant(config(), script).with_deadline(Duration::from_millis(50));
     let mut state = bench.state.clone();
     state.print_assistant = Some(Arc::new(assistant));
-    let request = AssistRequest {
-        request: "a human".to_string(),
-        game: None,
-        life_session_id: None,
-    };
-    let error = assist_for(&state, &bench.user, request).await.unwrap_err();
+    let error = assist_for(&state, &bench.user, "mtg", bench.game, "a human")
+        .await
+        .unwrap_err();
     assert!(matches!(&error, AppError::ServiceUnavailable(m) if m.contains("too long")));
 }
 
@@ -337,14 +362,11 @@ async fn one_account_has_one_request_running_at_a_time() {
         let error = bench.ask("a zombie").await.unwrap_err();
         assert!(matches!(&error, AppError::ServiceUnavailable(m) if m.contains("busy")));
         // Someone else isn't held up by it.
-        let id = insert_user(&bench.state.db, "other@example.com").await;
-        let other = User::find_by_id(id).one(&bench.state.db).await.unwrap();
-        let request = AssistRequest {
-            request: "a zombie".to_string(),
-            game: None,
-            life_session_id: None,
-        };
-        let answer = assist_for(&bench.state, &other.unwrap(), request).await;
+        let db = &bench.state.db;
+        let id = insert_user(db, "other@example.com").await;
+        let other = User::find_by_id(id).one(db).await.unwrap().unwrap();
+        let game = life_game(db, id).await;
+        let answer = assist_for(&bench.state, &other, "mtg", game, "a zombie").await;
         assert_eq!(answer.unwrap().message, "Another's.");
     }
     // Hanging up gives the turn back, and the refusal was not the day's second request.

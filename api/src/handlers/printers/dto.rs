@@ -318,8 +318,7 @@ impl CustomSlipRequest {
     }
 }
 
-/// `POST /api/printers/slips/preview` — exactly one of `helper` or `custom`. Also what a print
-/// assistant's slip proposal carries, ready to send to `POST /api/printers/{id}/slips`.
+/// `POST /api/printers/slips/preview` — exactly one of `helper` or `custom`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SlipRequest {

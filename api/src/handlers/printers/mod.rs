@@ -9,8 +9,6 @@
 //!   shared device pairing cores, `handlers::devices::pairing`).
 //! * [`manage`] — the user's printers: list, rename, unpair.
 //! * [`jobs`] — the user's print queue: list, enqueue a raw raster, cancel.
-//! * [`assist`] — the print assistant (`PRINT_ASSISTANT_ENABLED`): a plain request, typed or
-//!   spoken, into prints to confirm. It queues nothing.
 //! * [`print`] — server-rendered prints: a card, its preview, the test print.
 //! * [`slips`] — server-rendered text-only slips (tabletop helpers, custom tokens): the
 //!   catalog, a preview, a print.
@@ -21,7 +19,6 @@
 //! OpenAPI under "Printers" (an API key, an OAuth app — and the MCP tools over the same core —
 //! can print). The device routes are a device protocol, not part of the public data API.
 
-pub mod assist;
 pub mod device;
 pub mod dto;
 pub mod jobs;

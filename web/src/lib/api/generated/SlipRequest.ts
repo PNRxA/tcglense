@@ -2,8 +2,7 @@
 import type { CustomSlipRequest } from "./CustomSlipRequest";
 
 /**
- * `POST /api/printers/slips/preview` — exactly one of `helper` or `custom`. Also what a print
- * assistant's slip proposal carries, ready to send to `POST /api/printers/{id}/slips`.
+ * `POST /api/printers/slips/preview` — exactly one of `helper` or `custom`.
  */
 export type SlipRequest = { 
 /**

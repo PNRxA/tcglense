@@ -91,13 +91,8 @@ life_devices_enabled: boolean,
  */
 card_displays_enabled: boolean, 
 /**
- * Whether this deployment has the print assistant (`PRINT_ASSISTANT_ENABLED`): a plain
- * request turned into prints to confirm. Display only — to show or hide its buttons; the
- * `/api/printers/assist` route itself (404 when off) is the source of truth.
+ * Whether a paired life counter can print by voice (`PRINT_ASSISTANT_ENABLED`). Display
+ * only — for what the life-devices and pairing pages say such a device may send and
+ * print; the app itself has no such feature.
  */
-print_assistant_enabled: boolean, 
-/**
- * Whether the print assistant also takes a spoken request (`ELEVENLABS_API_KEY`). Display
- * only — to show or hide the microphone; never `true` without `print_assistant_enabled`.
- */
-print_assistant_voice_enabled: boolean, };
+life_voice_print_enabled: boolean, };
