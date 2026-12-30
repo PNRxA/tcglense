@@ -45,6 +45,9 @@ pub enum CredentialKind {
     OAuth,
     /// A `tcgl_` API key.
     ApiKey,
+    /// No credential at `/api/mcp` at all: the server itself, running read tools in-process
+    /// for a paired life counter's owner (`crate::print_assistant`). Always read-only.
+    InApp,
 }
 
 /// The authenticated caller of an MCP request: whose holdings the tools read and write,

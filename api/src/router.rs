@@ -107,6 +107,10 @@ use crate::{
                 approve_pairing as approve_life_device_pairing,
                 preview_pairing as preview_life_device_pairing,
             },
+            voice::{
+                MAX_ASSIST_REQUEST_BYTES, assist as life_device_assist, print as life_device_print,
+                transcribe as life_device_transcribe,
+            },
         },
         mirror::{
             currency_proxy, fingerprint_index, mtgjson_all_printings, scryfall_bulk_data,
@@ -176,6 +180,7 @@ use crate::{
             wishlist_summary,
         },
     },
+    print_assistant::voice::MAX_AUDIO_BYTES,
     state::AppState,
 };
 
@@ -1559,10 +1564,11 @@ pub fn build_router(state: AppState) -> Router {
 
     // The life-counter device protocol (`LIFE_DEVICES_ENABLED`, off by default — see
     // `handlers::life_devices::device` and `docs/api-contracts.md`): opening a pairing and
-    // polling for its token (unauthenticated), then the four game routes (`LifeCounterDevice`
-    // — a `tcgd_` bearer and nothing else). Per-IP limited by their own classes
-    // (`IpRoute::LifeDevicePair` / `LifeDeviceToken` / `LifeDevice`) and outside the per-user
-    // limiter, like the printer's. `no-store`; small bodies.
+    // polling for its token (unauthenticated), then the four game routes and, where the
+    // server can print by voice, three more (`LifeCounterDevice` — a `tcgd_` bearer and nothing
+    // else). Per-IP limited by their own classes (`IpRoute::LifeDevicePair` / `LifeDeviceToken` /
+    // `LifeDevice` / `LifeDeviceVoice`) and outside the per-user limiter, like the printer's.
+    // `no-store`; small bodies.
     if state.config.life_devices_enabled {
         let small = || DefaultBodyLimit::max(MAX_LIFE_DEVICE_REQUEST_BYTES);
         let life_device = Router::new()
@@ -1587,7 +1593,27 @@ pub fn build_router(state: AppState) -> Router {
             .route(
                 "/api/life-devices/device/games/{game_id}/players/{player_id}/life",
                 post(life_device_change_life).layer(small()),
-            )
+            );
+        // A spoken print (`handlers::life_devices::voice`), only where there is a voice to hear
+        // it and a printer to print on: its own per-IP class, the clip its own body cap.
+        let life_device = if state.config.life_voice_print_enabled() {
+            life_device
+                .route(
+                    "/api/life-devices/device/games/{game_id}/voice/transcribe",
+                    post(life_device_transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
+                )
+                .route(
+                    "/api/life-devices/device/games/{game_id}/voice/assist",
+                    post(life_device_assist).layer(DefaultBodyLimit::max(MAX_ASSIST_REQUEST_BYTES)),
+                )
+                .route(
+                    "/api/life-devices/device/voice/proposals/{proposal_id}/print",
+                    post(life_device_print).layer(small()),
+                )
+        } else {
+            life_device
+        };
+        let life_device = life_device
             .layer(from_fn_with_state(
                 state.clone(),
                 crate::ratelimit::rate_limit,

@@ -33,6 +33,7 @@ pub mod league_match;
 pub mod league_match_player;
 pub mod league_player;
 pub mod life_device_change;
+pub mod life_device_proposal;
 pub mod life_event;
 pub mod life_session;
 pub mod life_session_player;

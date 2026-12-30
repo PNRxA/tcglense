@@ -24,6 +24,7 @@ function config(mcpEnabled: boolean, over: Partial<PublicConfig> = {}): PublicCo
     printers_enabled: false,
     life_devices_enabled: false,
     card_displays_enabled: false,
+    life_voice_print_enabled: false,
     ...over,
   }
 }

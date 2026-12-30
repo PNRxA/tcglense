@@ -691,6 +691,12 @@ impl CardFilter {
         let (condition, shape) = parse_search(game, filter, dialect)?;
         Ok(Self { condition, shape })
     }
+
+    /// Every printing of `game`'s catalog grid the filter matches, unordered: its row
+    /// condition alone, without the `order:` / `unique:` directives.
+    pub(crate) fn printings(&self, game: &str) -> Select<card::Entity> {
+        catalog_cards(game).filter(self.condition.clone())
+    }
 }
 
 /// Apply a `unique:` de-duplication mode by collapsing to one row per de-dup key (a

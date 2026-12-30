@@ -264,7 +264,7 @@ pub struct ScryfallCard {
     /// Battle starting defence (string like power/toughness); per-face on some cards.
     #[serde(default)]
     pub defense: Option<String>,
-    /// Per-format legality object, stored verbatim as a JSON string.
+    /// Per-format legality object, stored as a JSON string with sorted keys.
     #[serde(default)]
     pub legalities: Option<serde_json::Value>,
     #[serde(default)]

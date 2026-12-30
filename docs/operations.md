@@ -672,6 +672,31 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   none of those routes exist and a `tcgd_` bearer is a plain 401. Wire contract:
   `docs/api-contracts.md` § *Life-counter devices API contract*; rules: `docs/invariants.md`
   § Life-counter devices),
+  `PRINT_ASSISTANT_ENABLED` (`false`; let **paired life counters with a microphone ask for a
+  print by voice** — "two treasures", "a random human token" — ones paired before included:
+  ElevenLabs writes the clip out, Claude works out what to print, and what its user confirms on the
+  counter prints on their printers. The web app has no such feature; someone there can ask their
+  own assistant over MCP. **It spends money** at both services on every request. Needs
+  `PRINTERS_ENABLED=true`, `LIFE_DEVICES_ENABLED=true`, `ANTHROPIC_API_KEY`,
+  `PRINT_ASSISTANT_MODEL` and `ELEVENLABS_API_KEY`: with any of them missing the API refuses to
+  start and says which. The API must reach `api.anthropic.com` and `api.elevenlabs.io`. A request
+  is sent to Anthropic and a recording to ElevenLabs (say so in your privacy policy); neither is
+  logged here — so never run `RUST_LOG` at `trace` for `anthropic`, whose SDK then logs request
+  bodies),
+  `ANTHROPIC_API_KEY` (secret; from the Claude Console. Set a spend limit there too),
+  `PRINT_ASSISTANT_MODEL` (**no default**: a current model id from
+  <https://platform.claude.com/docs/en/about-claude/models/overview>; it must support tool use,
+  prompt caching and the `effort` setting),
+  `PRINT_ASSISTANT_USER_DAILY_LIMIT` (`30`) and `PRINT_ASSISTANT_DAILY_LIMIT` (`500`; requests per
+  UTC day for one account and for the whole deployment. Counted in Redis when `REDIS_URL` is set,
+  so every instance shares them, else per process and from zero after a restart. They hold with
+  `RATE_LIMIT_ENABLED=false`, and when Redis can't answer the assistant refuses rather than spend
+  uncounted; if Redis was unreachable at boot, that lasts until a restart),
+  `ELEVENLABS_API_KEY` (secret; needs only speech-to-text access. Billed by the clip's length: the
+  firmware stops at ten seconds, the server takes at most sixteen),
+  `ELEVENLABS_STT_MODEL` (`scribe_v3`),
+  `PRINT_ASSISTANT_VOICE_USER_DAILY_LIMIT` (`30`) and `PRINT_ASSISTANT_VOICE_DAILY_LIMIT` (`500`;
+  the same caps for clips),
   `CARD_DISPLAYS_ENABLED` (`false`; turn on **card displays** — an e-paper device such as an
   Xteink X3 / X4 / X4 Pro e-reader running the `PNRxA/tcglense-card-display-firmware` firmware,
   paired to an account with a code it shows, which then shows the card its owner last sent it.

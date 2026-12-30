@@ -65,7 +65,7 @@ pub struct PrintCardInput {
 }
 
 /// The helper ids, off the core's own list — so the schema can never name another set.
-fn helper_ids() -> Vec<&'static str> {
+pub(crate) fn helper_ids() -> Vec<&'static str> {
     HelperSlip::ALL.into_iter().map(HelperSlip::id).collect()
 }
 

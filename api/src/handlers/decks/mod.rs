@@ -178,12 +178,12 @@ pub(crate) use analysis::formats::{DeckFormat, deck_formats_for};
 // (`crate::handlers::sharing::decks`) so a shared deck's analysis is the identical
 // computation its owner sees.
 pub(crate) use analysis::{
-    AnalysisEntry, CardFacts, DeckAnalysisInput, DeckAnalytics, DeckBracketEstimate, DeckCombos,
-    DeckGroupOdds, DeckLegality, DeckManaBase, DeckPricing, DeckRoles, DeckTokens, FACTS_COLUMNS,
-    FactsColumns, GoldfishHand, GoldfishParams, OddsParams, OddsRequest, StatsParams,
-    analyse_bracket, analyse_combos, analyse_goldfish, analyse_legality, analyse_mana,
-    analyse_odds, analyse_pricing, analyse_roles, analyse_stats, analyse_tokens, load_analysis,
-    load_analysis_with_cards,
+    AnalysisEntry, CardFacts, CommanderTokens, DeckAnalysisInput, DeckAnalytics,
+    DeckBracketEstimate, DeckCombos, DeckGroupOdds, DeckLegality, DeckManaBase, DeckPricing,
+    DeckRoles, DeckTokens, FACTS_COLUMNS, FactsColumns, GoldfishHand, GoldfishParams, OddsParams,
+    OddsRequest, StatsParams, analyse_bracket, analyse_combos, analyse_commander_tokens,
+    analyse_goldfish, analyse_legality, analyse_mana, analyse_odds, analyse_pricing, analyse_roles,
+    analyse_stats, analyse_tokens, load_analysis, load_analysis_with_cards,
 };
 // The section-name -> zone rule. Re-exported because the precon analysis mirror synthesises
 // its own section names and must be able to prove they land in the zones they claim: the
@@ -222,9 +222,9 @@ pub(crate) use {
     },
     // The owner's-deck analysis reads (`load_deck` + load + analyse) it runs.
     analysis::{
-        owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_legality,
-        owned_deck_mana, owned_deck_odds, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
-        owned_deck_suggestions_body, owned_deck_tokens,
+        owned_deck_bracket, owned_deck_combos, owned_deck_commander_tokens, owned_deck_goldfish,
+        owned_deck_legality, owned_deck_mana, owned_deck_odds, owned_deck_pricing,
+        owned_deck_roles, owned_deck_stats, owned_deck_suggestions_body, owned_deck_tokens,
     },
     // A deck's cards (deltas, moves, printing swaps), its folder, its sections, the deck
     // itself and its cards into the collection.

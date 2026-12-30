@@ -77,3 +77,13 @@ export function useCardDisplaysEnabled() {
   const query = usePublicConfigQuery()
   return computed(() => query.data.value?.card_displays_enabled === true)
 }
+
+/**
+ * Whether a paired life counter can print by voice here (`life_voice_print_enabled`). Decides
+ * what the pairing and devices pages say a counter may send and print; `false` until the config
+ * answers, and on a failed or older (field-less) config.
+ */
+export function useLifeVoicePrintEnabled() {
+  const query = usePublicConfigQuery()
+  return computed(() => query.data.value?.life_voice_print_enabled === true)
+}

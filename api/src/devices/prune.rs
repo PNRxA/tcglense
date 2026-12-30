@@ -5,8 +5,8 @@
 //! own: one row per display, gone with it.
 //!
 //! The pass only bounds storage — nothing here is load-bearing for correctness: every rule
-//! it applies (a pairing's expiry, a job's TTL, a `change_id`'s 24 h memory) is also
-//! enforced in the queries that read.
+//! it applies (a pairing's expiry, a job's TTL, a `change_id`'s 24 h memory, a print
+//! proposal's 10 minutes) is also enforced in the queries that read.
 
 use chrono::Utc;
 use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter};
@@ -29,12 +29,14 @@ pub struct Pruned {
     pub rasters_dropped: u64,
     pub jobs_deleted: u64,
     pub life_changes_deleted: u64,
+    pub life_proposals_deleted: u64,
 }
 
 /// One pass, in dependency order: dead pairings (expired, or already exchanged — every
 /// kind), then devices whose token was never collected (their pairing's exchange window is
 /// over, so nothing can ever give them one — every kind), then the print queue's own pass,
-/// then the life counters' remembered `change_id`s past their 24 hours.
+/// then the life counters' remembered `change_id`s past their 24 hours and their print
+/// proposals past their use.
 pub async fn run(db: &DatabaseConnection) -> Result<Pruned, AppError> {
     let now = Utc::now();
     let pairings = DevicePairing::delete_many()
@@ -58,6 +60,7 @@ pub async fn run(db: &DatabaseConnection) -> Result<Pruned, AppError> {
         .rows_affected;
     let (jobs_expired, rasters_dropped, jobs_deleted) = crate::printers::jobs::prune(db).await?;
     let life_changes_deleted = crate::life_devices::changes::prune(db).await?;
+    let life_proposals_deleted = crate::life_devices::proposals::prune(db).await?;
     Ok(Pruned {
         pairings,
         unclaimed_devices,
@@ -65,5 +68,6 @@ pub async fn run(db: &DatabaseConnection) -> Result<Pruned, AppError> {
         rasters_dropped,
         jobs_deleted,
         life_changes_deleted,
+        life_proposals_deleted,
     })
 }

@@ -6,7 +6,8 @@
 //! life counter's own cores (`handlers::tools::life`): a foreign game is that module's `404`,
 //! a finished one its `409` (here with the stable `game_finished` code), and a life change is
 //! `adjust_life_with` — the same history row a tap in the app writes, the device's
-//! `change_id` remembered on the same transaction.
+//! `change_id` remembered on the same transaction. The three voice-print routes
+//! are [`super::voice`].
 
 use axum::{Json, extract::State, http::StatusCode};
 
@@ -73,7 +74,7 @@ async fn device_game(state: &AppState, user_id: i32, game_id: i32) -> Result<Dev
 }
 
 /// `GET /api/life-devices/device/games?limit=<1..20>` — the owner's active games, newest
-/// first. Stamps `last_seen_at`.
+/// first, and whether this server has the voice-print routes. Stamps `last_seen_at`.
 pub async fn list_games(
     State(state): State<AppState>,
     LifeCounterDevice(device): LifeCounterDevice,
@@ -92,6 +93,7 @@ pub async fn list_games(
     .await?;
     Ok(Json(GamesResponse {
         games: sessions.iter().map(DeviceGame::from_response).collect(),
+        voice_print: state.config.life_voice_print_enabled(),
     }))
 }
 

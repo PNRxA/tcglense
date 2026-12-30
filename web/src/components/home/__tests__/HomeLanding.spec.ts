@@ -39,6 +39,7 @@ function config(over: Partial<PublicConfig> = {}): PublicConfig {
     printers_enabled: false,
     life_devices_enabled: false,
     card_displays_enabled: false,
+    life_voice_print_enabled: false,
     ...over,
   }
 }

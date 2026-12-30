@@ -91,9 +91,9 @@ pub use read::{
 // The owner's-deck cores behind those handlers (`load_deck` + load + analyse), shared with
 // the MCP deck tools so an assistant reads the analysis the deck page shows.
 pub(crate) use read::{
-    owned_deck_bracket, owned_deck_combos, owned_deck_goldfish, owned_deck_legality,
-    owned_deck_mana, owned_deck_odds, owned_deck_pricing, owned_deck_roles, owned_deck_stats,
-    owned_deck_suggestions_body, owned_deck_tokens,
+    owned_deck_bracket, owned_deck_combos, owned_deck_commander_tokens, owned_deck_goldfish,
+    owned_deck_legality, owned_deck_mana, owned_deck_odds, owned_deck_pricing, owned_deck_roles,
+    owned_deck_stats, owned_deck_suggestions_body, owned_deck_tokens,
 };
 
 // The public-sharing mirrors (`/api/u/{handle}/decks/{deck_id}/…`) drive these directly, so
@@ -108,7 +108,7 @@ pub(crate) use pricing::{DeckPricing, analyse_pricing};
 pub(crate) use roles::{DeckRoles, analyse_roles};
 pub(crate) use stats::{DeckAnalytics, StatsParams, analyse_stats};
 pub(crate) use suggestions::{DeckSuggestions, analyse_suggestions};
-pub(crate) use tokens::{DeckTokens, analyse_tokens};
+pub(crate) use tokens::{CommanderTokens, DeckTokens, analyse_commander_tokens, analyse_tokens};
 
 /// Everything the analysis reads off one catalog row, extracted once per deck card so the
 /// pure modules below never touch a `card::Model`, a JSON blob, or a comma-joined column.

@@ -88,7 +88,7 @@ email bypass is active.
 | `POST /api/auth/cli/token` | `{ code, code_verifier }` | `200 { access_token, user }` + refresh cookie — exchanges the one-time code + its PKCE verifier for a session, identical to `login` (so the CLI holds a refreshable session) | unauthenticated (the code + verifier **are** the credential) · `401 "invalid or expired code"` for an unknown/expired/already-spent code or a verifier that doesn't match the challenge (generic — no oracle); a wrong verifier does **not** burn the code · a password reset landing after the code was minted invalidates it (session-generation check) |
 | `GET /api/health` | — | `200 { status: "ok" }` (including maintenance mode) | — |
 | `GET /api/ready` | — | `200 { status: "ready" }` after a database round-trip | `503 { status: "unavailable" }` without internal details when storage is unavailable · `503 { status: "maintenance" }` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running (the listener binds first so `/api/health` stays 200; the site presents as maintenance until the schema is ready) |
-| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null, printers_enabled: bool, life_devices_enabled: bool, card_displays_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `printers_enabled` mirrors `PRINTERS_ENABLED`, `life_devices_enabled` `LIFE_DEVICES_ENABLED` and `card_displays_enabled` `CARD_DISPLAYS_ENABLED` (display-only: the device pages, their API & apps links and print buttons, and the live life game's refresh; their routes' 404 when off stays the source of truth); `no-store` | — |
+| `GET /api/config` | — | `200 { maintenance_mode: bool, turnstile_site_key: string \| null, signups_enabled: bool, signups_disabled_message: string \| null, alerts_email_enabled: bool, oauth_enabled: bool, mcp_enabled: bool, mcp_url: string \| null, printers_enabled: bool, life_devices_enabled: bool, card_displays_enabled: bool, life_voice_print_enabled: bool }` — public runtime config the SPA reads on boot and before rendering the auth forms; remains available during maintenance so a cached SPA can switch to its maintenance screen (`maintenance_mode` is `true` when `MAINTENANCE_MODE=true` **or** while the boot migrations are still running); `signups_disabled_message` is non-null only when `signups_enabled` is `false`; `alerts_email_enabled` is `ALERTS_EMAIL_ENABLED` **and** an email provider configured (shows/hides the email-alert toggle; `/api/alerts/channels`' `email_available` is the source of truth); `oauth_enabled` is `Config::oauth_enabled()` — `OAUTH_ENABLED` **or** `MCP_ENABLED` (display-only: lets the API & apps page's "Connected apps" card show its loading state before `GET /api/auth/oauth-grants` answers instead of staying hidden; that endpoint's 404 when off stays the source of truth); `mcp_enabled` mirrors `MCP_ENABLED` (shows/hides the MCP URL + connector instructions on the API & apps page's "Connected apps" card — `OAUTH_ENABLED` alone leaves it `false`); `mcp_url` is the MCP server URL to configure an assistant with, `{PUBLIC_SITE_URL}/api/mcp` — exactly the `resource` the MCP protected-resource metadata names — when `mcp_enabled`, else `null` (the card shows it rather than composing one from the page's own origin); `printers_enabled` mirrors `PRINTERS_ENABLED`, `life_devices_enabled` `LIFE_DEVICES_ENABLED` and `card_displays_enabled` `CARD_DISPLAYS_ENABLED` (display-only: the device pages, their API & apps links and print buttons, and the live life game's refresh; their routes' 404 when off stays the source of truth); `life_voice_print_enabled` says a paired life counter can print by voice (display-only: what the pairing and life-devices pages say it may do); `no-store` | — |
 | `GET /api/currencies` | — | `200 { base: "USD", as_of: "YYYY-MM-DD", rates: Record<string, number> }` — daily display rates; `rates.USD` is `1`; after 12h the last-good snapshot is returned immediately while one background refresh runs, with a hard seven-day stale limit | `502` when no snapshot exists or the last-good snapshot is over seven days old and refresh is unavailable |
 
 With `MAINTENANCE_MODE=true`, startup still applies database migrations but does not
@@ -3499,7 +3499,9 @@ slug is fixed server-side; a later `?game=` is reserved) and moves only the **li
 no commander damage, poison or other counters, no undo, no finishing a game (all done in the
 app, which the device then picks up). Every life change goes through the life counter's own
 core (`adjust_life_for`), so it is recorded exactly like a change made in the app: history,
-undo, play stats, deck records and league standings see no difference.
+undo, play stats, deck records and league standings see no difference. Where the server also
+has the print assistant, a device can take a **spoken print request** (steps 7–9): it prints
+only what the assistant proposed to it and its user confirmed.
 
 ### Session-only routes (pairing and device management)
 
@@ -3515,7 +3517,7 @@ here (or a life counter's typed on `/printers/pair`) is the generic `404`.
 | `POST /api/life-devices/pairing/preview` | `PairingPreviewRequest { code }` | `PairingPreview { model, firmware, created_at, expires_at }` (the printer's DTOs). The code matches case-insensitively, ignoring `-` and whitespace. Unknown, expired, already approved, malformed, or another kind's code → one generic `404` |
 | `POST /api/life-devices/pairing/approve` | `ApprovePairingRequest { code, name }` | `201 LifeDeviceInfo` (`online: false` until the device first lists or reads a game). `name` 1–40 characters after control/bidi characters are dropped (`422`, checked **before** the code, so a bad name never spends it). Same lookup and `404` as the preview; single use. `422` when the account already has **12** life counters |
 | `PATCH /api/life-devices/{id}` | `RenameLifeDeviceRequest { name }` | `LifeDeviceInfo` — rename (same name rule) |
-| `DELETE /api/life-devices/{id}` | — | `204` — unpair: the token stops working at once, its remembered `change_id`s go with it, a waiting long poll ends (`401`). The account's games are untouched |
+| `DELETE /api/life-devices/{id}` | — | `204` — unpair: the token stops working at once, its remembered `change_id`s and print proposals go with it, a waiting long poll ends (`401`). The account's games are untouched |
 
 A password reset unpairs every device of every kind (and spends any pairing approved but not
 yet collected); deleting the account cascades.
@@ -3523,9 +3525,9 @@ yet collected); deleting the account cascades.
 ### Life-counter device protocol
 
 The contract the life-counter firmware implements. Base: `{server}/api/life-devices/device`.
-JSON bodies need `Content-Type: application/json` and are at most 4 KiB. Errors are
-`{ "error": "<message>" }`, plus a stable `"code"` where noted (`game_finished`,
-`change_id_reused`) — branch on the status and the `code`, never on the message. A `429`
+JSON bodies need `Content-Type: application/json` and are at most 4 KiB (8 KiB in step 8).
+Errors are `{ "error": "<message>" }`, plus a stable `"code"` where noted (`game_finished`,
+`change_id_reused`, `no_printer`, `proposal_expired`, `print_unknown`) — branch on the status and the `code`, never on the message. A `429`
 (per-IP limit) carries `Retry-After` (whole seconds). Nothing here is cacheable
 (`Cache-Control: no-store`). Every response object may gain fields: **ignore unknown
 fields**.
@@ -3534,9 +3536,9 @@ fields**.
 
 - During pairing, the device's `device_secret` (64 hex characters) in the body of `/token`.
 - After pairing, the device token `tcgd_<64 hex>` (69 characters) as
-  `Authorization: Bearer tcgd_…` on the game routes (steps 3–6). It is the device's whole
-  authority — it reaches only its owner's life-counter games — and is accepted by no other
-  route (a plain `401` there, including the printer's device routes and `/api/mcp`). The game
+  `Authorization: Bearer tcgd_…` on the game routes (steps 3–6) and the voice routes (7–9). It
+  is the device's whole authority — it reaches only its owner's life-counter games, and prints
+  only what was proposed to this device — and is accepted by no other route (a plain `401` there, including the printer's device routes and `/api/mcp`). The game
   routes accept nothing but it: a session, an API key, an OAuth token or a printer's `tcgp_`
   token is a `401`. **A `401` on any game route means the token is dead** (the user unpaired
   the device, or reset their password): wipe it and start pairing again.
@@ -3624,8 +3626,10 @@ all four. Each answers in terms of two shapes:
   shape doesn't show (commander damage, poison, a seat's deck link) does not.
 
 **3. `GET /games?limit=<1..20>`** — the owner's **active** games, newest-started first
-(`limit` default 10, clamped to 1–20). `200 { "games": DeviceGame[] }` (`[]` when none).
-Stamps the device's `last_seen_at`. A finished game is never listed.
+(`limit` default 10, clamped to 1–20).
+`200 { "games": DeviceGame[], "voice_print": bool }` (`games` `[]` when none). `voice_print`
+says whether this server has steps 7–9; missing means `false`. It describes the server, not a
+game, so it is in no `DeviceGame` and moves no `version`. Stamps the device's `last_seen_at`. A finished game is never listed.
 
 **4. `POST /games`** — start a game. Body, exactly one of `player_count` / `from_game_id`
 (neither or both → `422`):
@@ -3704,6 +3708,77 @@ Checks run in this order: credential (`401`); body shape and field bounds — `d
 game's write lock, `change_id` (duplicate / `change_id_reused`), the history cap (`422`),
 apply. A duplicate is recognised only while the game is active.
 
+**The voice routes (7–9)** — Bearer `tcgd_…`; per-IP class `life_device_voice`, 30/min shared by
+the three. They exist only with `PRINT_ASSISTANT_ENABLED` (`voice_print` in step 3), and are a
+plain `404` otherwise. Steps 7 and 8 have spend caps, counted apart for each: 5 a minute and
+`PRINT_ASSISTANT[_VOICE]_USER_DAILY_LIMIT` a UTC day per account, whichever of its counters asks,
+and `PRINT_ASSISTANT[_VOICE]_DAILY_LIMIT` a day for the whole deployment. `error` is always a
+sentence fit to show. In 7 and 8 the checks run: credential (`401`), content type and
+body (`400`/`413`/`415`/`422`), game (`404`), printers (`409`), then the clip's or request's own
+bounds (`422`), then the caps (`429`).
+
+**7. `POST /games/{game_id}/voice/transcribe`** — what was said. The body is the clip itself:
+raw 16 kHz mono signed 16-bit little-endian samples, `Content-Type: audio/pcm`, at least a tenth
+of a second, at most 512 KiB.
+
+- `200 { "text": "two human tokens" }` — 1–500 characters: show them, then send them to step 8.
+- `409` with `"code": "no_printer"` — the account has no paired printer. Answered before
+  anything is spent.
+- `404` — not the owner's game, or deleted. `415` — not `audio/pcm`. `413` — over 512 KiB.
+  `422` — too short, not whole samples, or no words heard. `429` — a cap is used up
+  (`Retry-After`). `503` — busy, or the speech service failed.
+- Nothing identifies the request, so a resend is a second charge: don't retry by itself.
+
+**8. `POST /games/{game_id}/voice/assist`** — prints for a request. Takes up to about 45 s and
+prints nothing.
+
+```json
+{ "request": "two human tokens" }
+```
+
+`200`:
+
+```json
+{
+  "message": "Two Human tokens.",
+  "printers": [{ "id": 3, "name": "Kitchen", "online": true }],
+  "proposals": [
+    { "id": "<opaque>", "title": "Human", "detail": "Token Creature - Human 1/1 (TMOM 1)",
+      "copies": 2 }
+  ]
+}
+```
+
+- `message` — a sentence to show, ≤ 300 characters. With no proposal it says why.
+- `printers` — 1–5, the one to offer first in front: those online, then the longest paired.
+- `proposals` — 0–5. `id` opaque, ≤ 64 URL-safe characters; `title` ≤ 80 characters; `detail`
+  ≤ 80, one line, may be `""`; `copies` 1–10, what was asked for. The server remembers each for
+  **this device only**, for **10 minutes**.
+- `request` is 1–500 characters after trimming (`422`). The other errors are step 7's (without
+  `413`/`415` for a clip); `503` also while the account has another request running.
+
+**9. `POST /voice/proposals/{proposal_id}/print`** — print one, once its user confirmed it.
+
+```json
+{ "printer_id": 3, "copies": 2 }
+```
+
+- `200 { "duplicate": false, "job_id": 41 }` — queued, exactly once.
+- `200 { "duplicate": true, "job_id": 41 }` — this proposal was already printed: `job_id` is that
+  job and nothing was queued, whatever `printer_id` and `copies` say. Still answered after the
+  10 minutes, for about a day.
+- `404` with `"code": "proposal_expired"` — unknown, another device's, or past its 10 minutes.
+  `404` without a `code` — not one of the owner's printers, or the card has left the catalog.
+- `422` — `copies` outside 1–10, 20 prints already waiting on that printer, or it doesn't fit a
+  strip. `429` — the account's print rate (`Retry-After`; the Import class every print shares).
+- `503` with `"code": "print_unknown"` — the server lost its database while queuing: the print may
+  or may not exist. Say so; send it again to find out.
+- Any other error of this server's (its JSON body) means **that attempt** queued nothing. It says
+  nothing about an earlier one: after an attempt whose answer was lost (a timeout, a dropped
+  connection, a gateway's own error) or was `print_unknown`, only a `200` settles whether it
+  printed. A `401` or a per-IP `429`, for one, is answered before the proposal is looked up.
+- The same `proposal_id` may always be sent again: it can't print twice.
+
 ### What the firmware must do
 
 - **Pairing.** Steps 1–2 exactly like the printer firmware: show the code and the QR, poll
@@ -3742,7 +3817,10 @@ apply. A duplicate is recognised only while the game is active.
 - **Game ended underneath you.** `status: "finished"` (from a poll or a write's `game`) → show
   the results and stop polling; `409 game_finished` → same, after a re-read. `404` on the
   game → it was deleted: return to the list.
-- **Backoff.** Network errors and `5xx`: exponential with jitter, 2 s doubling to a 5-minute
+- **Voice.** Offer it only while `voice_print` is `true`. Show the words, then the proposals, and
+  send step 9 only when the user confirms one. Never retry step 7 or 8 by itself. A `404` from
+  7–9 is never a reason to pair again.
+- **Backoff (steps 3–6).** Network errors and `5xx`: exponential with jitter, 2 s doubling to a 5-minute
   cap, reset by any success; `429`: wait `Retry-After`. The HTTPS connection may be kept alive
   between requests. Verify TLS (no insecure mode; plain `http://` only for a LAN self-host).
 - **Clock.** The device needs none; for "time since the game started" use the response's

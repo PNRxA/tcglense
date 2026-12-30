@@ -1,4 +1,4 @@
-//! [`LifeCounterDevice`]: the life-counter game routes' one credential.
+//! [`LifeCounterDevice`]: the life-counter device routes' one credential.
 
 use axum::{extract::FromRequestParts, http::request::Parts};
 
@@ -13,7 +13,8 @@ use crate::{
 /// device row (kind `life_counter`). Every other credential — a session JWT, a `tcgl_` API
 /// key, a `tcgo_` OAuth token, a printer's `tcgp_` token — and a missing, unknown or
 /// unpaired token is the same `401` (the firmware wipes its token and pairs again on it).
-/// The token is the device's whole authority: its owner's life-counter games, nothing else.
+/// The token is the device's whole authority: its owner's life-counter games and the prints
+/// proposed to this device ([`super::proposals`]), nothing else.
 pub struct LifeCounterDevice(pub paired_device::Model);
 
 impl FromRequestParts<AppState> for LifeCounterDevice {

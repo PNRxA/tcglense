@@ -2,6 +2,8 @@
 //! Kept separate from the streaming import (`ingest`) so the pure, side-effect-free
 //! shaping — and its unit tests — stand on their own.
 
+use std::collections::BTreeMap;
+
 use sea_orm::{
     ActiveValue::{NotSet, Set},
     prelude::DateTimeUtc,
@@ -169,11 +171,7 @@ pub(super) fn map_card(card: ScryfallCard, now: DateTimeUtc) -> card::ActiveMode
             })
         })
     });
-    // Legalities object stored verbatim as JSON (queried via json_extract).
-    let legalities = card
-        .legalities
-        .as_ref()
-        .and_then(|v| serde_json::to_string(v).ok());
+    let legalities = card.legalities.as_ref().and_then(stored_legalities);
     // The tokens and emblems this printing makes — an empty array when it makes none, and
     // NULL only for a row written before this column existed (see `token_parts`).
     let token_parts = token_parts(&card.id, card.all_parts.as_deref());
@@ -341,10 +339,32 @@ fn leading_int(collector_number: &str) -> Option<i32> {
     digits.parse().ok()
 }
 
+/// The legalities object as stored JSON (queried via json_extract), keys sorted. The sync's change
+/// guard compares the text, and whether a `Value` keeps the provider's key order is a `serde_json`
+/// feature any dependency can switch on: unsorted, that would rewrite every card and stamp its
+/// `updated_at`.
+fn stored_legalities(legalities: &serde_json::Value) -> Option<String> {
+    match legalities.as_object() {
+        Some(formats) => serde_json::to_string(&formats.iter().collect::<BTreeMap<_, _>>()).ok(),
+        None => serde_json::to_string(legalities).ok(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
+
+    /// What the next sync writes must match the text already stored, whatever order the
+    /// provider sends.
+    #[test]
+    fn legalities_are_stored_with_sorted_keys() {
+        let sent = r#"{"standard":"not_legal","future":"legal","alchemy":"banned"}"#;
+        assert_eq!(
+            stored_legalities(&serde_json::from_str(sent).unwrap()).as_deref(),
+            Some(r#"{"alchemy":"banned","future":"legal","standard":"not_legal"}"#)
+        );
+    }
 
     const SAMPLE_CARD: &str = r#"{"object":"card","id":"abc-123","oracle_id":"ora-1","name":"Llanowar Elves","lang":"en","released_at":"2018-07-13","set":"M19","set_name":"Core Set 2019","collector_number":"314","rarity":"common","layout":"normal","mana_cost":"{G}","cmc":1.0,"type_line":"Creature — Elf Druid","oracle_text":"{T}: Add {G}.","power":"1","toughness":"1","color_identity":["G"],"colors":["G"],"digital":false,"games":["paper","mtgo"],"tcgplayer_id":179421,"tcgplayer_etched_id":250123,"multiverse_ids":[450221,450222],"mtgo_id":68968,"mtgo_foil_id":68969,"arena_id":67890,"cardmarket_id":363117,"image_uris":{"small":"https://img/small.jpg","normal":"https://img/normal.jpg","large":"https://img/large.jpg","png":"https://img/card.png","art_crop":"https://img/art.jpg"},"prices":{"usd":"0.25","usd_foil":"1.50","eur":"0.10","tix":"0.03"}}"#;
 

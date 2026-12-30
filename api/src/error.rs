@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde_json::json;
@@ -90,10 +90,25 @@ pub enum AppError {
     #[error("{0}")]
     TooManyRequests(String),
 
+    /// A budget the caller has used up -> 429 with `Retry-After`: seconds until it renews.
+    /// Used by the paid features' spend caps (`print_assistant`), whose wait can be hours.
+    #[error("{message}")]
+    BudgetSpent {
+        message: String,
+        retry_after_secs: u64,
+    },
+
     /// The server is temporarily overloaded and declines the request -> 503 Service
     /// Unavailable (e.g. too many collection imports queued).
     #[error("{0}")]
     ServiceUnavailable(String),
+
+    /// A 503 a client is expected to tell apart from every other one -> 503 with a stable
+    /// machine-readable `code` beside the message (the [`AppError::CodedValidation`] body
+    /// shape). The `code` strings are a wire contract — e.g. `print_unknown`, a print that may
+    /// or may not have been queued (`life_devices::voice`).
+    #[error("{message}")]
+    CodedUnavailable { code: &'static str, message: String },
 
     /// Unexpected internal failure -> 500. The detail is logged but never sent
     /// to the client.
@@ -132,6 +147,18 @@ impl IntoResponse for AppError {
             )
                 .into_response();
         }
+        if let AppError::BudgetSpent {
+            message,
+            retry_after_secs,
+        } = &self
+        {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after_secs.to_string())],
+                Json(json!({ "error": message })),
+            )
+                .into_response();
+        }
         if let AppError::CodedValidation { code, message } = &self {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -142,6 +169,13 @@ impl IntoResponse for AppError {
         if let AppError::CodedConflict { code, message } = &self {
             return (
                 StatusCode::CONFLICT,
+                Json(json!({ "error": message, "code": code })),
+            )
+                .into_response();
+        }
+        if let AppError::CodedUnavailable { code, message } = &self {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({ "error": message, "code": code })),
             )
                 .into_response();
@@ -175,8 +209,12 @@ impl IntoResponse for AppError {
                 (StatusCode::NOT_FOUND, msg.clone())
             }
             AppError::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg.clone()),
-            AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),
-            AppError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),
+            AppError::TooManyRequests(msg) | AppError::BudgetSpent { message: msg, .. } => {
+                (StatusCode::TOO_MANY_REQUESTS, msg.clone())
+            }
+            AppError::ServiceUnavailable(msg) | AppError::CodedUnavailable { message: msg, .. } => {
+                (StatusCode::SERVICE_UNAVAILABLE, msg.clone())
+            }
             AppError::Internal(detail) => {
                 // Log the real detail server-side, return a generic message.
                 tracing::error!(error = %detail, "internal server error");

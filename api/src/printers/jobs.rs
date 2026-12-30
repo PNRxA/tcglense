@@ -11,8 +11,9 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
+    FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
 
@@ -170,16 +171,31 @@ pub async fn enqueue(
         txn.rollback().await?;
         return Ok(Enqueue::NotFound);
     }
+    let Some(row) = insert_locked(&txn, printer_id, user_id, job).await? else {
+        txn.rollback().await?;
+        return Ok(Enqueue::QueueFull);
+    };
+    txn.commit().await?;
+    Ok(Enqueue::Queued(row))
+}
+
+/// The queue-cap count and the insert, on a transaction that already holds the printer row's
+/// lock (`store::lock_for_write`). `None` for a full queue: roll back.
+pub(crate) async fn insert_locked<C: ConnectionTrait>(
+    txn: &C,
+    printer_id: i32,
+    user_id: i32,
+    job: NewJob,
+) -> Result<Option<JobRow>, AppError> {
     let now = Utc::now();
     let waiting = PrintJob::find()
         .filter(print_job::Column::PrinterId.eq(printer_id))
         .filter(print_job::Column::Status.eq(PrintJobStatus::Queued.as_str()))
         .filter(print_job::Column::CreatedAt.gt(live_cutoff(now)))
-        .count(&txn)
+        .count(txn)
         .await?;
     if waiting >= MAX_QUEUED_JOBS_PER_PRINTER {
-        txn.rollback().await?;
-        return Ok(Enqueue::QueueFull);
+        return Ok(None);
     }
     let inserted = print_job::ActiveModel {
         printer_id: Set(printer_id),
@@ -197,10 +213,9 @@ pub async fn enqueue(
         finished_at: Set(None),
         ..Default::default()
     }
-    .insert(&txn)
+    .insert(txn)
     .await?;
-    txn.commit().await?;
-    Ok(Enqueue::Queued(JobRow::from_model(inserted)))
+    Ok(Some(JobRow::from_model(inserted)))
 }
 
 /// What the device is told about the job it just claimed.

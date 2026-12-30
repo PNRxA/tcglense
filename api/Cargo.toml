@@ -43,7 +43,7 @@ rand = "0.10.1"
 # `redis::Script` (the GCRA Lua EVALSHA path — NOT enabled by the others in 1.3).
 redis = { version = "1.3.0", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-webpki-roots", "connection-manager", "script"] }
 regex = "1.12"
-reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "gzip", "stream", "json"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "gzip", "stream", "json", "multipart"] }
 # Direct dep only to pin the shared rustls crypto provider (aws-lc-rs) as the process
 # default in `main`: reqwest, SeaORM/sqlx (Postgres TLS) and redis (`rediss://`) all
 # use one process-wide rustls, and 0.23 refuses to auto-select when more than one
@@ -88,8 +88,17 @@ rmcp = { version = "3.12.0", default-features = false, features = ["server", "tr
 # so this adds no transitive crate and no second rustls provider.
 rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs"] }
 ab_glyph = "0.2.33"
+# Anthropic's official Rust SDK: the print assistant's model client (`print_assistant/client.rs`).
+# `rustls-no-provider` rather than the default features: TLS then uses the one process-wide
+# aws-lc-rs provider `main.rs` installs, and the SDK's own provider choice and agents
+# API stay out of the build. Its tracing events, request bodies at `trace` included, are still
+# compiled in: see `RUST_LOG` in docs/operations.md.
+anthropic = { version = "0.5.0", default-features = false, features = ["rustls-no-provider"] }
 
 [dev-dependencies]
+# `test-util` brings `Message::mock` and the scripted transport the print assistant's tests use
+# in place of the network.
+anthropic = { version = "0.5.0", default-features = false, features = ["rustls-no-provider", "test-util"] }
 # `util` brings `tower::ServiceExt::oneshot`, used by the HTTP security tests to
 # drive the real router in-process (no TCP bind). Feature-unified with the
 # runtime `tower` dep above; only compiled for tests.

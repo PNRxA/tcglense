@@ -5,6 +5,7 @@ import LifeDeviceCard from '@/components/lifeDevices/LifeDeviceCard.vue'
 import LifeDevicePairingHelp from '@/components/lifeDevices/LifeDevicePairingHelp.vue'
 import LifeDevicesDisabledNotice from '@/components/lifeDevices/LifeDevicesDisabledNotice.vue'
 import { useLifeDevices } from '@/composables/lifeDeviceQueries'
+import { useLifeVoicePrintEnabled } from '@/composables/usePublicConfig'
 import { MAX_LIFE_DEVICES } from '@/lib/api'
 import { usePageMeta } from '@/lib/seo'
 
@@ -12,6 +13,7 @@ import { usePageMeta } from '@/lib/seo'
 usePageMeta({ title: 'Life-counter devices', canonicalPath: '/life-devices', noindex: true })
 
 const { query, devices, lifeDevicesEnabled } = useLifeDevices({ poll: true })
+const voicePrint = useLifeVoicePrintEnabled()
 </script>
 
 <template>
@@ -29,6 +31,13 @@ const { query, devices, lifeDevicesEnabled } = useLifeDevices({ poll: true })
     <template #intro>
       A table device with a knob that tracks life in your games: start or pick a game on it, turn
       the knob, and the app's life counter follows along.
+      <template v-if="voicePrint">
+        One with a microphone can also take a spoken print request. The voice clip goes to
+        ElevenLabs to be written out, with the names of tokens that game's decks make. The request
+        goes to Anthropic's Claude, along with that game's player names and decks and what it looks
+        up, which can be your other decks. What is found prints on your printers after it's
+        confirmed on the counter.
+      </template>
     </template>
     <template #disabled><LifeDevicesDisabledNotice /></template>
     <template #help><LifeDevicePairingHelp /></template>

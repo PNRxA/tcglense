@@ -38,7 +38,7 @@
 //! Scoped to the **deck proper** (issue #570): a card parked in a maybeboard isn't in the
 //! deck, so it doesn't send you looking for a token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::Serialize;
@@ -51,6 +51,7 @@ use crate::scryfall::model::StoredPart;
 use crate::state::AppState;
 
 use super::DeckAnalysisInput;
+use super::rules::{command_zone_section_ids, format_leads_with_command_zone};
 
 /// Source cards listed per token. The count stays exact — a deck's row count is
 /// caller-controlled and this response isn't paginated, so the list is capped the way the
@@ -379,7 +380,59 @@ pub(crate) async fn analyse_tokens(
     input: &DeckAnalysisInput,
 ) -> Result<DeckTokens, AppError> {
     let demand = collect_demand(input);
+    let resolved = resolve_printings(state, game, &demand).await?;
+    Ok(build(demand, &resolved))
+}
 
+/// [`analyse_tokens`], and which of the tokens the deck's **commander** makes.
+#[derive(Debug)]
+pub(crate) struct CommanderTokens {
+    /// The command zone's cards, by name; empty in a format it doesn't lead.
+    pub commanders: Vec<String>,
+    pub tokens: DeckTokens,
+    /// The [`DeckToken::key`]s one of them makes, judged over every source: the capped,
+    /// name-sorted `sources` can leave the commander out.
+    pub commander_keys: HashSet<String>,
+}
+
+pub(crate) async fn analyse_commander_tokens(
+    state: &AppState,
+    game: &str,
+    format: Option<&str>,
+    input: &DeckAnalysisInput,
+) -> Result<CommanderTokens, AppError> {
+    let zone = if format_leads_with_command_zone(format) {
+        command_zone_section_ids(&input.sections)
+    } else {
+        Vec::new()
+    };
+    let mut commanders = Vec::new();
+    let mut leaders: HashSet<&str> = HashSet::new();
+    for entry in input.deck_proper() {
+        if zone.contains(&entry.section_id) && leaders.insert(&entry.facts.id) {
+            commanders.push(entry.facts.name.clone());
+        }
+    }
+    let demand = collect_demand(input);
+    let resolved = resolve_printings(state, game, &demand).await?;
+    let commander_keys = group_tokens(&demand.refs, &resolved)
+        .into_iter()
+        .filter(|(_, group)| group.sources.keys().any(|id| leaders.contains(id)))
+        .map(|(key, _)| key)
+        .collect();
+    Ok(CommanderTokens {
+        commanders,
+        tokens: build(demand, &resolved),
+        commander_keys,
+    })
+}
+
+/// The catalog rows behind the demand's references, by provider id.
+async fn resolve_printings(
+    state: &AppState,
+    game: &str,
+    demand: &TokenDemand<'_>,
+) -> Result<HashMap<String, card::Model>, AppError> {
     let mut wanted: Vec<&str> = demand.refs.iter().map(|r| r.part.id.as_str()).collect();
     wanted.sort_unstable();
     wanted.dedup();
@@ -395,8 +448,7 @@ pub(crate) async fn analyse_tokens(
             resolved.insert(row.external_id.clone(), row);
         }
     }
-
-    Ok(build(demand, &resolved))
+    Ok(resolved)
 }
 
 #[cfg(test)]

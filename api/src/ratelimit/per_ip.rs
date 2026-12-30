@@ -113,6 +113,11 @@ pub(super) enum IpRoute {
     /// a few deltas a second beside its poll — so sized for several devices at one table
     /// behind one NAT while still capping a junk-token flood.
     LifeDevice,
+    /// A paired life counter's three voice-print routes (`…/games/{id}/voice/{transcribe,assist}`
+    /// and `…/voice/proposals/{id}/print`): one spoken print is three calls, each of them a
+    /// paid upstream call or a server-side render, so far tighter than [`Self::LifeDevice`].
+    /// The per-user spend caps are what bound the money; this caps an address.
+    LifeDeviceVoice,
     /// The signed-in life-counter pairing preview/approve (`/api/life-devices/pairing/…`):
     /// the printer's [`Self::PrinterClaim`] twin.
     LifeDeviceClaim,
@@ -170,7 +175,16 @@ impl IpRoute {
         if path.starts_with("/api/printers/device/") {
             return Some(Self::PrinterDevice);
         }
-        // Every life-counter game route (list, start, read/poll, life delta): one class.
+        // The life counter's voice-print routes: matched by position, so no id can pick the class.
+        if let Some(rest) = path.strip_prefix("/api/life-devices/device/")
+            && matches!(
+                rest.split('/').collect::<Vec<_>>().as_slice(),
+                ["games", _, "voice", ..] | ["voice", ..]
+            )
+        {
+            return Some(Self::LifeDeviceVoice);
+        }
+        // Every other life-counter game route (list, start, read/poll, life delta): one class.
         if path.starts_with("/api/life-devices/device/") {
             return Some(Self::LifeDevice);
         }
@@ -276,6 +290,8 @@ impl IpRoute {
             // ~600/min: a device at a busy table sends up to ~4 coalesced deltas a second in
             // a burst beside its long poll; room for several devices behind one NAT.
             Self::LifeDevice => Quota::per_minute(nonzero!(600u32)),
+            // ~30/min: ten spoken prints, a table's worth; one account is allowed five a minute.
+            Self::LifeDeviceVoice => Quota::per_minute(nonzero!(30u32)),
             Self::LifeDeviceClaim => Quota::per_minute(nonzero!(30u32)),
             // The printer's four quotas, for the same reasons.
             Self::CardDisplayPair => Quota::per_minute(nonzero!(10u32)),
@@ -307,6 +323,7 @@ impl IpRoute {
             Self::LifeDevicePair => "life_device_pair",
             Self::LifeDeviceToken => "life_device_token",
             Self::LifeDevice => "life_device",
+            Self::LifeDeviceVoice => "life_device_voice",
             Self::LifeDeviceClaim => "life_device_claim",
             Self::CardDisplayPair => "card_display_pair",
             Self::CardDisplayToken => "card_display_token",
@@ -338,6 +355,7 @@ pub struct RateLimiters {
     life_device_pair: KeyedLimiter,
     life_device_token: KeyedLimiter,
     life_device: KeyedLimiter,
+    life_device_voice: KeyedLimiter,
     life_device_claim: KeyedLimiter,
     card_display_pair: KeyedLimiter,
     card_display_token: KeyedLimiter,
@@ -370,6 +388,7 @@ impl Default for RateLimiters {
             life_device_pair: RateLimiter::keyed(IpRoute::LifeDevicePair.quota()),
             life_device_token: RateLimiter::keyed(IpRoute::LifeDeviceToken.quota()),
             life_device: RateLimiter::keyed(IpRoute::LifeDevice.quota()),
+            life_device_voice: RateLimiter::keyed(IpRoute::LifeDeviceVoice.quota()),
             life_device_claim: RateLimiter::keyed(IpRoute::LifeDeviceClaim.quota()),
             card_display_pair: RateLimiter::keyed(IpRoute::CardDisplayPair.quota()),
             card_display_token: RateLimiter::keyed(IpRoute::CardDisplayToken.quota()),
@@ -401,6 +420,7 @@ impl RateLimiters {
             IpRoute::LifeDevicePair => &self.life_device_pair,
             IpRoute::LifeDeviceToken => &self.life_device_token,
             IpRoute::LifeDevice => &self.life_device,
+            IpRoute::LifeDeviceVoice => &self.life_device_voice,
             IpRoute::LifeDeviceClaim => &self.life_device_claim,
             IpRoute::CardDisplayPair => &self.card_display_pair,
             IpRoute::CardDisplayToken => &self.card_display_token,
@@ -442,6 +462,7 @@ impl RateLimiters {
         self.life_device_pair.retain_recent();
         self.life_device_token.retain_recent();
         self.life_device.retain_recent();
+        self.life_device_voice.retain_recent();
         self.life_device_claim.retain_recent();
         self.card_display_pair.retain_recent();
         self.card_display_token.retain_recent();
@@ -692,6 +713,9 @@ mod tests {
             "/api/life-devices/device/games",
             "/api/life-devices/device/games/42",
             "/api/life-devices/device/games/42/players/7/life",
+            // Not a voice route, whatever its ids spell.
+            "/api/life-devices/device/games/voice",
+            "/api/life-devices/device/games/42/players/voice/life",
         ] {
             assert_eq!(
                 IpRoute::from_path(device),
@@ -699,6 +723,19 @@ mod tests {
                 "{device}"
             );
         }
+        // Its voice-print routes have their own, tighter class.
+        for voice in [
+            "/api/life-devices/device/games/42/voice/transcribe",
+            "/api/life-devices/device/games/42/voice/assist",
+            "/api/life-devices/device/voice/proposals/3f9a/print",
+        ] {
+            assert_eq!(
+                IpRoute::from_path(voice),
+                Some(IpRoute::LifeDeviceVoice),
+                "{voice}"
+            );
+        }
+        assert_eq!(IpRoute::LifeDeviceVoice.quota().burst_size().get(), 30);
         for claim in [
             "/api/life-devices/pairing/preview",
             "/api/life-devices/pairing/approve",
@@ -713,6 +750,7 @@ mod tests {
             IpRoute::LifeDevicePair.class(),
             IpRoute::LifeDeviceToken.class(),
             IpRoute::LifeDevice.class(),
+            IpRoute::LifeDeviceVoice.class(),
             IpRoute::LifeDeviceClaim.class(),
         ];
         assert_eq!(
@@ -721,6 +759,7 @@ mod tests {
                 "life_device_pair",
                 "life_device_token",
                 "life_device",
+                "life_device_voice",
                 "life_device_claim"
             ]
         );

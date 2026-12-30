@@ -7,9 +7,10 @@
 //! these tables (pinned by the source scan in `devices/mod.rs`).
 //!
 //! **Lock order** (Postgres row locks): pairing rows, then device rows, then what hangs off a
-//! device (jobs, `change_id`s, a display's state). Every multi-statement writer follows it — the
-//! token exchange takes pairing → device, a print or a card send device → child — so `unpair`
-//! and the sweep must too, or the two sides deadlock (40P01).
+//! device (jobs, `change_id`s, print proposals, a display's state). Every multi-statement writer
+//! follows it — the token exchange takes pairing → device, a print or a card send device → child
+//! (a life counter's print the printer's row, then its own proposal's) — so `unpair` and the
+//! sweep must too, or the two sides deadlock (40P01).
 //! (The approval inserts its device before claiming the pairing, but nobody can be waiting on a
 //! row that isn't committed yet.)
 
@@ -23,8 +24,12 @@ use super::DeviceKind;
 use crate::{
     auth::secret::sha256_hex,
     entities::{
-        card_display_state, device_pairing, life_device_change, paired_device,
-        prelude::{CardDisplayState, DevicePairing, LifeDeviceChange, PairedDevice, PrintJob},
+        card_display_state, device_pairing, life_device_change, life_device_proposal,
+        paired_device,
+        prelude::{
+            CardDisplayState, DevicePairing, LifeDeviceChange, LifeDeviceProposal, PairedDevice,
+            PrintJob,
+        },
         print_job,
     },
     error::AppError,
@@ -151,8 +156,8 @@ pub async fn rename(
 
 /// Unpair one of the account's devices of `kind`: its token stops working at once, and
 /// what hangs off it goes with it — a printer's jobs, a life counter's remembered
-/// `change_id`s, a card display's state — as does any pairing row pointing at it. `false` for a
-/// foreign/unknown/other-kind id.
+/// `change_id`s and print proposals, a card display's state — as does any pairing row pointing
+/// at it. `false` for a foreign/unknown/other-kind id.
 pub async fn unpair(
     db: &DatabaseConnection,
     kind: DeviceKind,
@@ -187,6 +192,10 @@ pub async fn unpair(
         DeviceKind::LifeCounter => {
             LifeDeviceChange::delete_many()
                 .filter(life_device_change::Column::DeviceId.eq(device_id))
+                .exec(&txn)
+                .await?;
+            LifeDeviceProposal::delete_many()
+                .filter(life_device_proposal::Column::DeviceId.eq(device_id))
                 .exec(&txn)
                 .await?;
         }
@@ -247,6 +256,10 @@ pub async fn revoke_all_for_user<C: ConnectionTrait>(
             .filter(life_device_change::Column::DeviceId.is_in(ids.clone()))
             .exec(db)
             .await?;
+        LifeDeviceProposal::delete_many()
+            .filter(life_device_proposal::Column::DeviceId.is_in(ids.clone()))
+            .exec(db)
+            .await?;
         CardDisplayState::delete_many()
             .filter(card_display_state::Column::DeviceId.is_in(ids.clone()))
             .exec(db)
@@ -282,7 +295,7 @@ pub(crate) mod checks {
         DeviceKind::CardDisplay,
     ];
 
-    /// A device of `kind` with one pairing row and one row of its kind's own table.
+    /// A device of `kind` with one pairing row and one row in each of its kind's own tables.
     async fn seed(db: &DatabaseConnection, kind: DeviceKind, user_id: i32, tag: &str) -> i32 {
         let now = Utc::now();
         let device_id = paired_device::ActiveModel {
@@ -340,6 +353,16 @@ pub(crate) mod checks {
                 .insert(db)
                 .await
                 .expect("change");
+                life_device_proposal::ActiveModel {
+                    device_id: Set(device_id),
+                    proposal_id: Set("proposal-0001".into()),
+                    card_id: Set(Some("opt".into())),
+                    created_at: Set(now),
+                    ..Default::default()
+                }
+                .insert(db)
+                .await
+                .expect("proposal");
             }
             DeviceKind::CardDisplay => {
                 CardDisplayState::insert(card_display_state::ActiveModel {
@@ -356,12 +379,13 @@ pub(crate) mod checks {
     }
 
     /// Rows left in every table a device touches: devices, pairings, and the three kinds' own.
-    async fn rows(db: &DatabaseConnection) -> [u64; 5] {
+    async fn rows(db: &DatabaseConnection) -> [u64; 6] {
         [
             PairedDevice::find().count(db).await.unwrap(),
             DevicePairing::find().count(db).await.unwrap(),
             PrintJob::find().count(db).await.unwrap(),
             LifeDeviceChange::find().count(db).await.unwrap(),
+            LifeDeviceProposal::find().count(db).await.unwrap(),
             CardDisplayState::find().count(db).await.unwrap(),
         ]
     }
@@ -373,7 +397,7 @@ pub(crate) mod checks {
             seed(db, kind, other, "other").await;
         }
         let others = rows(db).await;
-        assert_eq!(others, [3, 3, 1, 1, 1]);
+        assert_eq!(others, [3, 3, 1, 1, 1, 1]);
 
         for kind in KINDS {
             let id = seed(db, kind, owner, "one").await;
@@ -450,7 +474,7 @@ pub(crate) mod checks {
                 assert!(waiting.await.unwrap().expect("no deadlock"));
             }
         }
-        assert_eq!(rows(db).await, [0; 5]);
+        assert_eq!(rows(db).await, [0; 6]);
     }
 }
 

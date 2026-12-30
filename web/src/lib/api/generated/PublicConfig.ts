@@ -89,4 +89,10 @@ life_devices_enabled: boolean,
  * the "send to display" actions; the `/api/card-displays…` routes themselves (404 when
  * off) are the source of truth.
  */
-card_displays_enabled: boolean, };
+card_displays_enabled: boolean, 
+/**
+ * Whether a paired life counter can print by voice (`PRINT_ASSISTANT_ENABLED`). Display
+ * only — for what the life-devices and pairing pages say such a device may send and
+ * print; the app itself has no such feature.
+ */
+life_voice_print_enabled: boolean, };

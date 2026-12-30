@@ -7,6 +7,8 @@
 //!   seat's life. Unauthenticated (pairing) or
 //!   [`LifeCounterDevice`](crate::life_devices::extractor::LifeCounterDevice) only; per-IP
 //!   limited, outside the per-user limiter.
+//! * [`voice`] — the rest of that protocol, only while the server can print by voice: a clip
+//!   into words, words into prints to confirm, a confirmed one onto the owner's printer.
 //! * [`pairing`] — the signed-in user's side of pairing: preview and approve a code (the
 //!   shared device pairing cores).
 //! * [`manage`] — the user's life counters: list, rename, unpair.
@@ -19,6 +21,7 @@ pub mod device;
 pub mod dto;
 pub mod manage;
 pub mod pairing;
+pub mod voice;
 
 /// Body cap of every life-device JSON route: a few fields of short text.
 pub const MAX_LIFE_DEVICE_REQUEST_BYTES: usize = crate::devices::MAX_DEVICE_REQUEST_BYTES;
