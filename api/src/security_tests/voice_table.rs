@@ -47,6 +47,16 @@ pub(super) struct Table {
 /// A table with the seeded catalog, whose model answers from `steps`. `limits` are the
 /// assistant's and the voice's, counted apart.
 pub(super) async fn table_with(steps: Vec<Step>, limits: DailyLimits, mcp: bool) -> Table {
+    table_with_limits(steps, limits, limits, mcp).await
+}
+
+/// [`table_with`], with the assistant's limits and the voice's set apart.
+pub(super) async fn table_with_limits(
+    steps: Vec<Step>,
+    limits: DailyLimits,
+    voice_limits: DailyLimits,
+    mcp: bool,
+) -> Table {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let upstream = Upstream::start().await;
     let base = test_state().await;
@@ -58,7 +68,7 @@ pub(super) async fn table_with(steps: Vec<Step>, limits: DailyLimits, mcp: bool)
         voice: VoiceConfig {
             api_key: "test-voice-key".to_string(),
             model: "test-stt".to_string(),
-            limits,
+            limits: voice_limits,
         },
     };
     let config = Config {

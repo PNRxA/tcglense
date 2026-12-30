@@ -12,7 +12,7 @@ usePageMeta({
 <template>
   <LegalPageLayout
     title="Privacy Policy"
-    last-updated="July 15, 2026"
+    last-updated="December 30, 2026"
     sibling-label="Terms of Service"
     sibling-to="/terms"
   >
@@ -59,6 +59,13 @@ usePageMeta({
         ordinary catalog browsing does not send your browser directly to those data providers. When
         you ask us to import or sync an external collection, we contact the selected provider using
         the collection identifier you supplied.
+      </p>
+      <p class="text-muted-foreground leading-7 text-pretty">
+        If you ask for a print by voice on a paired life counter, the recording and the names of
+        tokens that game's decks make are sent to ElevenLabs to be written out. Your request, the
+        game's player names and decks, and what is looked up to answer it, such as your other decks,
+        are sent to Anthropic, whose Claude finds the cards. We do not store the recording or the
+        words. This happens only when you use that feature.
       </p>
     </section>
 

@@ -4,7 +4,7 @@
 //! route's credential and the clip's shape are `super::life_device_voice`'s.
 
 use super::harness::*;
-use super::voice_table::{CLIP, game_with_deck, table, table_with, treasure_deck};
+use super::voice_table::{CLIP, ROOMY, game_with_deck, table, table_with_limits, treasure_deck};
 use crate::{
     print_assistant::settings::DailyLimits,
     ratelimit::{StricterClass, charge_user_class},
@@ -46,7 +46,7 @@ async fn voice_has_its_own_daily_caps() {
         per_user: 1,
         total: 2,
     };
-    let table = table_with(Vec::new(), limits, false).await;
+    let table = table_with_limits(Vec::new(), ROOMY, limits, false).await;
     let ann = table.printing_player("ann@example.com", IP).await;
     let ben = table
         .printing_player("ben@example.com", "198.51.102.2")
