@@ -93,3 +93,15 @@ export function usePrintAssistantVoiceEnabled() {
   const query = usePublicConfigQuery()
   return computed(() => query.data.value?.print_assistant_voice_enabled === true)
 }
+
+/**
+ * Whether a paired life counter can print by voice here: life-counter devices and the print
+ * assistant's voice both on (the server's own rule, `Config::life_voice_print_enabled`; the
+ * assistant already needs printers). Decides what the pairing page says a device may do, so it
+ * is `false` only where the server has no such routes, or the config is not in yet.
+ */
+export function useLifeVoicePrintEnabled() {
+  const devices = useLifeDevicesEnabled()
+  const voice = usePrintAssistantVoiceEnabled()
+  return computed(() => devices.value && voice.value)
+}

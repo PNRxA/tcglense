@@ -33,6 +33,7 @@ pub use super::league_match::Entity as LeagueMatch;
 pub use super::league_match_player::Entity as LeagueMatchPlayer;
 pub use super::league_player::Entity as LeaguePlayer;
 pub use super::life_device_change::Entity as LifeDeviceChange;
+pub use super::life_device_proposal::Entity as LifeDeviceProposal;
 pub use super::life_event::Entity as LifeEvent;
 pub use super::life_session::Entity as LifeSession;
 pub use super::life_session_player::Entity as LifeSessionPlayer;

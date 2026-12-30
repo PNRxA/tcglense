@@ -79,7 +79,18 @@ pub async fn queue(
     user_id: i32,
     job: NewJob,
 ) -> Result<JobRow, AppError> {
-    match jobs::enqueue(&state.db, printer_id, user_id, job).await? {
+    let outcome = jobs::enqueue(&state.db, printer_id, user_id, job).await?;
+    queued(state, printer_id, outcome)
+}
+
+/// What an enqueue came to, once its transaction is over: the job, its printer's long poll
+/// woken, or the refusal in the words every door uses.
+pub(crate) fn queued(
+    state: &AppState,
+    printer_id: i32,
+    outcome: Enqueue,
+) -> Result<JobRow, AppError> {
+    match outcome {
         Enqueue::Queued(row) => {
             state.device_signals.wake(printer_id);
             Ok(row)
@@ -137,6 +148,19 @@ pub struct CardRender {
     pub card: card::Model,
     pub title: String,
     pub print: Arc<RenderedPrint>,
+}
+
+impl CardRender {
+    /// The job that prints it, `copies` times.
+    pub(crate) fn job(&self, copies: i32) -> NewJob {
+        NewJob {
+            title: self.title.clone(),
+            card_id: Some(self.card.external_id.clone()),
+            copies,
+            height: i32::try_from(self.print.height).unwrap_or(i32::MAX),
+            raster: self.print.raster.clone(),
+        }
+    }
 }
 
 /// Render `card_id` of `game` exactly as it would print: `404` for an unknown game or card,
@@ -211,15 +235,9 @@ pub async fn print_card_for(
 ) -> Result<PrintedCard, AppError> {
     let copies = check_copies(copies)?;
     require_printer(state, printer_id, user_id).await?;
-    let CardRender { card, title, print } = render_card_for(state, game, card_id).await?;
-    let job = NewJob {
-        title,
-        card_id: Some(card.external_id.clone()),
-        copies,
-        height: i32::try_from(print.height).unwrap_or(i32::MAX),
-        raster: print.raster.clone(),
-    };
-    let job = queue(state, printer_id, user_id, job).await?;
+    let render = render_card_for(state, game, card_id).await?;
+    let job = queue(state, printer_id, user_id, render.job(copies)).await?;
+    let CardRender { card, print, .. } = render;
     Ok(PrintedCard { job, card, print })
 }
 
@@ -235,6 +253,19 @@ fn slip_too_long(TooLong(rows): TooLong) -> AppError {
 pub struct SlipRender {
     pub title: String,
     pub print: RenderedPrint,
+}
+
+impl SlipRender {
+    /// The job that prints it, `copies` times.
+    pub(crate) fn job(&self, copies: i32) -> NewJob {
+        NewJob {
+            title: self.title.clone(),
+            card_id: None,
+            copies,
+            height: i32::try_from(self.print.height).unwrap_or(i32::MAX),
+            raster: self.print.raster.clone(),
+        }
+    }
 }
 
 /// Render a validated slip exactly as it would print — no DB, no art: the text-only plan
@@ -262,16 +293,9 @@ pub async fn print_slip_for(
 ) -> Result<(JobRow, RenderedPrint), AppError> {
     let copies = check_copies(copies)?;
     require_printer(state, printer_id, user_id).await?;
-    let SlipRender { title, print } = render_slip_for(spec).await?;
-    let job = NewJob {
-        title,
-        card_id: None,
-        copies,
-        height: i32::try_from(print.height).unwrap_or(i32::MAX),
-        raster: print.raster.clone(),
-    };
-    let job = queue(state, printer_id, user_id, job).await?;
-    Ok((job, print))
+    let render = render_slip_for(spec).await?;
+    let job = queue(state, printer_id, user_id, render.job(copies)).await?;
+    Ok((job, render.print))
 }
 
 /// Queue the calibration test print on `printer_id`.

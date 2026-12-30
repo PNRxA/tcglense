@@ -684,7 +684,9 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   neither is logged here — so never run `RUST_LOG` at `trace` for `anthropic`, whose SDK then
   logs request bodies. The microphone needs HTTPS (or localhost) and the `microphone=(self)`
   `Permissions-Policy` the API and the bundled Caddyfiles send; a proxy of your own must not
-  override it with `microphone=()`),
+  override it with `microphone=()`). With `ELEVENLABS_API_KEY` and `LIFE_DEVICES_ENABLED` both set,
+  **paired life counters can ask too**, including ones paired before: a clip from the device goes
+  the same way, on the same caps, and what its user confirms prints on their printers),
   `LIFE_DEVICES_ENABLED` (`false`; turn on **life-counter devices** — a small table device with
   a knob, such as the Guition JC3636K718C knob display (round touch screen, turn-only knob)
   running the `PNRxA/tcglense-life-counter-firmware` firmware, paired to an account with a code it shows, which then lists, starts, reads

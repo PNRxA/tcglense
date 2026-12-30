@@ -300,7 +300,8 @@ async fn pairing_is_previewed_approved_once_and_its_token_is_delivered_exactly_o
         get_with_bearer("/api/life-devices/device/games", &token),
     )
     .await;
-    assert_eq!((status, games), (StatusCode::OK, json!({ "games": [] })));
+    let none = json!({ "games": [], "voice_print": false });
+    assert_eq!((status, games), (StatusCode::OK, none));
     let (_, _, list) = send(&app, get_with_bearer("/api/life-devices", &session)).await;
     assert_eq!(list["devices"].as_array().unwrap().len(), 1);
     assert_eq!(list["devices"][0]["online"], json!(true));

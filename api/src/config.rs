@@ -1226,6 +1226,18 @@ impl Config {
         &self.public_site_url
     }
 
+    /// Whether a paired life counter can ask for a print by voice: life-counter devices, and
+    /// the print assistant (which needs printers) with voice on. The one gate for the device's
+    /// voice routes and the `voice_print` it is told.
+    pub fn life_voice_print_enabled(&self) -> bool {
+        self.life_devices_enabled
+            && self.printers_enabled
+            && self
+                .print_assistant
+                .as_ref()
+                .is_some_and(|assistant| assistant.voice.is_some())
+    }
+
     /// Whether the OAuth 2.1 authorization server is on: `OAUTH_ENABLED` **or**
     /// `MCP_ENABLED` (the MCP endpoint is useless without it). The one gate for every OAuth
     /// route and for accepting a `tcgo_` bearer anywhere.

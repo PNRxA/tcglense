@@ -5,8 +5,8 @@
 //! or change anything at all.
 //!
 //! * [`assist_for`] / [`voice::transcribe_for`] — the two cores, free of HTTP types: the
-//!   routes (`handlers::printers::assist`) are thin shells over them, and a device protocol
-//!   can be too.
+//!   routes (`handlers::printers::assist`) are thin shells over them, and a paired life
+//!   counter runs them too (`life_devices::voice`), on the same budgets.
 //! * [`run_loop`] — the bounded loop over one conversation: turns, deadline, stop reasons.
 //! * [`tools`] — what the model may call: an allowlist of the MCP server's read tools, run
 //!   in-process through its own dispatch, plus four tools of our own.
@@ -207,7 +207,7 @@ fn resolve_game(game: Option<&str>) -> Result<String, AppError> {
 
 /// `text` as one line of plain characters: control and bidi controls dropped (a line break
 /// becomes a space) and runs of whitespace folded.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let spaced: String = text
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })

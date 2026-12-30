@@ -30,6 +30,57 @@ pub struct GamesQuery {
 #[derive(Debug, Serialize)]
 pub struct GamesResponse {
     pub games: Vec<DeviceGame>,
+    /// The voice-print routes below exist. Beside the games, never inside one: a game's
+    /// `version` is a digest of its own fields.
+    pub voice_print: bool,
+}
+
+/// `POST …/games/{game_id}/voice/transcribe` → the words, to show and send back to `assist`.
+#[derive(Debug, Serialize)]
+pub struct VoiceTranscript {
+    pub text: String,
+}
+
+/// `POST …/games/{game_id}/voice/assist`.
+#[derive(Deserialize)]
+pub struct VoiceAssistRequest {
+    pub request: String,
+}
+
+/// Nothing has been printed or queued.
+#[derive(Debug, Serialize)]
+pub struct VoiceAssistResponse {
+    pub message: String,
+    pub printers: Vec<VoicePrinter>,
+    pub proposals: Vec<VoiceProposal>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoicePrinter {
+    pub id: i32,
+    pub name: String,
+    pub online: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoiceProposal {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub copies: i32,
+}
+
+/// `POST …/voice/proposals/{proposal_id}/print`.
+#[derive(Debug, Deserialize)]
+pub struct VoicePrintRequest {
+    pub printer_id: i32,
+    pub copies: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VoicePrintResponse {
+    pub duplicate: bool,
+    pub job_id: i32,
 }
 
 /// `POST /api/life-devices/device/games` — exactly one of `player_count` / `from_game_id`.

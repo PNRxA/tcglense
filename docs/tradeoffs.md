@@ -1163,8 +1163,9 @@ rules in `invariants.md` § Thermal printers):
   worst a confused or manipulated answer can do is show a wrong proposal. The cost is one more
   tap.
 - **The assistant is session-only.** An API key or an OAuth app has better ways to print, and
-  each call spends the operator's money at Anthropic. Opening it later means wording it in the
-  consent screen.
+  each call spends the operator's money at Anthropic. Opening it to them later means wording it in
+  the consent screen. A paired life counter is the exception ([below](#life-counter-devices)): its
+  owner approved it by hand, and it draws on the same daily caps.
 - **Its spend caps fail closed, unlike every other limiter here.** The rate limiters protect
   capacity, so an outage of Redis should not take the site down with it; these protect a bill, and
   an unreadable budget must be treated as spent. They are fixed windows on UTC days rather than a
@@ -1286,6 +1287,27 @@ calls made, and what each costs:
   a phone. The device's view omits what it can't change, which is also what keeps the version
   from moving on things the device doesn't show. The game slug is fixed to `mtg` server-side
   (the reference firmware's only game); a `?game=` is reserved.
+- **A counter may ask for a print, but only confirm what it was offered.** The obvious route
+  ("print this card on that printer") would have turned a life-counter token, sitting in a cheap
+  device's flash, into a print credential. Instead the server remembers what the assistant
+  proposed to that device and the token can only name one of those. The cost is a table
+  (`life_device_proposals`) and a ten-minute life. A slip the assistant wrote is stored there as
+  its text, because it has no id to store; the clip and the words spoken never are.
+- **The proposal is its own idempotency key.** Paper can't be undone and a device's Wi-Fi drops
+  answers, so a repeat has to be safe. The job and the stamp that spends the proposal are one
+  transaction, after the render: claiming first would be simpler but could lose a print to a
+  crash between the two. The cost is that two confirmations at once may both render, and one
+  render is thrown away. `job_id` has no foreign key, since a job leaving its queue must not make
+  its proposal printable again, and a printed proposal answers for about a day rather than ten
+  minutes, so a late retry hears "already printed" and not "expired".
+- **Counters paired earlier gain it when the operator turns voice on.** Nothing is asked again.
+  The new reach is narrow (the owner's own printers, only what was proposed to that device, inside
+  the owner's own caps), and a re-approval would need a scope on every device token for one
+  feature. The pairing page says it before approval, and the devices page says it to everyone
+  else.
+- **`no_printer` is read before the budget is charged.** On the app's routes the spend cap comes
+  before any database work; here a game and a printer list are read first, so an account that
+  could never print spends nothing. Both are small indexed reads behind a 30/min class.
 - **The web view polls only when the flag is on.** The live game had no background refresh (a
   read in flight could clobber a just-committed total). With a device able to change the game,
   it now re-reads every 5 s — only when devices are enabled on the server, the page is visible,

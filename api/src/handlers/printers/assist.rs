@@ -2,7 +2,8 @@
 //! a request into proposals, and a voice clip into the words of one.
 //!
 //! Both are `SessionUser` — no API key, OAuth app or printer reaches them, so the paid
-//! services behind them are spent only by someone using the site — and out of OpenAPI.
+//! services behind them are spent only by someone using the site — and out of OpenAPI. (A
+//! paired life counter has its own three routes over the same cores: `life_devices::voice`.)
 //! Neither prints: the app sends what the person confirms to the ordinary print routes.
 //! Registered only while `PRINT_ASSISTANT_ENABLED` (the clip route only with voice on).
 
@@ -132,6 +133,28 @@ pub struct PrintTranscript {
     pub text: String,
 }
 
+/// The clip format a request's `Content-Type` names, if it is one we take.
+pub(crate) fn clip_format(headers: &HeaderMap) -> Option<AudioFormat> {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(AudioFormat::from_content_type)
+}
+
+/// The clip in a request's body, or the refusal to answer with.
+pub(crate) fn read_clip(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Box<Response>> {
+    body.map_err(|rejection| {
+        Box::new(if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            let limit = MAX_AUDIO_BYTES / 1024;
+            let error = format!("that recording is too long; the limit is {limit} KB");
+            let body = Json(serde_json::json!({ "error": error }));
+            (StatusCode::PAYLOAD_TOO_LARGE, body).into_response()
+        } else {
+            AppError::BadRequest("could not read the recording".to_string()).into_response()
+        })
+    })
+}
+
 /// The raw clip is the body; its `Content-Type` says what it is.
 pub async fn transcribe(
     State(state): State<AppState>,
@@ -140,11 +163,7 @@ pub async fn transcribe(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let Some(format) = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(AudioFormat::from_content_type)
-    else {
+    let Some(format) = clip_format(&headers) else {
         return AppError::UnsupportedMediaType(
             "send audio/webm, audio/mp4, audio/ogg, audio/wav, or audio/pcm (16 kHz mono 16-bit \
              little-endian)"
@@ -152,18 +171,9 @@ pub async fn transcribe(
         )
         .into_response();
     };
-    let audio = match body {
+    let audio = match read_clip(body) {
         Ok(audio) => audio,
-        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            let limit = MAX_AUDIO_BYTES / 1024;
-            let error = format!("that recording is too long; the limit is {limit} KB");
-            let body = Json(serde_json::json!({ "error": error }));
-            return (StatusCode::PAYLOAD_TOO_LARGE, body).into_response();
-        }
-        Err(_) => {
-            return AppError::BadRequest("could not read the recording".to_string())
-                .into_response();
-        }
+        Err(refusal) => return *refusal,
     };
     let clip = Clip {
         audio,

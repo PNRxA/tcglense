@@ -317,6 +317,21 @@ async fn card_display_states_on_pg() {
     db.teardown().await;
 }
 
+/// A print proposed to a life counter is queued once, however many confirmations race for it
+/// over two printers (the SQLite leg is in `security_tests::life_device_voice`).
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn life_device_proposals_print_once_on_pg() {
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let wide = db.wide_pool(8).await;
+    crate::life_devices::proposals::checks::check(&wide).await;
+    wide.close().await.expect("close");
+    db.teardown().await;
+}
+
 /// Unpairing and the password-reset sweep on Postgres: every kind's rows go, and neither takes
 /// its row locks in the opposite order to a card send or a token exchange (40P01).
 #[tokio::test]

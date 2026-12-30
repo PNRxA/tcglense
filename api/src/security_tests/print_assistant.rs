@@ -38,6 +38,7 @@ pub(super) struct Setup {
     /// ElevenLabs' stand-in: its URL and the voice caps.
     pub voice: Option<(String, DailyLimits)>,
     pub mcp: bool,
+    pub life_devices: bool,
 }
 
 pub(super) const ROOMY: DailyLimits = DailyLimits {
@@ -52,6 +53,7 @@ impl Default for Setup {
             limits: ROOMY,
             voice: None,
             mcp: false,
+            life_devices: false,
         }
     }
 }
@@ -75,6 +77,7 @@ pub(super) async fn assistant_app(setup: Setup) -> (TestApp, Arc<Script>) {
     let config = Config {
         printers_enabled: true,
         mcp_enabled: setup.mcp,
+        life_devices_enabled: setup.life_devices,
         trust_proxy_headers: true,
         print_assistant: Some(settings.clone()),
         ..(*base.config).clone()

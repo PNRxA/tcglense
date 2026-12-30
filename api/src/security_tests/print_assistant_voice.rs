@@ -25,8 +25,8 @@ const TRANSCRIBE: &str = "/api/printers/assist/transcribe";
 
 /// ElevenLabs' stand-in: answers `status` + `answer`, keeps what it was sent.
 #[derive(Clone)]
-struct Upstream {
-    url: String,
+pub(super) struct Upstream {
+    pub url: String,
     answer: Arc<Mutex<(StatusCode, String)>>,
     /// Each request's key header and body (lossily, as text).
     seen: Arc<Mutex<Vec<(String, String)>>>,
@@ -35,7 +35,7 @@ struct Upstream {
 }
 
 impl Upstream {
-    async fn start() -> Self {
+    pub async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let upstream = Self {
             url: format!(
@@ -73,21 +73,21 @@ impl Upstream {
         r#"{"text":"followed"}"#
     }
 
-    fn answers(&self, status: StatusCode, body: &str) {
+    pub fn answers(&self, status: StatusCode, body: &str) {
         *self.answer.lock().unwrap() = (status, body.to_string());
     }
 
-    fn hears(&self, text: &str) {
+    pub fn hears(&self, text: &str) {
         let body = json!({ "text": text, "language_code": "eng", "words": [] });
         self.answers(StatusCode::OK, &body.to_string());
     }
 
-    fn calls(&self) -> usize {
+    pub fn calls(&self) -> usize {
         self.seen.lock().unwrap().len()
     }
 
     /// The last request's form fields, in order: `(name, value)`.
-    fn fields(&self) -> Vec<(String, String)> {
+    pub fn fields(&self) -> Vec<(String, String)> {
         let (_, body) = self.seen.lock().unwrap().last().unwrap().clone();
         body.split("form-data; name=\"")
             .skip(1)
@@ -113,7 +113,7 @@ async fn voice_app(limits: DailyLimits, mcp: bool) -> (TestApp, Upstream) {
     (app, upstream)
 }
 
-fn clip(uri: &str, bearer: &str, content_type: &str, audio: Vec<u8>) -> Request<Body> {
+pub(super) fn clip(uri: &str, bearer: &str, content_type: &str, audio: Vec<u8>) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri(uri)

@@ -837,6 +837,18 @@ mod coverage_drift {
             "/api/life-devices/device/games/{game_id}/players/{player_id}/life",
             "life-counter firmware protocol: change a seat's life; device-only, opt-in",
         ),
+        (
+            "/api/life-devices/device/games/{game_id}/voice/transcribe",
+            "life-counter firmware protocol: a spoken print request into words (paid); device-only, opt-in",
+        ),
+        (
+            "/api/life-devices/device/games/{game_id}/voice/assist",
+            "life-counter firmware protocol: a print request into prints to confirm (paid); device-only, opt-in",
+        ),
+        (
+            "/api/life-devices/device/voice/proposals/{proposal_id}/print",
+            "life-counter firmware protocol: print one of its own proposals; device-only, opt-in",
+        ),
         // --- Card displays (`CARD_DISPLAYS_ENABLED`, opt-in). Everything of the user's —
         //     sending a card included — is `SessionUser` (v1: no delegated credential reaches a
         //     display); the device routes are the card-display firmware's own protocol (`tcge_`

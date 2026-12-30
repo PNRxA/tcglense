@@ -3107,9 +3107,12 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
     other unknown `/api/printers/{segment}`, whose `PATCH`/`DELETE` it matches; `404` with
     printers off). `/api/config`'s `print_assistant_enabled` / `print_assistant_voice_enabled` are
     display-only.
-  - *Who.* Both routes are `SessionUser` (a delegated credential is **403** `session_required`)
-    and `INTENTIONALLY_UNDOCUMENTED`, so `oauthConsent.ts` is untouched; a delegated door means
-    revisiting it. The cores (`assist_for`, `voice::transcribe_for`) take no HTTP types.
+  - *Who.* Both `/api/printers/assist…` routes are `SessionUser` (a delegated credential is
+    **403** `session_required`) and `INTENTIONALLY_UNDOCUMENTED`, so `oauthConsent.ts` is
+    untouched; an API-key or OAuth door means revisiting it. The one other door is a paired life
+    counter's own token, on its own routes over the same cores and budgets (§ Life-counter
+    devices, *A spoken print*). The cores (`assist_for`, `voice::transcribe_for`) take no HTTP
+    types.
   - *Tools.* Exactly `tools::MCP_TOOLS` — a hand-picked list of MCP **read** tools about cards,
     decks and tags, run in-process through the one `mcp::server::dispatch` (so undeclared
     arguments, the deck seal and the tools' own rate classes all hold) — plus four of its own:
@@ -3184,14 +3187,16 @@ and `api/src/handlers/devices/`; the wire contract in
   pinned distinct and clear of `tcgl_`/`tcgo_`/`tcgc_`/`tcgr_`), its own cap (12 life
   counters or card displays, 5 printers, counted per kind), its own pairing page, its own per-IP classes. A new kind is a
   `DeviceKind` variant and its routes — the shared tables never need a migration, though a kind
-  may bring a table of its own (`life_device_changes`, `card_display_states`), which `unpair` and
+  may bring a table of its own (`life_device_changes`, `life_device_proposals`,
+  `card_display_states`), which `unpair` and
   `revoke_all_for_user` must then clear — **after** locking the device rows: every
   multi-statement writer takes its row locks as pairings → devices → what hangs off a device (the
   token exchange, a print, a card send, unpair, the sweep), and the opposite order deadlocks on
   Postgres (pinned by `device_unpair_and_sweep_on_pg`). The third is [Card displays](#card-displays).
-- **The `tcgd_` token reaches its owner's `mtg` life-counter games and nothing else.**
+- **The `tcgd_` token reaches its owner's `mtg` life-counter games — and, where the server can
+  print by voice, the prints the assistant proposed to that very device — and nothing else.**
   `life_devices::extractor::LifeCounterDevice` (over `devices::extractor::authenticate`, kind
-  `life_counter`) is the four game routes' only credential: a session JWT, a `tcgl_` key, a
+  `life_counter`) is the four game routes' (and the three voice routes') only credential: a session JWT, a `tcgl_` key, a
   `tcgo_` token, a printer's `tcgp_`, a missing header or an unknown/unpaired token are the same
   **401**. Everywhere else a `tcgd_` bearer is a plain **401** (`devices::is_device_token` in
   `resolve_principal`, flag on or off; MCP and the per-user limiter treat it as an unknown
@@ -3203,7 +3208,7 @@ and `api/src/handlers/devices/`; the wire contract in
   pairing bullet — same lock, generation re-check, single-use claim, exactly-once token), with
   the life counter's own `verification_url` (`{PUBLIC_SITE_URL}/life-devices/pair?code=…`).
   Unpair and the password reset (`devices::store::revoke_all_for_user`, every kind) drop the
-  device's remembered `change_id`s with it and wake its waiting poll, which answers **401**.
+  device's remembered `change_id`s and print proposals with it and wake its waiting poll, which answers **401**.
 - **Writes only through the life counter's adjust core.** A device's life change is
   `handlers::tools::life::adjust_life_with` with a `DeviceChangeKey` — the same body as REST's
   and MCP's `adjust_life_for`, so it writes the same `adjust`/`life` history row, under the same
@@ -3239,11 +3244,45 @@ and `api/src/handlers/devices/`; the wire contract in
   `reorder_players_for`, `update_session_for`, `finish_session_for`, `delete_session_for`. A
   missed wake is latency, not a bug (the re-check and the digest), but a new such core should
   join the list.
-- **Rate limiting.** Four per-IP classes (failing open): `LifeDevicePair` (`/device/pair`,
+- **A spoken print** (`life_devices/{voice,proposals}.rs`, handlers `life_devices/voice.rs`):
+  a clip into words, the words into prints to confirm, one confirmed print onto a printer.
+  - *Gate.* `Config::life_voice_print_enabled` — life devices, printers **and** the print
+    assistant with voice; without any of them the three routes are not registered (404). The
+    games list's top-level `voice_print` tells the device. It is **never** a `DeviceGame` field:
+    that would move every game's `version`.
+  - *The token prints only what was proposed to it.* It names a proposal, never a card or a
+    slip: `assist` remembers each proposal in `life_device_proposals` under an unguessable id
+    for **that device**, for 10 minutes, judged on read. An unknown id, another device's (the
+    same owner's too) and an expired one are one **404** `proposal_expired`; the printer is
+    checked as the owner's (a foreign one a plain **404**). A route that let the token name what
+    to print would hand every paired counter the printers.
+  - *At most once, and never lost.* The render runs first, outside any transaction. Then
+    `proposals::print_once` takes the printer's row lock, then the proposal's, and inserts the
+    job (`printers::jobs::insert_locked`, the queue cap included) and stamps `job_id` in **one
+    transaction**. A repeat or a racing confirmation answers `duplicate: true` with the first
+    job's id whatever printer or copies it names; any failure leaves the proposal to be tried
+    again. A printed proposal is recognised before the copies, the rate class and the printer
+    are looked at, and past the 10 minutes, until the prune takes it with its job's day
+    (`PRINTED_PROPOSAL_RETENTION`): a late retry must not be told nothing was queued.
+  - *Budgets are the account's.* The same cores as the app's, so one set of spend caps, one
+    running request per account and the same clip bounds. The device routes sit outside the
+    per-user limiter, so the print charges the **Import** class itself, as every print route
+    does. An account with no printer is **409** `no_printer` before anything is charged or sent;
+    the game (`load_session`, **404**) and the printers are therefore read before the spend
+    charge here, unlike on the app's routes.
+  - *Kept.* A row holds a card id, or the slip the assistant wrote; never the clip or the words
+    spoken, which are not logged either. Unpair, a password reset, the device prune and account
+    deletion remove rows. No DB connection is held across speech, the model, the art fetch or
+    the render.
+  - *Said when pairing.* With it on, `/life-devices/pair` and `/life-devices` say what a counter
+    may send and print (`useLifeVoicePrintEnabled`). Keep the wording in step with the token's
+    reach.
+- **Rate limiting.** Five per-IP classes (failing open): `LifeDevicePair` (`/device/pair`,
   10/min), `LifeDeviceToken` (`/device/token`, 120/min), `LifeDevice` (the four game routes,
-  600/min) and `LifeDeviceClaim` (`/api/life-devices/pairing/{preview,approve}`, 30/min) on top
+  600/min), `LifeDeviceVoice` (the three voice routes, 30/min, matched before `LifeDevice`) and `LifeDeviceClaim` (`/api/life-devices/pairing/{preview,approve}`, 30/min) on top
   of the per-user General bucket the session routes ride. The device routes are their own
-  `no-store` group outside the per-user limiter; a `429` carries `Retry-After`. Bodies ≤ 4 KiB.
+  `no-store` group outside the per-user limiter; a `429` carries `Retry-After`. Bodies ≤ 4 KiB, but for a spoken
+  request's clip (512 KiB) and its words (8 KiB).
 - **The SPA** (`/life-devices`, `/life-devices/pair`, a `ROUTES` row each) pairs and manages
   through `lib/api/lifeDevices.ts` (pairing calls from the shared `lib/api/devicePairing.ts`,
   the engine `useDevicePairing`, the page body `components/devices/DevicePairPanel.vue` — both
