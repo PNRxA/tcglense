@@ -2404,7 +2404,9 @@ only for a finish that is actually held. The SPA's labels/swatches for the keys 
 `CollectionSet` is the catalog `Set` shape (`code`, `name`, `set_type`, `released_at`,
 `card_count`, `icon_svg_uri`, `parent_set_code`, `has_drops`, `drop_noun`, `has_subtypes` — the
 last derived from the user's *owned* cards in the set) plus owned aggregates:
-`owned_cards` (distinct owned), `owned_copies` (regular + foil), `owned_value_usd`
+`owned_cards` (distinct cards owned, counted as the set's grid shows them — a held foil-★ is
+the base it folds onto, so both held are one, and `owned_cards / card_count` is the set's
+completion), `owned_copies` (regular + foil), `owned_value_usd`
 (estimated USD value, same semantics as the summary's `total_value_usd`, scoped to the one
 set, `null` if none priced), and `owned_bulk_value_usd` (the set-scoped bulk slice — value
 of just the finishes priced under $1 each; `"0.00"` when priced-but-none-bulk, `null` when

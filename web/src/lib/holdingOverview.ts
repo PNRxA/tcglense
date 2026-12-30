@@ -10,10 +10,12 @@ import type { StatChange } from '@/lib/valueChange'
 /** The stat the overview hangs the bulk-threshold cog on. */
 export const BULK_STAT_KEY = 'bulk-value'
 
+type FormatUsd = (raw: string | null | undefined) => string | null
+
 export interface OverviewInput {
   cards: CollectionSummary | undefined
   products: ProductHoldingSummary | undefined
-  formatUsd: (raw: string | null | undefined) => string | null
+  formatUsd: FormatUsd
   /** The collection shows its bulk slice; a wish list (a shopping list) never does. */
   withBulk: boolean
   cardsChange?: StatChange | null
@@ -81,6 +83,53 @@ export interface LeadingSet {
   percent: number
 }
 
+/** What the held cards of a set are worth, as a number to rank by (nothing priced counts as 0). */
+export function setValue(set: CollectionSet): number {
+  return Number(set.owned_value_usd ?? 0) || 0
+}
+
+/** A collection's own order: most cards owned first, then the more valuable set. */
+export function byCardsOwned(a: CollectionSet, b: CollectionSet): number {
+  return b.owned_cards - a.owned_cards || setValue(b) - setValue(a)
+}
+
+function toRow(
+  set: CollectionSet,
+  detail: string,
+  share: number,
+  formatUsd: FormatUsd,
+): LeadingSet {
+  return {
+    code: set.code,
+    name: set.name,
+    detail,
+    value: formatUsd(set.owned_value_usd),
+    percent: Math.min(100, Math.max(0, share * 100)),
+  }
+}
+
+/** One set of a collection, measured against its own size (more held than the provider's stored
+ * count is clamped to it, as the set tiles do). */
+export function ownedSetRow(set: CollectionSet, formatUsd: FormatUsd): LeadingSet {
+  const owned = Math.min(set.owned_cards, set.card_count).toLocaleString()
+  return toRow(
+    set,
+    `${owned} / ${set.card_count.toLocaleString()}`,
+    set.card_count > 0 ? set.owned_cards / set.card_count : 0,
+    formatUsd,
+  )
+}
+
+/** One set of a wish list, measured by its share of what the whole list costs. */
+function wantedSetRow(set: CollectionSet, total: number, formatUsd: FormatUsd): LeadingSet {
+  return toRow(
+    set,
+    `${set.owned_cards.toLocaleString()} ${set.owned_cards === 1 ? 'card' : 'cards'}`,
+    total > 0 ? setValue(set) / total : 0,
+    formatUsd,
+  )
+}
+
 /**
  * The sets that lead the strip under the value. A collection ranks by cards owned and measures
  * each set against its own size; a wish list, where completing a set isn't the point, ranks by
@@ -89,36 +138,18 @@ export interface LeadingSet {
 export function leadingSets(
   sets: readonly CollectionSet[],
   noun: CountNoun,
-  formatUsd: (raw: string | null | undefined) => string | null,
+  formatUsd: FormatUsd,
   limit: number,
 ): LeadingSet[] {
-  const cost = (set: CollectionSet) => Number(set.owned_value_usd ?? 0) || 0
-  const wanted = noun === 'wanted'
-  const total = sets.reduce((sum, set) => sum + cost(set), 0)
-  const ranked = [...sets].sort((a, b) =>
-    wanted
-      ? cost(b) - cost(a) || b.owned_cards - a.owned_cards
-      : b.owned_cards - a.owned_cards || cost(b) - cost(a),
-  )
-  return ranked.slice(0, limit).map((set) => {
-    const owned = (
-      wanted ? set.owned_cards : Math.min(set.owned_cards, set.card_count)
-    ).toLocaleString()
-    const share = wanted
-      ? total > 0
-        ? cost(set) / total
-        : 0
-      : set.card_count > 0
-        ? set.owned_cards / set.card_count
-        : 0
-    return {
-      code: set.code,
-      name: set.name,
-      detail: wanted
-        ? `${owned} ${set.owned_cards === 1 ? 'card' : 'cards'}`
-        : `${owned} / ${set.card_count.toLocaleString()}`,
-      value: formatUsd(set.owned_value_usd),
-      percent: Math.min(100, Math.max(0, share * 100)),
-    }
-  })
+  if (noun !== 'wanted') {
+    return [...sets]
+      .sort(byCardsOwned)
+      .slice(0, limit)
+      .map((set) => ownedSetRow(set, formatUsd))
+  }
+  const total = sets.reduce((sum, set) => sum + setValue(set), 0)
+  return [...sets]
+    .sort((a, b) => setValue(b) - setValue(a) || b.owned_cards - a.owned_cards)
+    .slice(0, limit)
+    .map((set) => wantedSetRow(set, total, formatUsd))
 }

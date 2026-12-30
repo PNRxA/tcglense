@@ -118,8 +118,8 @@ export function groupSets(sets: CardSet[]): SetGroup[] {
   )
 }
 
-/** Case-insensitive substring match of `query` against a set's name or code. */
-function setMatchesQuery(set: CardSet, query: string): boolean {
+/** Substring match of an already trimmed, lower-cased `query` against a set's name or code. */
+export function setMatchesQuery(set: CardSet, query: string): boolean {
   return set.name.toLowerCase().includes(query) || set.code.toLowerCase().includes(query)
 }
 

@@ -26,6 +26,7 @@ const PAGE_LABELS: Record<string, string> = {
   'game-collection': 'Collection',
   'game-collection-cards': 'Collection',
   'game-collection-set': 'Collection',
+  'game-collection-set-progress': 'Set progress',
   'game-collection-products': 'Collection',
   'game-collection-product-set': 'Collection',
   wishlists: 'Wish list',

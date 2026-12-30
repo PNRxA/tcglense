@@ -19,7 +19,9 @@ drop_noun: string | null,
  */
 has_subtypes: boolean, 
 /**
- * Distinct cards owned in this set.
+ * Distinct cards owned in this set, as its grid shows them: a foil-★ printing folded onto
+ * its base counts as that base, so holding both is one card — the same cards `card_count`
+ * counts, which makes the two a completion fraction.
  */
 owned_cards: number, 
 /**

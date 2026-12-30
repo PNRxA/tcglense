@@ -230,9 +230,9 @@ it deliberately leaves out is listed at the end of this section.
   - *Enumerated, not subtracted.* `missing_cards` is the set's grid printings
     (`catalog_cards`) less those a held card covers (`COALESCE(folded_onto_id, id)`), counted
     one by one — the rows the value sums over and the listing's own total — rather than
-    `card_count − owned_cards`. The stored count is the provider's (it includes printings the
-    catalog doesn't list) and `owned_cards` counts a held base and its held ★ twice, so the
-    subtraction can be off by a few and could not be summed; the description says the two may
+    `card_count − owned_cards`. The stored count is the provider's and can include printings
+    the catalog doesn't list (`owned_cards` counts grid rows, so a held base and its held ★ are
+    one there too), so the subtraction can be off by a few and could not be summed; the description says the two may
     differ instead of clamping one to the other.
   - *Cheapest finish, never etched.* The value is what completing the set would cost — one
     copy of each, at the lower of `usd` / `usd_foil` (`cheapest_single_cents`, the Secret Lair

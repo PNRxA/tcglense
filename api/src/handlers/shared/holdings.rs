@@ -197,7 +197,9 @@ pub struct CollectionSet {
     /// Whether the user's owned cards in this set include any special treatment, so the
     /// tile can offer the by-sub-type view (mirrors the catalog set's `has_subtypes`).
     pub has_subtypes: bool,
-    /// Distinct cards owned in this set.
+    /// Distinct cards owned in this set, as its grid shows them: a foil-★ printing folded onto
+    /// its base counts as that base, so holding both is one card — the same cards `card_count`
+    /// counts, which makes the two a completion fraction.
     pub owned_cards: i64,
     /// Total copies owned (regular + foil) in this set.
     pub owned_copies: i64,
@@ -670,6 +672,9 @@ pub(crate) fn validate_quantity(value: i32, field: &str) -> Result<i32, AppError
 /// The card-side facts the summary/sets folds read, borrowed from whichever row
 /// representation the caller fetched (a wide join tuple or a narrow projection).
 pub(crate) struct CardSummaryFacts<'a> {
+    /// The internal card id, and the base it folds onto if it is a folded foil-★.
+    pub card_id: i32,
+    pub folded_onto_id: Option<i32>,
     pub set_code: &'a str,
     pub set_name: &'a str,
     pub price_usd: Option<&'a str>,
@@ -717,6 +722,8 @@ impl<H: HoldingCounts> SummaryRow for (H, Option<card::Model>) {
 
     fn card_facts(&self) -> Option<CardSummaryFacts<'_>> {
         self.1.as_ref().map(|card| CardSummaryFacts {
+            card_id: card.id,
+            folded_onto_id: card.folded_onto_id,
             set_code: &card.set_code,
             set_name: &card.set_name,
             price_usd: card.price_usd.as_deref(),
@@ -733,12 +740,14 @@ impl<H: HoldingCounts> SummaryRow for (H, Option<card::Model>) {
 /// projection is the bulk of the transfer saved (issue #413).
 ///
 /// Every card column is `Option` because the LEFT JOIN yields NULLs when the card
-/// row is gone (a catalog re-import); `set_code` (NOT NULL on `cards`) is the
+/// row is gone (a catalog re-import); `set_code` and `card_id` (NOT NULL on `cards`) are the
 /// row-present sentinel the fold's skip rule keys on.
 #[derive(FromQueryResult)]
 pub(crate) struct HoldingSummaryRow {
     quantity: i32,
     foil_quantity: i32,
+    card_id: Option<i32>,
+    folded_onto_id: Option<i32>,
     set_code: Option<String>,
     set_name: Option<String>,
     price_usd: Option<String>,
@@ -761,6 +770,8 @@ impl SummaryRow for HoldingSummaryRow {
     fn card_facts(&self) -> Option<CardSummaryFacts<'_>> {
         let set_code = self.set_code.as_deref()?;
         Some(CardSummaryFacts {
+            card_id: self.card_id?,
+            folded_onto_id: self.folded_onto_id,
             set_code,
             set_name: self.set_name.as_deref().unwrap_or(""),
             price_usd: self.price_usd.as_deref(),
@@ -802,6 +813,8 @@ pub(crate) fn select_summary_columns<E: EntityTrait, C: ColumnTrait>(
         .select_only()
         .column_as(quantity, "quantity")
         .column_as(foil_quantity, "foil_quantity")
+        .column_as(card::Column::Id, "card_id")
+        .column_as(card::Column::FoldedOntoId, "folded_onto_id")
         .column_as(card::Column::SetCode, "set_code")
         .column_as(card::Column::SetName, "set_name")
         .column_as(card::Column::PriceUsd, "price_usd")
@@ -853,8 +866,8 @@ pub(crate) fn summarize_holdings<R: SummaryRow>(
 struct SetAgg {
     /// The card's own `set_name`, used only if `card_sets` has no row for the set.
     fallback_name: String,
-    /// Distinct owned cards (one per holding row).
-    owned_cards: i64,
+    /// The distinct grid rows the holdings cover ([`crate::scryfall::grid_id`]).
+    covered: HashSet<i32>,
     /// Total owned copies (regular + foil).
     owned_copies: i64,
     /// Estimated USD value of the set's owned cards (regular at `usd`, foil at
@@ -875,7 +888,9 @@ struct SetAgg {
 /// `folded` is the catalog-listing fold's per-set row count
 /// ([`crate::scryfall::FoldedSetCounts`]): the tile's `card_count` is the *completion
 /// denominator*, so it must be the number of cards the set's grid actually shows, adjusted
-/// through the same seam the catalog's own set reads use.
+/// through the same seam the catalog's own set reads use. `owned_cards` counts in the same
+/// unit: a held foil-★ is its base's grid row, never a card more (a ★ and its base always
+/// share a set, so counting per `set_code` loses nothing). Copies and value stay per holding.
 pub(crate) fn build_collection_sets<R: SummaryRow>(
     game: &str,
     rows: Vec<R>,
@@ -899,7 +914,9 @@ pub(crate) fn build_collection_sets<R: SummaryRow>(
                 ..SetAgg::default()
             });
         entry.has_subtypes |= is_special;
-        entry.owned_cards += 1;
+        entry
+            .covered
+            .insert(crate::scryfall::grid_id(card.card_id, card.folded_onto_id));
         entry.owned_copies += i64::from(row.quantity()) + i64::from(row.foil_quantity());
         entry.valuation.add(
             card.price_usd,
@@ -917,7 +934,7 @@ pub(crate) fn build_collection_sets<R: SummaryRow>(
         .map(|(code, agg)| {
             let SetAgg {
                 fallback_name,
-                owned_cards,
+                covered,
                 owned_copies,
                 valuation,
                 has_subtypes,
@@ -937,7 +954,7 @@ pub(crate) fn build_collection_sets<R: SummaryRow>(
                 has_drops: crate::scryfall::drops::has_drops(game, &code),
                 drop_noun: crate::scryfall::drops::section_noun(game, &code).map(str::to_string),
                 has_subtypes,
-                owned_cards,
+                owned_cards: covered.len() as i64,
                 owned_copies,
                 owned_value_usd: valuation.total_usd(),
                 owned_bulk_value_usd: valuation.bulk_usd(),

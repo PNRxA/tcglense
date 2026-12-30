@@ -98,7 +98,8 @@ pub struct HeldSet {
     pub released_at: Option<String>,
     /// Distinct cards in the set (the completion denominator).
     pub set_cards: i32,
-    /// Distinct cards of the set held (the app's "N/M" completion numerator).
+    /// Distinct cards of the set held (the app's "N/M" completion numerator); a card and its
+    /// foil-★ twin are one.
     pub held_cards: i64,
     /// `held_cards / set_cards × 100`, one decimal; `null` when the set lists no cards.
     pub completion_pct: Option<f64>,
@@ -118,8 +119,7 @@ pub struct HeldSet {
     /// Collection only (`null` on the wish list, and for a set whose details are not synced
     /// yet, which kind "set_missing" can't list either): the set's printings the collection
     /// does not hold, exact — kind "set_missing" lists them. Can differ slightly from
-    /// `set_cards − held_cards` (that count includes printings the catalog doesn't list, and
-    /// a held card and its held foil-★ twin are two held cards but one printing).
+    /// `set_cards − held_cards` (that count can include printings the catalog doesn't list).
     pub missing_cards: Option<u64>,
     /// Collection only (`null` on the wish list, for a set whose details are not synced yet,
     /// and when no missing printing is priced): one

@@ -12,8 +12,7 @@
 //!   card in the set, so a held ★ covers the base it folds onto.
 //! - **Missing** = the printings whose id is not covered. The count is the enumeration (the
 //!   listing's own total, the rows the value sums over), never `card_count − owned_cards`:
-//!   the provider's stored set count includes printings the catalog doesn't list, and a held
-//!   base *and* its held ★ are two owned rows but one grid row.
+//!   the provider's stored set count can include printings the catalog doesn't list.
 //! - **The value** is one copy of each missing printing in its cheapest finish —
 //!   [`cheapest_single_cents`], the lower of `usd` and `usd_foil`; etched is a price, not a
 //!   holding, and is ignored (an etched-only printing is unpriced). An unpriced printing adds
@@ -37,6 +36,7 @@ use crate::error::AppError;
 use crate::handlers::catalog::catalog_cards;
 use crate::handlers::shared::valuation::{cheapest_single_cents, format_cents};
 use crate::handlers::shared::{CardResponse, Page, build_page, load_set};
+use crate::scryfall::grid_id;
 use crate::state::AppState;
 
 /// The order a [`missing_in_set_page`] lists the missing printings in.
@@ -67,7 +67,7 @@ pub(crate) struct MissingSetPage {
     pub set: card_set::Model,
     /// The set's published card count (the sets tile's completion denominator).
     pub set_cards: i32,
-    /// Printings of the set held (the sets tile's `owned_cards`).
+    /// Grid printings of the set held (the sets tile's `owned_cards`): a base and its ★ are one.
     pub held_cards: u64,
     pub totals: MissingTotals,
     /// The page of missing printings; `total` is `totals.cards`.
@@ -121,12 +121,6 @@ async fn held_rows(
 /// the binder set import (`handlers::binders::import`) both start here.
 pub(crate) fn set_grid_query(game: &str, codes: &[String]) -> Select<card::Entity> {
     catalog_cards(game).filter(card::Column::SetCode.is_in(codes.iter().map(String::as_str)))
-}
-
-/// The grid row a held printing covers: `COALESCE(folded_onto_id, id)` — a held foil-★
-/// covers the base it folds onto.
-pub(crate) fn grid_id(id: i32, folded_onto_id: Option<i32>) -> i32 {
-    folded_onto_id.unwrap_or(id)
 }
 
 /// The grid printings of `codes` ([`set_grid_query`]).
@@ -240,7 +234,8 @@ pub(crate) async fn missing_in_set_page(
     let codes = [set.code.clone()];
     let held = held_rows(db, user_id, game, &codes).await?;
     let printings = set_printings(db, game, &codes).await?;
-    let mut missing = missing_of(printings, &covered_ids(&held));
+    let covered = covered_ids(&held);
+    let mut missing = missing_of(printings, &covered);
     let totals = totals(&missing);
     order(&mut missing, sort);
 
@@ -266,7 +261,7 @@ pub(crate) async fn missing_in_set_page(
     Ok(MissingSetPage {
         set,
         set_cards,
-        held_cards: held.len() as u64,
+        held_cards: covered.len() as u64,
         page: build_page(data, page, page_size, totals.cards),
         totals,
     })

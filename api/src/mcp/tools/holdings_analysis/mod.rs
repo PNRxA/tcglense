@@ -345,8 +345,7 @@ pub fn tool() -> Tool {
              by; collection rows add `missing_cards` and `missing_value_usd` (`null` on the \
              wish list, and for a set whose details are not synced yet, which \"set_missing\" \
              can't list) — `missing_cards` can differ slightly from `set_cards − held_cards` \
-             (that count includes printings the catalog doesn't list, and a held card and its \
-             held foil-★ twin are two held cards but one printing). \"set_drops\" / \
+             (that count can include printings the catalog doesn't list). \"set_drops\" / \
              \"set_subtypes\": one `set`'s held cards grouped by Secret Lair drop (a set with \
              `has_drops`) / by treatment (borderless, showcase, …), {GROUPS_PER_PAGE} groups a \
              page in the set's order, each with up to {MAX_GROUP_CARDS} of the printings \

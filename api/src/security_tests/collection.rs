@@ -2143,6 +2143,61 @@ async fn collection_set_tile_card_count_drops_the_folded_foil_star() {
         Some(1),
         "two stored objects, one folded away: {body:?}"
     );
+
+    // Holding the ★ as well is another copy, never another card of the set: on the collection,
+    // and on the wish list, whose tiles come from the same fold over its own projection.
+    own_card(&app, &token, "ext-2", 1).await;
+    for id in ["ext-1", "ext-2"] {
+        let (status, _, body) = send(
+            &app,
+            json_with_bearer(
+                "PUT",
+                &format!("/api/wishlist/mtg/cards/{id}"),
+                &token,
+                json!({ "quantity": 1, "foil_quantity": 0 }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+    }
+    for list in ["collection", "wishlist"] {
+        let (status, _, body) = send(
+            &app,
+            get_with_bearer(&format!("/api/{list}/mtg/sets"), &token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list}: {body:?}");
+        let tile = &body["data"][0];
+        assert_eq!(tile["owned_cards"], 1, "{list}: {body:?}");
+        assert_eq!(tile["owned_copies"], 2, "{list}: {body:?}");
+        // The list's own count of held printings is unchanged.
+        let (_, _, summary) = send(
+            &app,
+            get_with_bearer(&format!("/api/{list}/mtg/summary"), &token),
+        )
+        .await;
+        assert_eq!(summary["unique_cards"], 2, "{list}: {summary:?}");
+    }
+    // The missing-cards read states the tile's own held count.
+    let user_id = CollectionItem::find()
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id;
+    let missing = crate::handlers::collection::missing_in_set_page(
+        &app.state,
+        user_id,
+        "mtg",
+        "sld",
+        crate::handlers::collection::MissingSort::Price,
+        1,
+        10,
+    )
+    .await
+    .expect("missing page");
+    assert_eq!((missing.held_cards, missing.set_cards), (1, 1));
+    assert_eq!(missing.totals.cards, 0);
 }
 
 // ---------- Collection breakdown (issue #680) ----------
