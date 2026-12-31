@@ -1127,9 +1127,11 @@ rules in `invariants.md` § Thermal printers):
 - **The slip preview rides General, unlike the card preview.** The card preview is Analytics
   because it fetches art and renders a card; a slip preview is milliseconds of CPU already
   bounded by `RENDER_LIMIT`, and the SPA re-previews as a custom token is typed, which Analytics'
-  30 a minute would starve. With art it also looks one card up and reads one crop, but the crop
-  is the picker's own thumbnail, already in the image cache, and an uncached one costs the
-  provider what the image proxy would — a request per card, once. Measured (release, the
+  30 a minute would starve. With art it also looks one card up and needs its crop. The
+  image cache alone would not make that cheap: with `CDN_MODE` it keeps nothing, so every preview
+  would be a provider request. So the slip path keeps the crops that decoded in memory
+  (`printers::art_memo`, 16 MiB in all) and asks the image cache for one only when it isn't held
+  — after a restart, or once pushed out. Measured (release, the
   ignored `slips::tests::slip_render_timing` probe): about 1.5–2.5 ms for The Ring and 2–4 ms
   for the worst custom slips (every field at its cap — wide letters, 500 characters of
   symbols, or 45 short lines stepping down to compact), and 10–20 ms with art (its decode and

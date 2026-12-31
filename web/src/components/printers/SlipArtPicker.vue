@@ -39,6 +39,11 @@ function openSearch() {
   searching.value = true
   focusOn('search')
 }
+function retry() {
+  search.retry()
+  // The button goes once the search answers.
+  focusOn('search')
+}
 function closeSearch() {
   searching.value = false
   focusOn('choose')
@@ -96,9 +101,20 @@ const status = computed(() => {
         </Button>
       </div>
 
-      <p v-if="search.error.value" class="text-destructive text-xs" role="alert">
-        {{ search.error.value }}
-      </p>
+      <div v-if="search.error.value" class="flex items-center gap-2">
+        <p class="text-destructive text-xs" role="alert">{{ search.error.value }}</p>
+        <Button
+          v-if="search.canRetry.value"
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="search.retrying.value"
+          @click="retry"
+        >
+          <LoaderCircle v-if="search.retrying.value" class="size-4 animate-spin" />
+          Try again
+        </Button>
+      </div>
       <p v-else-if="status" class="text-muted-foreground text-xs" role="status">{{ status }}</p>
       <p
         v-else-if="search.pending.value"
@@ -136,6 +152,9 @@ const status = computed(() => {
             </button>
           </li>
         </ul>
+        <p v-if="search.moreFailed.value" class="text-destructive text-center text-xs" role="alert">
+          Couldn’t load more art. Please try again.
+        </p>
         <Button
           v-if="search.hasMore.value"
           type="button"

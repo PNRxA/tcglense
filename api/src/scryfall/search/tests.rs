@@ -141,6 +141,32 @@ fn exact_name_has_no_surrounding_wildcards() {
     assert!(!s.contains("%lightning bolt%"));
 }
 
+/// How the custom token's art picker sends a name (`slipArtQuery` in the SPA): each word quoted,
+/// so whatever is in it is text.
+#[test]
+fn a_name_sent_with_every_word_quoted_is_never_syntax() {
+    for (query, words) in [
+        (
+            r#""Circle" "of" "Protection:" "Red""#,
+            &["%protection:%", "%red%"][..],
+        ),
+        (r#""B.F.M." "(Big" "Monster)""#, &["%(big%", "%monster)%"]),
+        (r#""Fact" "or" "Fiction""#, &["%or%", "%fiction%"]),
+        (r#""Henzie" "\"Tool""#, &["%\"tool%"]),
+        (
+            r#"!"Henzie \"Toolbox\" Torre""#,
+            &["'henzie \"toolbox\" torre'"],
+        ),
+    ] {
+        let lowered = sql(query).to_lowercase();
+        for word in words {
+            assert!(lowered.contains(word), "{query}: {word} in {lowered}");
+        }
+        assert!(!lowered.contains(" or "), "{query}: {lowered}");
+    }
+    sql(r#""Who" "//" "What""#);
+}
+
 #[test]
 fn type_and_oracle_substring() {
     assert!(sql("t:creature").contains("LOWER(COALESCE(type_line, '')) LIKE '%creature%'"));

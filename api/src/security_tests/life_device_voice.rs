@@ -213,7 +213,16 @@ async fn a_spoken_custom_token_keeps_its_art() {
     // A made-up card is the model's to correct.
     let custom = |art: &str| json!([{ "custom": { "name": "Beast", "art_card_id": art } }]);
     table.script.push(proposes(custom("made-up")));
-    table.script.push(proposes(custom("slip-art-voice")));
+    // One token twice, alike but for the art.
+    seed_art(app, 910_021, "slip-art-voice-too", |card| card::Model {
+        collector_number: "175".into(),
+        ..card
+    })
+    .await;
+    let mut both = custom("slip-art-voice");
+    let other = custom("slip-art-voice-too")[0].take();
+    both.as_array_mut().unwrap().push(other);
+    table.script.push(proposes(both));
     let (status, _, answer) = table.ask(&player.token, player.game).await;
     assert_eq!(status, StatusCode::OK, "{answer:?}");
     let refused = table.script.results(0);
@@ -221,7 +230,19 @@ async fn a_spoken_custom_token_keeps_its_art() {
         refused[0].1 && refused[0].0.contains("made-up"),
         "{refused:?}"
     );
-    assert_eq!(answer["proposals"].as_array().map(Vec::len), Some(1));
+    assert_eq!(answer["proposals"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        answer["proposals"][0]["title"],
+        answer["proposals"][1]["title"]
+    );
+    assert_eq!(
+        answer["proposals"][0]["detail"],
+        "(art: Garruk's Packleader M11 #174)"
+    );
+    assert_eq!(
+        answer["proposals"][1]["detail"],
+        "(art: Garruk's Packleader M11 #175)"
+    );
     let id = answer["proposals"][0]["id"].as_str().unwrap();
     let (status, printed) = table.print(&player.token, id, printer, 1).await;
     assert_eq!(status, StatusCode::OK, "{printed:?}");

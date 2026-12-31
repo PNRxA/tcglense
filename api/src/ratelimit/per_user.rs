@@ -155,8 +155,9 @@ impl UserRoute {
         // expensive-write bucket the imports use; its preview is the same render as a read
         // (memoised per card), so the analytics bucket. A slip print (`{id}/slips`) queues
         // paper too, so the same Import bucket; the slip preview (`slips/preview`) and the
-        // slip catalog stay General on purpose — no art, no DB, a few milliseconds under the
-        // render limit, and the SPA re-previews as a custom token is typed. The printer id is
+        // slip catalog stay General on purpose — milliseconds under the render limit, at most
+        // one card lookup and one crop kept in memory (`printers::art_memo`), and the SPA
+        // re-previews as a custom token is typed. The printer id is
         // a path segment.
         if let Some(rest) = path.strip_prefix("/api/printers/") {
             if rest == "preview" {
@@ -676,7 +677,7 @@ mod tests {
             UserRoute::Analytics
         );
         // A slip print queues paper like a card print; the slip preview and catalog are
-        // deliberately General (no art, no DB — re-previewed while a custom token is typed).
+        // deliberately General (cheap, and re-previewed while a custom token is typed).
         assert_eq!(
             UserRoute::from_path("/api/printers/3/slips"),
             UserRoute::Import

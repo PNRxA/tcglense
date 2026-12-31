@@ -1,5 +1,5 @@
-import { computed, type Ref } from 'vue'
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/vue-query'
+import { computed, shallowRef, watch, type Ref } from 'vue'
+import { useInfiniteQuery, useQuery } from '@tanstack/vue-query'
 import { searchErrorMessage } from '@/composables/useCardSearch'
 import { useDebounced } from '@/composables/useDebounced'
 import { listCards, previewCards, type Card, type CardPage } from '@/lib/api'
@@ -28,7 +28,6 @@ export function useSlipArtSearch(game: string, term: Ref<string>, enabled: Ref<b
     initialPageParam: 1,
     getNextPageParam: (last: CardPage) => (last.has_more ? last.page + 1 : undefined),
     enabled: on,
-    placeholderData: keepPreviousData,
     // A term the search grammar refuses stays refused.
     retry: (count, error) => searchErrorMessage(error) === null && count < 2,
     staleTime: 5 * 60_000,
@@ -38,33 +37,43 @@ export function useSlipArtSearch(game: string, term: Ref<string>, enabled: Ref<b
     queryFn: ({ signal }) =>
       previewCards(game, { q: exactQuery.value ?? '', limit: SLIP_ART_PAGE_SIZE }, signal),
     enabled: computed(() => on.value && exactQuery.value !== null),
-    placeholderData: keepPreviousData,
     retry: false,
     staleTime: 5 * 60_000,
   })
 
-  const hits = computed<Card[]>(() => {
-    if (!on.value) return []
-    const lead = exactQuery.value === null ? [] : (exact.data.value?.data ?? [])
-    const seen = new Set<string>()
-    return [...lead, ...(listing.data.value?.pages.flatMap((page) => page.data) ?? [])].filter(
-      (card) => card.has_image && !seen.has(card.id) && seen.add(card.id),
-    )
-  })
-  /** Something to search for, and no answer to it yet (both reads, so the exact names never
-   *  push in above results already shown). */
-  const pending = computed(
+  /** One of the two reads has yet to answer this term. */
+  const settling = computed(
     () =>
-      on.value && (listing.isPending.value || (exactQuery.value !== null && exact.isLoading.value)),
+      on.value && (listing.isPending.value || (exactQuery.value !== null && exact.isPending.value)),
   )
+  // What the two reads found, once both have answered. Until then the last term's hits stay up
+  // whole: neither read's answer may slide in above, or swap out, what someone is about to pick.
+  const hits = shallowRef<Card[]>([])
+  watch(
+    [on, settling, () => listing.data.value, () => exact.data.value, exactQuery],
+    () => {
+      if (settling.value) return
+      const lead = exactQuery.value === null ? [] : (exact.data.value?.data ?? [])
+      const found = listing.data.value?.pages.flatMap((page) => page.data) ?? []
+      const seen = new Set<string>()
+      hits.value = on.value
+        ? [...lead, ...found].filter(
+            (card) => card.has_image && !seen.has(card.id) && seen.add(card.id),
+          )
+        : []
+    },
+    { immediate: true },
+  )
+
+  /** No answer yet, and nothing of an older term's to show meanwhile. */
+  const pending = computed(() => settling.value && hits.value.length === 0)
   /** The hits shown answer an older term. */
-  const stale = computed(
-    () => debounced.value !== term.value.trim() || listing.isPlaceholderData.value,
-  )
-  /** Why the search failed: the grammar's own message, or a generic one. */
+  const stale = computed(() => settling.value || debounced.value !== term.value.trim())
+  /** Why the term has no answer: the grammar's own message, or a generic one. A later page that
+   *  failed is `moreFailed`, and takes nothing away. */
   const error = computed(() => {
-    if (!on.value || !listing.isError.value) return null
-    return searchErrorMessage(listing.error.value) ?? 'The search failed. Please try again.'
+    if (!on.value || !listing.isError.value || listing.data.value) return null
+    return searchErrorMessage(listing.error.value) ?? 'The search failed.'
   })
 
   return {
@@ -73,8 +82,17 @@ export function useSlipArtSearch(game: string, term: Ref<string>, enabled: Ref<b
     pending,
     stale,
     error,
+    /** The failure may pass (the grammar's refusals don't). */
+    canRetry: computed(
+      () => error.value !== null && searchErrorMessage(listing.error.value) === null,
+    ),
+    retrying: listing.isFetching,
+    retry: () => {
+      listing.refetch()
+    },
     hasMore: listing.hasNextPage,
     loadingMore: listing.isFetchingNextPage,
+    moreFailed: listing.isFetchNextPageError,
     loadMore: () => {
       if (listing.hasNextPage.value && !listing.isFetchingNextPage.value) listing.fetchNextPage()
     },

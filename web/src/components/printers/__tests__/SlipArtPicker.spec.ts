@@ -85,7 +85,7 @@ describe('SlipArtPicker', () => {
     const input = wrapper.get<HTMLInputElement>('input')
     expect(input.element.value).toBe('Beast')
     expect(document.activeElement).toBe(input.element)
-    expect(api.listCards.mock.calls[0]![1]).toMatchObject({ q: '(Beast) unique:art', page: 1 })
+    expect(api.listCards.mock.calls[0]![1]).toMatchObject({ q: '"Beast" unique:art', page: 1 })
     expect(api.previewCards.mock.calls[0]![1]).toMatchObject({ q: '!"Beast" unique:art' })
 
     // Exact first, each once, and nothing without an image.
@@ -144,6 +144,7 @@ describe('SlipArtPicker', () => {
     await wrapper.get('input').setValue('foo:bar')
     await settle()
     expect(wrapper.get('[role="alert"]').text()).toContain('unknown search key')
+    expect(wrapper.text()).not.toContain('Try again')
     wrapper.unmount()
   })
 
@@ -154,6 +155,75 @@ describe('SlipArtPicker', () => {
     await wrapper.get('input').trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('input').exists()).toBe(false)
     expect(escape).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps what is loaded when the next page fails, and can try it again', async () => {
+    api.previewCards.mockResolvedValue({ data: [], has_more: false })
+    let up = false
+    api.listCards.mockImplementation(async (_game, params) => {
+      if (params?.page === 1) return page([akroma], 1, true)
+      if (!up) throw new ApiError('bad gateway', 502)
+      return page([beast], 2)
+    })
+    const { wrapper, button, settle } = mountPicker('Beast')
+    await button('Use a card’s art').trigger('click')
+    await settle()
+    await button('Show more art').trigger('click')
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flushPromises()
+    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.get('[role="alert"]').text()).toContain('Couldn’t load more')
+    expect(button('Show more art').attributes('disabled')).toBeUndefined()
+
+    up = true
+    await button('Show more art').trigger('click')
+    await settle()
+    expect(wrapper.findAll('li')).toHaveLength(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('offers another try when the search itself failed', async () => {
+    api.previewCards.mockResolvedValue({ data: [], has_more: false })
+    api.listCards.mockRejectedValue(new ApiError('bad gateway', 502))
+    const { wrapper, submit, button, settle } = mountPicker('Beast')
+    await button('Use a card’s art').trigger('click')
+    await settle()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('The search failed')
+    api.listCards.mockResolvedValue(page([beast]))
+    await button('Try again').trigger('click')
+    await settle()
+    expect(wrapper.findAll('li')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('Try again')
+    expect(document.activeElement).toBe(wrapper.get('input').element)
+    expect(submit).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('swaps the hits of one term for the next’s whole, whichever read answers first', async () => {
+    const { wrapper, button, settle } = mountPicker('Beast')
+    await button('Use a card’s art').trigger('click')
+    await settle()
+    const names = () => wrapper.findAll('li').map((hit) => hit.get('span[title]').text())
+    expect(names()).toEqual(['Beast', 'Akroma’s Beast'])
+
+    const drake = makeCard('drake', { name: 'Drake', has_image: true })
+    const whelp = makeCard('whelp', { name: 'Drake Whelp', has_image: true })
+    let answerExact!: (group: { data: Card[]; has_more: boolean }) => void
+    api.previewCards.mockReturnValue(new Promise((resolve) => (answerExact = resolve)))
+    api.listCards.mockResolvedValue(page([whelp, drake]))
+    await wrapper.get('input').setValue('Drake')
+    await settle()
+    // The listing has answered, the exact names have not: still the old hits, marked busy.
+    expect(names()).toEqual(['Beast', 'Akroma’s Beast'])
+    expect(wrapper.find('[aria-busy="true"]').exists()).toBe(true)
+    answerExact({ data: [drake], has_more: false })
+    await settle()
+    expect(names()).toEqual(['Drake', 'Drake Whelp'])
+    expect(wrapper.find('[aria-busy="true"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

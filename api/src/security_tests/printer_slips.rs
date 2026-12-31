@@ -10,7 +10,16 @@ use sea_orm::{ActiveModelTrait, IntoActiveModel};
 
 use super::harness::*;
 use super::printers::{PW, paired_printer, printer_app};
-use crate::entities::card;
+use crate::{
+    catalog::images::ImageCache,
+    entities::card,
+    handlers::catalog::CardFaceImage,
+    printers::{
+        print::{SlipArtwork, SlipRender, render_slip},
+        slips::{CustomSlipInput, SlipArtInput, SlipSpec, custom_slip},
+    },
+    state::AppState,
+};
 
 /// A card with an art crop already in the disk cache (so nothing is fetched). `id` must be
 /// unique across tests: the image cache's directory is shared by the process. `shape` edits the
@@ -44,7 +53,7 @@ pub(super) fn art_url(id: &str) -> String {
     format!("https://cards.scryfall.io/art_crop/{id}.png")
 }
 
-fn art_file(app: &TestApp, id: &str) -> std::path::PathBuf {
+pub(super) fn art_file(app: &TestApp, id: &str) -> std::path::PathBuf {
     let dir = app.state.config.data_dir.join("images/mtg/art_crop");
     std::fs::create_dir_all(&dir).expect("dir");
     dir.join(format!("{id}.png"))
@@ -584,4 +593,172 @@ async fn bad_art_is_refused_in_order_and_queues_nothing() {
     )
     .await;
     assert_eq!(jobs["jobs"], json!([]));
+}
+
+/// Everything the two cards print is the same but for the credit: whoever painted the picture.
+#[tokio::test]
+async fn the_artist_is_printed_and_of_two_faces_only_the_front_ones() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-artist@example.com", PW).await;
+    let faces = json!([
+        { "name": "Front", "image_art_crop": art_url("slip-artist-dfc") },
+        { "name": "Back", "image_art_crop": art_url("slip-artist-back") }
+    ]);
+    let double = |card: card::Model, layout: &str| card::Model {
+        artist: Some("Nils Hamm & Rebecca Guay".into()),
+        artist_ids: Some("one,two".into()),
+        layout: Some(layout.into()),
+        ..card
+    };
+    seed_art(&app, 910_030, "slip-artist-hamm", |card| card).await;
+    seed_art(&app, 910_031, "slip-artist-guay", |card| card::Model {
+        artist: Some("Rebecca Guay".into()),
+        ..card
+    })
+    .await;
+    seed_art(&app, 910_032, "slip-artist-dfc", |card| card::Model {
+        image_art_crop: None,
+        card_faces: Some(faces.to_string()),
+        ..double(card, "transform")
+    })
+    .await;
+    seed_art(&app, 910_033, "slip-artist-split", |card| {
+        double(card, "split")
+    })
+    .await;
+    let mut rasters = Vec::new();
+    for id in ["hamm", "guay", "dfc", "split"] {
+        let (status, shown) = preview(&app, &session, with_art(&format!("slip-artist-{id}"))).await;
+        assert_eq!(status, StatusCode::OK, "{shown:?}");
+        assert_eq!(shown["render"]["missing_art"], json!(0), "{id}");
+        rasters.push(raster_of(&shown));
+    }
+    let [hamm, guay, dfc, split] = &rasters[..] else {
+        panic!("four previews");
+    };
+    assert_ne!(hamm, guay, "the credit prints");
+    // Transform: the front face's picture is its artist's alone. A split card's two artists
+    // share the one picture printed.
+    assert_eq!(dfc, hamm);
+    assert_ne!(split, hamm);
+}
+
+/// A state whose image cache keeps nothing (`CDN_MODE`), and a loopback provider that answers
+/// each request with the next of `answers` (the last one from then on), counted.
+async fn passthrough(
+    answers: Vec<(StatusCode, Vec<u8>)>,
+) -> (
+    AppState,
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let router = axum::Router::new().fallback(move || {
+        let n = counter
+            .fetch_add(1, Ordering::SeqCst)
+            .min(answers.len() - 1);
+        let answer = answers[n].clone();
+        async move { answer }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let mut state = test_state().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    state.images = Arc::new(ImageCache::new(std::env::temp_dir(), client, true));
+    (state, addr, hits)
+}
+
+fn a_picture() -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::GrayImage::from_fn(626, 457, |x, y| image::Luma([((x + y) % 256) as u8]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("png");
+    png.into_inner()
+}
+
+/// The render as a preview runs it, once the row (whose URL the allow-list would hold to the
+/// provider's hosts) has been read.
+async fn preview_of(state: &AppState, card_id: &str, url: &str) -> SlipRender {
+    let spec = SlipSpec::Custom(
+        custom_slip(CustomSlipInput {
+            name: "Beast",
+            type_line: None,
+            text: None,
+            power: None,
+            toughness: None,
+            art: Some(SlipArtInput {
+                game: "mtg",
+                card_id,
+            }),
+        })
+        .expect("valid"),
+    );
+    let art = SlipArtwork {
+        game: "mtg".into(),
+        card: crate::test_support::card_model(1),
+        image: CardFaceImage::art_crop_at(card_id, url),
+    };
+    render_slip(state, &spec, Some(art)).await.expect("renders")
+}
+
+#[tokio::test]
+async fn previews_of_one_card_fetch_its_crop_once_where_the_image_cache_keeps_nothing() {
+    use std::sync::atomic::Ordering;
+    let (state, addr, hits) = passthrough(vec![(StatusCode::OK, a_picture())]).await;
+    let url = format!("http://{addr}/crop.png?1");
+    let first = preview_of(&state, "memo-one", &url).await;
+    let second = preview_of(&state, "memo-one", &url).await;
+    assert_eq!((first.print.art_slots, first.print.missing_art), (1, 0));
+    assert_eq!(first.print.raster, second.print.raster);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    // A new version of the image is a new picture.
+    preview_of(&state, "memo-one", &format!("http://{addr}/crop.png?2")).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_crop_that_failed_is_asked_for_again() {
+    use std::sync::atomic::Ordering;
+    let (state, addr, hits) = passthrough(vec![
+        (StatusCode::BAD_GATEWAY, Vec::new()),
+        (StatusCode::OK, b"not an image".to_vec()),
+        (StatusCode::OK, a_picture()),
+    ])
+    .await;
+    let url = format!("http://{addr}/crop.png");
+    for (missing, asked) in [(1, 1), (1, 2), (0, 3), (0, 3)] {
+        let shown = preview_of(&state, "memo-failed", &url).await;
+        assert_eq!(shown.print.missing_art, missing);
+        assert_eq!(hits.load(Ordering::SeqCst), asked);
+    }
+}
+
+/// An older copy served because its refresh failed prints, but the next preview looks again.
+#[tokio::test]
+async fn a_stale_copy_of_the_art_is_not_kept() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-stale@example.com", PW).await;
+    let id = "slip-art-stale";
+    // Newer than any file written now.
+    let url = format!("{}?4102444800", art_url(id));
+    seed_art(&app, 910_040, id, |card| card::Model {
+        image_art_crop: Some(url.clone()),
+        ..card
+    })
+    .await;
+    let images = &app.state.images;
+    images.seed_failed_refresh("mtg", "art_crop", id, &url);
+    let (_, old) = preview(&app, &session, with_art(id)).await;
+    assert_eq!(old["render"]["missing_art"], json!(0), "{old:?}");
+    image::GrayImage::from_pixel(626, 457, image::Luma([90]))
+        .save(art_file(&app, id))
+        .expect("png");
+    let (_, new) = preview(&app, &session, with_art(id)).await;
+    assert_ne!(old["raster"], new["raster"]);
 }

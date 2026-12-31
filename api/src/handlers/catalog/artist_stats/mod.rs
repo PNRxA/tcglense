@@ -45,6 +45,7 @@ pub use dto::{
     ArtTagRow, ArtTagStats, ArtistArtwork, ArtistLeaderboard, ArtistRow, ArtistStats, SignatureTag,
 };
 
+pub(crate) use aggregate::printed_art_credit;
 use aggregate::{ArtistSort, Catalog, year};
 use cache::StatsBodies;
 use tags::{TagCount, TagStats, tag_stats};

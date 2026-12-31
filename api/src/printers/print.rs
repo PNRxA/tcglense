@@ -20,6 +20,7 @@ use tokio::sync::Semaphore;
 
 use super::{
     MAX_QUEUED_JOBS_PER_PRINTER,
+    art_memo::{CROPS, CropKey},
     jobs::{self, Cancel, Enqueue, JobRow, NewJob},
     render::{
         self, RenderedPrint,
@@ -35,7 +36,10 @@ use crate::{
     entities::card,
     error::AppError,
     handlers::{
-        catalog::{card_art_crop, has_art_crop},
+        catalog::{
+            CardFaceImage, artist_stats::printed_art_credit, card_art_crop, card_art_image,
+            fetch_card_face_image,
+        },
         shared::{load_card, require_game},
     },
     state::AppState,
@@ -281,27 +285,92 @@ fn slip_too_long(TooLong(rows): TooLong, with_art: bool) -> AppError {
     ))
 }
 
-/// The card a slip borrows its art from: `404` for an unknown game or card (the card print's
-/// own answer), `422` for one that has no image to print — the art was asked for, so its
-/// absence is told rather than printed around.
-async fn slip_art_card(state: &AppState, art: &SlipArt) -> Result<card::Model, AppError> {
+/// The art a slip prints: whose, and where its crop comes from. Not fetched yet.
+pub(crate) struct SlipArtwork {
+    pub game: String,
+    pub card: card::Model,
+    pub image: CardFaceImage,
+}
+
+impl SlipArtwork {
+    /// Which card and printing this is, for a person: `Beast M11 #174`.
+    fn label(&self) -> ArtLabel {
+        ArtLabel {
+            card: self.card.name.clone(),
+            printing: format!(
+                "{} #{}",
+                self.card.set_code.to_uppercase(),
+                self.card.collector_number
+            ),
+        }
+    }
+
+    /// The printed footer: the crop is one picture, so only who painted that one.
+    fn footer(&self) -> String {
+        art_footer(printed_art_credit(
+            self.card.layout.as_deref(),
+            self.card.artist.as_deref(),
+            self.card.artist_ids.as_deref(),
+        ))
+    }
+}
+
+/// The card and printing a slip's art comes from, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtLabel {
+    pub card: String,
+    /// `M11 #174`: what tells one printing of the card from the next.
+    pub printing: String,
+}
+
+/// The art a slip asks for: `404` for an unknown game or card (the card print's own answer),
+/// `422` for a card that has no image to print — the art was asked for, so its absence is told
+/// rather than printed around.
+async fn slip_artwork(state: &AppState, art: &SlipArt) -> Result<SlipArtwork, AppError> {
     require_game(&art.game)?;
     let card = load_card(state, &art.game, &art.card_id).await?;
-    if !has_art_crop(&card) {
+    let Some(image) = card_art_image(&card) else {
         return Err(AppError::Validation(format!(
             "{} ({} #{}) has no art to print; choose another card or printing",
             card.name,
             card.set_code.to_uppercase(),
             card.collector_number
         )));
+    };
+    Ok(SlipArtwork {
+        game: art.game.clone(),
+        card,
+        image,
+    })
+}
+
+/// An encoded crop, and whether it is worth keeping: not one already kept, nor a stale copy.
+struct SlipCrop {
+    bytes: Arc<Vec<u8>>,
+    keep: bool,
+}
+
+/// The crop of `art`, from the memo or else the image cache (no DB connection held). `None`
+/// when it can't be had right now.
+async fn slip_crop(state: &AppState, art: &SlipArtwork, key: &CropKey) -> Option<SlipCrop> {
+    if let Some(bytes) = CROPS.get(key) {
+        return Some(SlipCrop { bytes, keep: false });
     }
-    Ok(card)
+    let image = fetch_card_face_image(state, &art.game, &art.image)
+        .await
+        .ok()?;
+    Some(SlipCrop {
+        bytes: Arc::new(image.bytes),
+        keep: !image.stale,
+    })
 }
 
 /// A slip rendered for printing.
 pub struct SlipRender {
     pub title: String,
     pub print: RenderedPrint,
+    /// Whose art was asked for (printed or not: `print.missing_art`).
+    pub art: Option<ArtLabel>,
 }
 
 impl SlipRender {
@@ -319,34 +388,64 @@ impl SlipRender {
 
 /// Render a validated slip exactly as it would print, through the one renderer on the blocking
 /// pool. Without art it touches no DB and fetches nothing. A custom token's art is its card's
-/// crop, looked up ([`slip_art_card`]: `404` / `422`) and then fetched as a card print's is; one
-/// that can't be fetched or decoded right now prints text-only, counted in `missing_art` and not
-/// credited. `422` for a slip too long for one strip (never truncated). Not memoised: a few
-/// milliseconds of CPU, and the crop is in the image cache after its first fetch.
+/// crop, looked up ([`slip_artwork`]: `404` / `422`) and then fetched; one that can't be fetched
+/// or decoded right now prints text-only, counted in `missing_art` and not credited. `422` for a
+/// slip too long for one strip (never truncated). The render isn't memoised (milliseconds of
+/// CPU); a crop that decoded and is current is ([`super::art_memo`]), so previewing a token as
+/// it is typed asks the image cache — which may be the provider itself — for it once.
 pub async fn render_slip_for(state: &AppState, spec: &SlipSpec) -> Result<SlipRender, AppError> {
+    let art = match spec.art() {
+        None => None,
+        Some(art) => Some(slip_artwork(state, art).await?),
+    };
+    render_slip(state, spec, art).await
+}
+
+/// [`render_slip_for`] once the art's card is known.
+pub(crate) async fn render_slip(
+    state: &AppState,
+    spec: &SlipSpec,
+    art: Option<SlipArtwork>,
+) -> Result<SlipRender, AppError> {
     let mut plan = spec.plan();
     let title = plan.title.clone();
-    let (crops, credited) = match spec.art() {
-        None => (Vec::new(), None),
+    let label = art.as_ref().map(SlipArtwork::label);
+    let artwork = match art {
+        None => None,
         Some(art) => {
-            let card = slip_art_card(state, art).await?;
-            let crops = fetch_art(state, &art.game, &card, &plan.art).await;
-            (crops, Some(art_footer(card.artist.as_deref())))
+            let key = CropKey {
+                game: art.game.clone(),
+                cache_key: art.image.cache_key().to_string(),
+                source_url: art.image.source_url().to_string(),
+            };
+            Some((slip_crop(state, &art, &key).await, key, art.footer()))
         }
     };
-    let with_art = credited.is_some();
+    let with_art = artwork.is_some();
     let print = on_render_pool(move || {
-        let art = decode_art(crops);
-        if let Some(footer) = credited
-            && art.iter().any(Option::is_some)
-        {
-            plan.footer = footer;
+        let mut slots = Vec::new();
+        if let Some((crop, key, footer)) = artwork {
+            let decoded = crop.and_then(|crop| {
+                let decoded = ArtImage::decode(&crop.bytes)?;
+                if crop.keep {
+                    CROPS.put(key, crop.bytes);
+                }
+                Some(decoded)
+            });
+            if decoded.is_some() {
+                plan.footer = footer;
+            }
+            slots.push(decoded);
         }
-        render::render_card(&plan, &art)
+        render::render_card(&plan, &slots)
     })
     .await?
     .map_err(|too_long| slip_too_long(too_long, with_art))?;
-    Ok(SlipRender { title, print })
+    Ok(SlipRender {
+        title,
+        print,
+        art: label,
+    })
 }
 
 /// Print a validated slip on `printer_id`, `copies` times. The body's shape (`copies`, and

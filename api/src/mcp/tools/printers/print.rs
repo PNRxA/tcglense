@@ -38,8 +38,8 @@ pub const PRINT_CONFIRMATION: &str = "Paper comes out and a print cannot be undo
 /// The sentence `print_slip`'s description ends with.
 pub const SLIP_CONFIRMATION: &str = "A print cannot be undone: only call this after showing \
      the user the slip (which helper, or a custom token's full text — name, type line, text, \
-     power/toughness — and the card, set and number whose art it uses), the printer (its name) and the number of copies, and getting their \
-     explicit confirmation.";
+     power/toughness — and the card, set and number whose art it uses), the printer (its name) \
+     and the number of copies, and getting their explicit confirmation.";
 
 /// The sentence `print_test_page`'s description ends with.
 pub const TEST_PAGE_CONFIRMATION: &str = "Only call this after showing the user which printer \

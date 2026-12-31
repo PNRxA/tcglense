@@ -3752,7 +3752,7 @@ prints nothing.
 - `message` — a sentence to show, ≤ 300 characters. With no proposal it says why.
 - `printers` — 1–5, the one to offer first in front: those online, then the longest paired.
 - `proposals` — 0–5. `id` opaque, ≤ 64 URL-safe characters; `title` ≤ 80 characters; `detail`
-  ≤ 80, one line, may be `""`; `copies` 1–10, what was asked for. The server remembers each for
+  ≤ 80, one line, may be `""` (a custom token with art ends `(art: Beast M11 #174)`); `copies` 1–10, what was asked for. The server remembers each for
   **this device only**, for **10 minutes**.
 - `request` is 1–500 characters after trimming (`422`). The other errors are step 7's (without
   `413`/`415` for a clip); `503` also while the account has another request running.

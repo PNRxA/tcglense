@@ -29,6 +29,7 @@
 //! a raw raster) and cancelling are `WritableUser` — so an API key, an OAuth app or an MCP
 //! assistant (every one of those but the raw raster) can print.
 
+mod art_memo;
 pub mod extractor;
 pub mod jobs;
 pub mod print;

@@ -3004,14 +3004,20 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   `custom.art { game?, card_id }` (MCP: `custom.art_card_id`); helpers never take art. The plan
   only declares the slot (`ArtSource { face: None }`: the card's own image, or its front face's
   when only the faces have one); `render_slip_for` finds the card and loads the one crop through
-  the card print's own `fetch_art` / `decode_art`, so the same lazy cache path, no DB connection
-  held, decoded and rendered on the blocking pool, above the type line where a card's art goes.
-  Order: the shape (the id through `check_card_id`, the card print's validator) → the printer →
-  the art's card (unknown = **404**; one with no image at all, `has_art_crop`, = **422** naming
-  it, before any fetch) → render → queue. A crop that exists but can't be had right now prints
-  without it and is counted (`missing_art`, on the REST and MCP answers). The footer credits the
-  illustrator only when the art really printed and the fonts can draw the name (`art_footer`); a
-  long one wraps. The job stays a slip (`card_id: null`).
+  the image proxy's own lazy cache path (`fetch_card_face_image`), no DB connection held, decoded
+  and rendered on the blocking pool, above the type line where a card's art goes. Crops are kept
+  in memory (`printers::art_memo`, bounded in bytes, keyed on the card and its source URL)
+  because the image cache may keep nothing (`CDN_MODE`) while the preview is General class: only
+  a crop that decoded and isn't `CachedImage::stale` — never a failure. Order: the shape (the id
+  through `check_card_id`, the card print's validator) → the printer → the art's card (unknown =
+  **404**; one with no image at all, `card_art_image`, = **422** naming it, before any fetch) →
+  render → queue. A crop that exists but can't be had right now prints without it and is counted
+  (`missing_art`, on the REST and MCP answers). The footer credits the illustrator only when the
+  art really printed and the fonts can draw the name (`art_footer`) — the front face's artist
+  alone where each face is its own painting (`artist_stats::printed_art_credit`, the artist
+  stats' own rule); a long one wraps. A life counter's proposal line names the art's card and
+  printing (`(art: Beast M11 #174)`), whatever else has to be cut. The job stays a slip
+  (`card_id: null`).
 - **Fonts are embedded and licensed.** `render::fonts` `include_bytes!`es static instances of
   Inter (500/600/700/800, italic 500) and a subset of the Mana symbol font from
   `api/assets/fonts/`, each beside its SIL OFL 1.1 text; a font change rebuilds those files
@@ -3082,8 +3088,8 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   **Analytics**: the same render as a memoised read). The slip print
   (`/api/printers/{id}/slips`) is **Import** too (paper comes out); the slip preview
   (`/api/printers/slips/preview`) and catalog stay **General** on purpose — a
-  few ms of CPU already bounded by `RENDER_LIMIT`, at most one card lookup and one lazily cached
-  crop (the same crop the image proxy serves unmetered per user), and the SPA re-previews as a
+  few ms of CPU already bounded by `RENDER_LIMIT`, at most one card lookup and one crop
+  kept in memory, and the SPA re-previews as a
   custom token is typed (`UserRoute::from_path` keeps `slips/…` off the `{id}/…` arms, pinned by test). The MCP `print_card` and `print_slip` charge the same
   Import class in-tool (`tools::rate::PRINT`) after its shape checks, before any DB work. Guessing a live code is bounded by the
   40-bit space, the 10-minute TTL and those two limiters (≤ 30 guesses a minute per address,

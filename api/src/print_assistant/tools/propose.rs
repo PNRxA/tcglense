@@ -122,6 +122,7 @@ pub(super) async fn run(
                 Proposal::Slip {
                     slip: Box::new(slip),
                     title: rendered.title,
+                    art: rendered.art,
                     copies,
                 }
             }

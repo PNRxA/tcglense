@@ -146,6 +146,8 @@ pub enum Proposal {
     Slip {
         slip: Box<SlipRequest>,
         title: String,
+        /// The card whose art it prints.
+        art: Option<crate::printers::print::ArtLabel>,
         copies: i32,
     },
 }

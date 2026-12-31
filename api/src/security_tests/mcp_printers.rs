@@ -6,7 +6,7 @@
 use super::harness::*;
 use super::mcp::{call, legacy, structured, tool_error};
 use super::printer_print::{CARD, device_takes, key_of, print_app};
-use super::printer_slips::seed_art;
+use super::printer_slips::{art_file, seed_art};
 use super::printers::{PW, paired_printer};
 
 const WRITES: [&str; 4] = [
@@ -136,15 +136,11 @@ async fn mcp_print_slip_prints_a_found_cards_art() {
     );
 
     // Art that can't be loaded is told; art that isn't there refuses the print.
-    let file = app
-        .state
-        .config
-        .data_dir
-        .join("images/mtg/art_crop/slip-art-mcp.png");
-    std::fs::write(file, b"not an image").expect("broken");
+    seed_art(&app, 910_011, "slip-art-mcp-broken", |card| card).await;
+    std::fs::write(art_file(&app, "slip-art-mcp-broken"), b"not an image").expect("broken");
     let args = json!({
         "printer_id": printer_id,
-        "custom": custom("art_card_id", json!("slip-art-mcp"))
+        "custom": custom("art_card_id", json!("slip-art-mcp-broken"))
     });
     let printed = structured(&call(&app, &key, "print_slip", args).await);
     assert_eq!(printed["missing_art"], json!(1));

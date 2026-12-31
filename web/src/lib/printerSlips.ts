@@ -1,4 +1,5 @@
 import type { Card, CustomSlipLimits, CustomSlipRequest, HelperSlipInfo } from '@/lib/api'
+import { quoteExactValue } from '@/lib/searchBuilder'
 
 // The custom token slip's form rules — pure, so they're unit-tested apart from the dialog. The
 // server cleans and bounds every field again (`api/src/printers/slips.rs`) and answers a 422
@@ -77,17 +78,47 @@ export function slipArtPrinting(art: SlipArtChoice): string {
   return `${art.setCode.toUpperCase()} #${art.collectorNumber} · ${art.setName}`
 }
 
-/** The card search behind the art picker: one hit per artwork. The term is grouped, so an
- *  `or` typed in it stays inside the search. */
+// What the art search takes for search syntax rather than a card's name, one whitespace-separated
+// word at a time: a filter (`t:beast`, `-pow>=3`, `(art:squirrel`), `!exact`, `-word` or
+// `/regex/`. A name's own punctuation is none of these: "Circle of Protection: Red" has nothing
+// against its colon, and "Who // What" is no regex.
+const SEARCH_WORD = /^[-(]*(?:[a-z]+(?::|=|!=|[<>]=?)[^\s)]|!\S|\/[^/])|^\(*-\S/i
+
+function isSearchSyntax(term: string): boolean {
+  return term.split(/\s+/).some((word) => SEARCH_WORD.test(word))
+}
+
+/** The apostrophes and quotes a phone's keyboard types, as card names spell them. */
+function plainQuotes(term: string): string {
+  return term
+    .trim()
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+}
+
+/** The words of a name, each to be found somewhere in it: `"a phrase"` is one, and a lone quote
+ *  is a character like any other. */
+function nameWords(name: string): string[] {
+  const paired = (name.split('"').length - 1) % 2 === 0
+  return paired
+    ? [...name.matchAll(/"([^"]*)"|[^\s"]+/g)].map((match) => match[1] ?? match[0])
+    : name.split(/\s+/)
+}
+
+/** The card search behind the art picker: one hit per artwork. A name goes out with every word
+ *  quoted, so no punctuation (or "or") in it is read as search syntax; a term that is a search
+ *  is sent as typed, grouped so an `or` stays inside it. */
 export function slipArtQuery(term: string): string {
-  return `(${term.trim()}) unique:art`
+  const typed = plainQuotes(term)
+  if (isSearchSyntax(typed)) return `(${typed}) unique:art`
+  return [...nameWords(typed).map(quoteExactValue).filter(Boolean), 'unique:art'].join(' ')
 }
 
 /** The same for cards named exactly the term, listed first (a search for "Beast" is mostly for
- *  the Beast, not Akroma's Beast). Null when the term is search syntax rather than a name. */
+ *  the Beast, not Akroma's Beast). Null when the term is a search rather than a name. */
 export function slipArtExactQuery(term: string): string | null {
-  const name = term.trim()
-  return !name || /["()<>=:!]/.test(name) ? null : `!"${name}" unique:art`
+  const name = plainQuotes(term)
+  return !name || isSearchSyntax(name) ? null : `!${quoteExactValue(name)} unique:art`
 }
 
 /**
