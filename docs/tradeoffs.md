@@ -1130,10 +1130,10 @@ rules in `invariants.md` § Thermal printers):
   30 a minute would starve. With art it also looks one card up and reads one crop, but the crop
   is the picker's own thumbnail, already in the image cache, and an uncached one costs the
   provider what the image proxy would — a request per card, once. Measured (release, the
-  ignored `slips::tests::slip_render_timing` probe): about 1.5 ms for The Ring and under 2 ms
+  ignored `slips::tests::slip_render_timing` probe): about 1.5–2.5 ms for The Ring and 2–4 ms
   for the worst custom slips (every field at its cap — wide letters, 500 characters of
-  symbols, or 45 short lines stepping down to compact), and 13–15 ms with art (its decode and
-  dither; a 626 × 457 JPEG), so a full General minute on one account (300) is about four seconds
+  symbols, or 45 short lines stepping down to compact), and 10–20 ms with art (its decode and
+  dither; a 626 × 457 JPEG), so a full General minute on one account (300) is about six seconds
   of one of the four render permits. The slip *print* is Import
   like the card print: paper comes out.
 - **The slip is an MCP tool; its catalog and preview are not.** `print_slip` puts the helper

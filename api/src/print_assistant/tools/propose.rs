@@ -120,7 +120,7 @@ pub(super) async fn run(
                     .await
                     .map_err(|err| refuse(err.into()))?;
                 Proposal::Slip {
-                    slip,
+                    slip: Box::new(slip),
                     title: rendered.title,
                     copies,
                 }

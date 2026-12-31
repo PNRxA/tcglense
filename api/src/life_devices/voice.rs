@@ -124,7 +124,7 @@ pub async fn assist(
                 copies,
             } => {
                 lines.push((line(&title), slip_detail(&slip), copies));
-                subjects.push(Subject::Slip(slip));
+                subjects.push(Subject::Slip(*slip));
             }
         }
     }

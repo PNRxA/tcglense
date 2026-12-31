@@ -10,7 +10,10 @@ import { makeCard } from '@/test/fixtures'
 // artwork with the exact names first, and hands back the picked card — without ever submitting
 // the print form it sits in.
 
-const api = vi.hoisted(() => ({ listCards: vi.fn(), previewCards: vi.fn() }))
+const api = vi.hoisted(() => ({
+  listCards: vi.fn<typeof import('@/lib/api').listCards>(),
+  previewCards: vi.fn<typeof import('@/lib/api').previewCards>(),
+}))
 vi.mock('@/lib/api', async (original) => ({
   ...(await original<typeof import('@/lib/api')>()),
   ...api,
@@ -112,8 +115,8 @@ describe('SlipArtPicker', () => {
 
   it('reaches every artwork page by page', async () => {
     api.previewCards.mockResolvedValue({ data: [], has_more: false })
-    api.listCards.mockImplementation(async (_game: string, params: { page: number }) =>
-      params.page === 1 ? page([akroma], 1, true) : page([beast], 2),
+    api.listCards.mockImplementation(async (_game, params) =>
+      params?.page === 1 ? page([akroma], 1, true) : page([beast], 2),
     )
     const { wrapper, button, settle } = mountPicker('Beast')
     await button('Use a card’s art').trigger('click')

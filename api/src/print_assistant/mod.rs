@@ -144,7 +144,7 @@ pub enum Proposal {
     },
     /// A slip, already validated, for `printers::print::render_slip_for`.
     Slip {
-        slip: SlipRequest,
+        slip: Box<SlipRequest>,
         title: String,
         copies: i32,
     },
