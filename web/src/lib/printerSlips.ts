@@ -1,4 +1,4 @@
-import type { CustomSlipLimits, CustomSlipRequest, HelperSlipInfo } from '@/lib/api'
+import type { Card, CustomSlipLimits, CustomSlipRequest, HelperSlipInfo } from '@/lib/api'
 
 // The custom token slip's form rules — pure, so they're unit-tested apart from the dialog. The
 // server cleans and bounds every field again (`api/src/printers/slips.rs`) and answers a 422
@@ -7,6 +7,16 @@ import type { CustomSlipLimits, CustomSlipRequest, HelperSlipInfo } from '@/lib/
 
 /** What the custom token form edits. Two quick starts share the one wire shape (`custom`). */
 export type SlipDraftMode = 'pt' | 'copy'
+
+/** The catalog card whose art the token prints, with what the form shows of it. */
+export interface SlipArtChoice {
+  game: string
+  cardId: string
+  name: string
+  setCode: string
+  setName: string
+  collectorNumber: string
+}
 
 export interface SlipDraft {
   mode: SlipDraftMode
@@ -18,6 +28,8 @@ export interface SlipDraft {
   power: string
   toughness: string
   text: string
+  /** Null: text only. */
+  art: SlipArtChoice | null
 }
 
 /** The copy quick start's name prefix. */
@@ -43,12 +55,45 @@ export function emptySlipDraft(mode: SlipDraftMode = 'pt'): SlipDraft {
     power: '',
     toughness: '',
     text: '',
+    art: null,
   }
+}
+
+/** A search hit as the form's art choice. */
+export function slipArtFromCard(game: string, card: Card): SlipArtChoice {
+  return {
+    game,
+    cardId: card.id,
+    name: card.name,
+    setCode: card.set_code,
+    setName: card.set_name,
+    collectorNumber: card.collector_number,
+  }
+}
+
+/** The printing an art choice comes from: `M11 #174 · Magic 2011` (the code first, so a cut
+ *  line loses the set's name). */
+export function slipArtPrinting(art: SlipArtChoice): string {
+  return `${art.setCode.toUpperCase()} #${art.collectorNumber} · ${art.setName}`
+}
+
+/** The card search behind the art picker: one hit per artwork. The term is grouped, so an
+ *  `or` typed in it stays inside the search. */
+export function slipArtQuery(term: string): string {
+  return `(${term.trim()}) unique:art`
+}
+
+/** The same for cards named exactly the term, listed first (a search for "Beast" is mostly for
+ *  the Beast, not Akroma's Beast). Null when the term is search syntax rather than a name. */
+export function slipArtExactQuery(term: string): string | null {
+  const name = term.trim()
+  return !name || /["()<>=:!]/.test(name) ? null : `!"${name}" unique:art`
 }
 
 /**
  * Switch a draft's quick start, keeping what was typed: the copy mode suggests the `Token`
- * type line when there is none, and the P/T mode drops that suggestion again if untouched.
+ * type line when there is none, and the P/T mode drops that suggestion again if untouched. The
+ * chosen art stays.
  */
 export function switchSlipMode(draft: SlipDraft, mode: SlipDraftMode): SlipDraft {
   if (draft.mode === mode) return draft
@@ -194,6 +239,7 @@ export function customSlipFromDraft(
     slip.power = power
     slip.toughness = toughness
   }
+  if (draft.art) slip.art = { game: draft.art.game, card_id: draft.art.cardId }
   return slip
 }
 

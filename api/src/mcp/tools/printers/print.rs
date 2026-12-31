@@ -11,7 +11,8 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::mcp::tools::{
-    ToolContext, ToolFailure, check_range, input_schema, item_id, rate::PRINT, resolve_game, write,
+    DEFAULT_GAME, ToolContext, ToolFailure, check_range, input_schema, item_id, rate::PRINT,
+    resolve_game, write,
 };
 use crate::printers::{
     jobs::JobRow,
@@ -19,7 +20,7 @@ use crate::printers::{
     render::RenderedPrint,
     slips::{
         CUSTOM_NAME_MAX, CUSTOM_PT_MAX, CUSTOM_TEXT_MAX, CUSTOM_TYPE_LINE_MAX, CustomSlipInput,
-        HelperSlip, slip_spec,
+        HelperSlip, SlipArtInput, slip_spec,
     },
 };
 
@@ -36,8 +37,8 @@ pub const PRINT_CONFIRMATION: &str = "Paper comes out and a print cannot be undo
 
 /// The sentence `print_slip`'s description ends with.
 pub const SLIP_CONFIRMATION: &str = "A print cannot be undone: only call this after showing \
-     the user the slip (which helper, or a custom token's full text: name, type line, text, \
-     power/toughness), the printer (its name) and the number of copies, and getting their \
+     the user the slip (which helper, or a custom token's full text — name, type line, text, \
+     power/toughness — and the card, set and number whose art it uses), the printer (its name) and the number of copies, and getting their \
      explicit confirmation.";
 
 /// The sentence `print_test_page`'s description ends with.
@@ -93,6 +94,11 @@ pub struct CustomToken {
     #[serde(default)]
     #[schemars(with = "String", length(max = CUSTOM_PT_MAX))]
     pub toughness: Option<String>,
+    /// Prints this card's art: a printing's `id`. If the user wants art or asks you to pick it,
+    /// find a fitting card with search_cards (`art:` slugs from search_art_tags).
+    #[serde(default)]
+    #[schemars(with = "String", length(min = 1, max = MAX_CARD_ID_CHARS))]
+    pub art_card_id: Option<String>,
 }
 
 impl CustomToken {
@@ -103,6 +109,10 @@ impl CustomToken {
             text: self.text.as_deref(),
             power: self.power.as_deref(),
             toughness: self.toughness.as_deref(),
+            art: self.art_card_id.as_deref().map(|card_id| SlipArtInput {
+                game: DEFAULT_GAME,
+                card_id,
+            }),
         }
     }
 }
@@ -178,17 +188,26 @@ pub struct PrintSlipOutput {
     pub layout: Option<String>,
     /// Paper length, millimetres.
     pub length_mm: u32,
+    /// Set (to 1) only when the chosen art could not be fetched: it prints without it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub missing_art: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl PrintSlipOutput {
-    fn of(job: JobRow, printer_id: i32, layout: Option<String>) -> Self {
+    /// `print` is the slip's render; the test page has none to tell of.
+    fn of(job: JobRow, printer_id: i32, print: Option<&RenderedPrint>) -> Self {
         Self {
             job_id: job.id,
             status: job.display_status(Utc::now()).as_str().to_string(),
             printer_id,
             title: job.title,
             copies: job.copies,
-            layout,
+            layout: print.map(layout_of),
+            missing_art: print.map_or(0, |print| print.missing_art),
             length_mm: length_mm(usize::try_from(job.height).unwrap_or(0)),
         }
     }
@@ -218,7 +237,7 @@ pub fn slip_tool() -> Tool {
     Tool::new(
         SLIP_NAME,
         format!(
-            "Print a text-only slip on a printer: exactly one of `helper` or `custom`. For a \
+            "Print a slip on a printer: exactly one of `helper` or `custom`. For a \
              token that is a catalog card, use print_card. One too long for a strip is \
              refused, never cut. {} {SLIP_CONFIRMATION}",
             PRINT.sentence()
@@ -302,11 +321,7 @@ pub async fn slip(
         Some(copies),
     )
     .await?;
-    Ok(PrintSlipOutput::of(
-        job,
-        printer_id,
-        Some(layout_of(&print)),
-    ))
+    Ok(PrintSlipOutput::of(job, printer_id, Some(&print)))
 }
 
 // The REST test print is in the General class, so nothing is charged here.
@@ -344,6 +359,7 @@ mod tests {
             ("text", CUSTOM_TEXT_MAX),
             ("power", CUSTOM_PT_MAX),
             ("toughness", CUSTOM_PT_MAX),
+            ("art_card_id", MAX_CARD_ID_CHARS),
         ] {
             assert_eq!(custom["properties"][field]["maxLength"], max, "{field}");
         }

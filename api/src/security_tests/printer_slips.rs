@@ -1,13 +1,54 @@
-//! Text-only slips (`printers::slips`, `printers::print`'s slip core): the catalog, the
+//! Slips (`printers::slips`, `printers::print`'s slip core): the catalog, the
 //! preview and the print route — the flag, the credentials (read-only key reads and
 //! previews, never prints; a `tcgp_` device token is 401), ownership, every validation
 //! refusal, the queue cap, the body cap, the rate classes, and that the device streams the
-//! very raster the preview drew.
+//! very raster the preview drew. A custom token's art: whose it is, what it refuses, and that
+//! one that can't be loaded prints without it.
 
 use base64::Engine;
+use sea_orm::{ActiveModelTrait, IntoActiveModel};
 
 use super::harness::*;
 use super::printers::{PW, paired_printer, printer_app};
+use crate::entities::card;
+
+/// A card with an art crop already in the disk cache (so nothing is fetched). `id` must be
+/// unique across tests: the image cache's directory is shared by the process. `shape` edits the
+/// row, which starts single-faced with its art on the card itself.
+pub(super) async fn seed_art(
+    app: &TestApp,
+    row: i32,
+    id: &str,
+    shape: impl FnOnce(card::Model) -> card::Model,
+) {
+    let model = shape(card::Model {
+        external_id: id.into(),
+        name: "Garruk's Packleader".into(),
+        set_code: "m11".into(),
+        collector_number: "174".into(),
+        artist: Some("Nils Hamm".into()),
+        image_art_crop: Some(art_url(id)),
+        ..crate::test_support::card_model(row)
+    });
+    model
+        .into_active_model()
+        .insert(&app.state.db)
+        .await
+        .expect("card");
+    image::GrayImage::from_fn(626, 457, |x, y| image::Luma([((x + y) % 256) as u8]))
+        .save(art_file(app, id))
+        .expect("png");
+}
+
+pub(super) fn art_url(id: &str) -> String {
+    format!("https://cards.scryfall.io/art_crop/{id}.png")
+}
+
+fn art_file(app: &TestApp, id: &str) -> std::path::PathBuf {
+    let dir = app.state.config.data_dir.join("images/mtg/art_crop");
+    std::fs::create_dir_all(&dir).expect("dir");
+    dir.join(format!("{id}.png"))
+}
 
 async fn key_of(app: &TestApp, session: &str, scope: &str) -> String {
     let (status, _, body) = send(
@@ -413,4 +454,134 @@ async fn with_the_flag_off_the_slip_routes_do_not_exist() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
         assert!(!body.to_string().contains("printer"), "{body:?}");
     }
+}
+
+fn with_art(card_id: &str) -> Value {
+    json!({ "custom": {
+        "name": "Beast", "text": "Trample", "art": { "game": "mtg", "card_id": card_id }
+    } })
+}
+
+#[tokio::test]
+async fn a_custom_token_prints_the_chosen_cards_art_and_the_device_streams_the_preview() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-art@example.com", PW).await;
+    let read = key_of(&app, &session, "read").await;
+    let (printer_id, token) = paired_printer(&app, &session, "198.51.100.90").await;
+    seed_art(&app, 910_001, "slip-art-one", |card| card).await;
+    // A card whose faces have their own images and which has none itself: its front face's.
+    seed_art(&app, 910_002, "slip-art-dfc", |card| card::Model {
+        image_art_crop: None,
+        layout: Some("double_faced_token".into()),
+        card_faces: Some(
+            json!([
+                { "name": "Front", "image_art_crop": art_url("slip-art-dfc") },
+                { "name": "Back", "image_art_crop": art_url("slip-art-back") }
+            ])
+            .to_string(),
+        ),
+        ..card
+    })
+    .await;
+
+    let (_, plain) = preview(
+        &app,
+        &read,
+        json!({ "custom": { "name": "Beast", "text": "Trample" } }),
+    )
+    .await;
+    let mut rasters = Vec::new();
+    for id in ["slip-art-one", "slip-art-dfc"] {
+        let (status, shown) = preview(&app, &read, with_art(id)).await;
+        assert_eq!(status, StatusCode::OK, "{shown:?}");
+        assert_eq!(shown["title"], "Beast");
+        assert_eq!(shown["render"]["art_slots"], json!(1), "{id}");
+        assert_eq!(shown["render"]["missing_art"], json!(0), "{id}");
+        let taller = shown["height"].as_u64().unwrap() - plain["height"].as_u64().unwrap();
+        assert!((250..350).contains(&taller), "{id}: {taller}");
+        rasters.push(raster_of(&shown));
+    }
+    assert_eq!(rasters[0], rasters[1], "the same picture, the same credit");
+
+    let mut body = with_art("slip-art-one");
+    // The game is the default one when left out.
+    body["custom"]["art"]
+        .as_object_mut()
+        .unwrap()
+        .remove("game");
+    let (status, printed) = print(&app, &session, printer_id, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{printed:?}");
+    assert_eq!(printed["render"]["missing_art"], json!(0));
+    // It is a slip, not a print of that card.
+    assert_eq!(printed["job"]["card_id"], Value::Null);
+    let (_, streamed) = super::printer_print::device_takes(&app, &token).await;
+    assert_eq!(streamed, rasters[0]);
+}
+
+#[tokio::test]
+async fn art_that_cannot_be_loaded_prints_without_it_and_is_not_credited() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-noart@example.com", PW).await;
+    seed_art(&app, 910_003, "slip-art-broken", |card| card).await;
+    std::fs::write(art_file(&app, "slip-art-broken"), b"not an image").expect("broken");
+    let (status, shown) = preview(&app, &session, with_art("slip-art-broken")).await;
+    assert_eq!(status, StatusCode::OK, "{shown:?}");
+    assert_eq!(shown["render"]["art_slots"], json!(1));
+    assert_eq!(shown["render"]["missing_art"], json!(1));
+    let (_, plain) = preview(
+        &app,
+        &session,
+        json!({ "custom": { "name": "Beast", "text": "Trample" } }),
+    )
+    .await;
+    assert_eq!(shown["raster"], plain["raster"]);
+}
+
+#[tokio::test]
+async fn bad_art_is_refused_in_order_and_queues_nothing() {
+    let app = printer_app().await;
+    let (session, _) = register(&app, "slips-badart@example.com", PW).await;
+    let (printer_id, _) = paired_printer(&app, &session, "198.51.100.91").await;
+    seed_art(&app, 910_004, "slip-art-none", |card| card::Model {
+        image_art_crop: None,
+        ..card
+    })
+    .await;
+    let mut other_game = with_art("slip-art-none");
+    other_game["custom"]["art"]["game"] = json!("chess");
+    for (body, status, said) in [
+        (with_art(" "), 422, "card_id must be 1 to 64 characters"),
+        (with_art(&"x".repeat(65)), 422, "1 to 64 characters"),
+        (with_art("slip-art-unknown"), 404, "card 'slip-art-unknown'"),
+        (other_game, 404, "chess"),
+        (
+            with_art("slip-art-none"),
+            422,
+            "Garruk's Packleader (M11 #174) has no art",
+        ),
+    ] {
+        for answer in [
+            preview(&app, &session, body.clone()).await,
+            print(&app, &session, printer_id, body.clone()).await,
+        ] {
+            assert_eq!(answer.0.as_u16(), status, "{body} {:?}", answer.1);
+            assert!(
+                answer.1.to_string().contains(said),
+                "{said}: {:?}",
+                answer.1
+            );
+        }
+    }
+    // The printer before the art's card, the shape before the printer.
+    let (status, body) = print(&app, &session, 999_999, with_art("slip-art-unknown")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.to_string().contains("printer not found"), "{body:?}");
+    let (status, _) = print(&app, &session, 999_999, with_art("")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, _, jobs) = send(
+        &app,
+        get_with_bearer(&format!("/api/printers/{printer_id}/jobs"), &session),
+    )
+    .await;
+    assert_eq!(jobs["jobs"], json!([]));
 }

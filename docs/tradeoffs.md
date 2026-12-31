@@ -1108,30 +1108,39 @@ rules in `invariants.md` § Thermal printers):
   § Images); an art fetch that fails prints the card text-only rather than failing the print.
   Text is measured without kerning (the embedded instances carry no GPOS) — a print's spacing
   is a touch looser than a browser's, invisible at 203 dpi.
-- **Slips: hard-coded helper wording, text only, through the same renderer.** The tabletop
+- **Slips: hard-coded helper wording, through the same renderer.** The tabletop
   helpers (The Monarch, The Initiative, Day/Night, City's Blessing, The Ring) are fixed text in
   `printers::slips`, not token cards resolved from the catalog: they print on any instance
   whatever its catalog state (a dummy or half-synced catalog, a game without those printings),
   Day and Night go on one strip (the catalog has them as two faces of one helper card, but the
   slip wants both sides at the table at once), and the wording is reviewed once against the
   vendored CR rather than inherited from whichever printing the catalog picked. The cost: a
-  wording change is a code change. Slips are text only by design — a helper or a typed token has
-  no art to fetch — so a slip is a `PrintPlan` with no art slots through the one renderer (no
-  second layout, card output untouched) and needs no memo. A custom token is the user's own
+  wording change is a code change, and they carry no art. A slip is a `PrintPlan` through the one
+  renderer (no second layout, card output untouched) and needs no memo. A custom token is the user's own
   text, cleaned and bounded, refused when too long like a card, never truncated.
+- **A custom token's art is an existing card's, not an upload.** Naming a printing by its id
+  reuses the catalog, the image cache and the art tags a model can search by, and leaves nothing
+  to store, moderate or fetch from an address a caller chose. The cost: art that is on no card
+  can't be printed this way (an API client can still queue its own raster). A chosen card with no
+  image is refused rather than printed around, because the art was asked for; a failed fetch
+  still prints, like a card's, and says so.
 - **The slip preview rides General, unlike the card preview.** The card preview is Analytics
-  because it fetches art and renders a card; a slip preview fetches nothing and touches no DB —
-  a few milliseconds of CPU already bounded by `RENDER_LIMIT` — and the SPA re-previews as a
-  custom token is typed, which Analytics' 30 a minute would starve. Measured (release, the
+  because it fetches art and renders a card; a slip preview is milliseconds of CPU already
+  bounded by `RENDER_LIMIT`, and the SPA re-previews as a custom token is typed, which Analytics'
+  30 a minute would starve. With art it also looks one card up and reads one crop, but the crop
+  is the picker's own thumbnail, already in the image cache, and an uncached one costs the
+  provider what the image proxy would — a request per card, once. Measured (release, the
   ignored `slips::tests::slip_render_timing` probe): about 1.5 ms for The Ring and under 2 ms
   for the worst custom slips (every field at its cap — wide letters, 500 characters of
-  symbols, or 45 short lines stepping down to compact), so even a full General burst on one
-  account is well under a second of one render permit. The slip *print* is Import
+  symbols, or 45 short lines stepping down to compact), and 13–15 ms with art (its decode and
+  dither; a 626 × 457 JPEG), so a full General minute on one account (300) is about four seconds
+  of one of the four render permits. The slip *print* is Import
   like the card print: paper comes out.
 - **The slip is an MCP tool; its catalog and preview are not.** `print_slip` puts the helper
   ids and the custom token's bounds in its own schema, read off the core's constants, so a
   separate "list the slips" tool would only cost a call and tool-list bytes. The preview is a
-  raster, which a model can't usefully read or show; the user confirms the slip's words instead.
+  raster, which a model can't usefully read or show; the user confirms the slip's words
+  (and which card's art) instead.
   A helper's wording is fixed server-side and not in the tool list (about 1.5 KB of prompt text
   on every connection), so there the user confirms which helper. The test page, the job list and the
   cancel are tools too: "is it working?", "did it print?" and "stop that one" are what a user asks

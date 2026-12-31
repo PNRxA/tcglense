@@ -899,7 +899,7 @@ pub fn build_router(state: AppState) -> Router {
     // `handlers::printers`): pairing preview/approve, rename/unpair (`SessionUser` — a
     // delegated credential never pairs or unpairs a device), the printer and job lists
     // (`AuthUser`), and printing — a server-rendered card, its preview, the test print, a raw
-    // raster, a text-only slip (tabletop helper / custom token) — and cancelling
+    // raster, a slip (tabletop helper / custom token) — and cancelling
     // (`WritableUser`; the previews and the slip catalog `AuthUser`). They join this group
     // for the per-user limiter (the card and slip prints in the Import class, the card
     // preview in Analytics, the slip preview General) and `no-store`; the pairing pair also has its own per-IP class

@@ -14,7 +14,7 @@ layout: string,
  */
 height: number, 
 /**
- * Art crops the card has.
+ * Art crops the print has room for: the card's, or a custom token's one chosen card's.
  */
 art_slots: number, 
 /**

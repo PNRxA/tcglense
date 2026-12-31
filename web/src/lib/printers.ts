@@ -50,6 +50,15 @@ export function previewErrorMessage(error: unknown): string {
   return 'Could not prepare the print preview. Please try again.'
 }
 
+/** `previewErrorMessage` for a slip, where the one thing that can be missing is the card a
+ *  custom token takes its art from. */
+export function slipPreviewErrorMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 404) {
+    return 'The card this art comes from is no longer in the catalog. Choose other art, or remove it.'
+  }
+  return previewErrorMessage(error)
+}
+
 /** One generic answer for every unknown/expired/used code (the server doesn't say which). */
 export const PAIRING_CODE_NOT_FOUND =
   'That code wasn’t found or has expired. Codes last about 10 minutes and work once. Get a ' +

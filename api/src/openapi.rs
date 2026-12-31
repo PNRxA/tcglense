@@ -99,7 +99,7 @@ their prices and analysis), the user's collection, wish list, decks and price al
 what another player shares publicly under their handle; track games on the life counter; \
 and, with the user's confirmation, add or remove collection and wish-list cards and sealed \
 products, import cards and decks, create, copy, edit and delete decks, their sections and \
-folders, change what the user shares, manage price alerts, and print cards, text-only \
+folders, change what the user shares, manage price alerts, and print cards, \
 slips and test pages on a paired thermal printer or cancel waiting prints (where the instance enables printers), through the Model Context \
 Protocol endpoint `{origin}/api/mcp` (Streamable HTTP, stateless). It is not a REST endpoint and is not described here; it accepts an API key or \
 an OAuth access token issued for the resource `{origin}/api/mcp`.",
@@ -417,7 +417,7 @@ an OAuth access token issued for the resource `{origin}/api/mcp`.",
         (name = "Preconstructed decks", description = "The published decklists that shipped with a set — Commander/Planeswalker/Challenger decks, Jumpstart themes, intro packs — and copying one into your own decks. Secret Lair drops are excluded: a drop is a product's contents, not a deck (see the sealed product endpoints)."),
         (name = "Public sharing", description = "Read-only, handle-addressed views of a user's public collection + decks (no authentication)."),
         (name = "Tools", description = "Play aids backed by the signed-in user's own rows — the life counter (tracked games, seats, life history, per-deck records) and leagues (a roster, rounds of pairings, and standings derived from the life-counter games) (requires an API key)."),
-        (name = "Printers", description = "Thermal token printers paired to the account (opt-in: every route is a 404 unless the instance enables printers). List printers and their recent jobs, print a catalog card or a text-only slip (a tabletop helper such as The Monarch, or a custom token) — rendered on the server for the 58 mm strip — preview exactly what it would print, queue a test print or your own 1-bit raster, and cancel a queued job. Pairing, renaming and unpairing a printer are done in the app (session only)."),
+        (name = "Printers", description = "Thermal token printers paired to the account (opt-in: every route is a 404 unless the instance enables printers). List printers and their recent jobs, print a catalog card or a slip (a tabletop helper such as The Monarch, or a custom token, with a catalog card's art if you name one) — rendered on the server for the 58 mm strip — preview exactly what it would print, queue a test print or your own 1-bit raster, and cancel a queued job. Pairing, renaming and unpairing a printer are done in the app (session only)."),
         (name = "API keys", description = "Mint, list, and revoke the personal API keys that authenticate the public API."),
     )
 )]

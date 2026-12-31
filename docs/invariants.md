@@ -131,7 +131,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   seats to the roster) and starting a table's life-counter game — **taking an assistant seat of its own at the user's online play
   tables and playing it against them**, and creating, changing and deleting price alerts — and,
   on a deployment with printers on, listing the user's thermal printers and their print jobs, and
-  **printing cards, text-only slips (tabletop helpers, custom tokens) and the test page on them
+  **printing cards, slips (tabletop helpers, custom tokens) and the test page on them
   and cancelling queued jobs** (`list_printers`, `list_print_jobs`, `print_card`, `print_slip`,
   `print_test_page`, `cancel_print_job`; `PRINTER_ACCESS`, appended only when the consent
   preview's own `printers` field — `Config::printers_enabled`, never the separately fetched
@@ -142,7 +142,7 @@ handlers `api/src/handlers/oauth/`, wire shapes in
   decks, restoring and deleting deck snapshots, creating, editing and deleting binders —
   placing a card in a linked binder can add it to the collection — changing the username and
   display settings, and making the collection, wish list, decks or binders public — and, with
-  printers on, printing on the user's printers: cards, the test print, raw rasters and text-only
+  printers on, printing on the user's printers: cards, the test print, raw rasters and
   slips (tabletop helpers, custom tokens), `PRINTER_ACCESS`). So a new route on `AuthUser`/`WritableUser` (or a new MCP tool) means
   revisiting that wording and its unit spec (`lib/__tests__/oauthConsent.spec.ts`); keep it
   a short lead plus a compact list the card shows on a phone. The `mcp` entry also states what
@@ -2971,10 +2971,10 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   failure is retried — so a preview followed by its print renders once; bump
   `render::RENDER_VERSION` with any change that alters the output for the same card. The
   queued raster goes through the same `jobs::enqueue` as a raw upload (cap, TTL, wake).
-- **Slips are text-only plans through the same renderer and queue.** A slip — a tabletop
+- **Slips are plans through the same renderer and queue.** A slip — a tabletop
   helper (`monarch`, `initiative`, `day_night` — both sides on one strip — `citys_blessing`,
-  `ring`) or a custom token (name, type line, rules text, P/T) — is a `PrintPlan` with no art
-  slots (`printers::slips`, pure) rendered by the same `render::render_card` and queued by
+  `ring`) or a custom token (name, type line, rules text, P/T, optionally a catalog card's
+  art) — is a `PrintPlan` (`printers::slips`, pure) rendered by the same `render::render_card` and queued by
   `printers::print::print_slip_for` / `render_slip_for` (`GET /api/printers/slips`,
   `POST /api/printers/slips/preview`, `POST /api/printers/{id}/slips`); no second layout,
   so card output and `RENDER_VERSION` are untouched by slips. The helper wording is fixed in
@@ -2995,9 +2995,21 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   `custom` (both or neither **422**, an unknown helper id **422** naming the valid ids); a slip
   too long for one strip is the render's **422**. Order: the body's shape (slip, then copies)
   → the printer (**404**) → render → queue; a slip job has `card_id: null` and the slip's name
-  as its title. No memo (no art, a few ms). The MCP `print_slip` runs
+  as its title. No memo (a few ms). The MCP `print_slip` runs
   the same `slip_spec` and `print_slip_for`; its schema's helper enum and field bounds are read
   off `HelperSlip::ALL` and `CUSTOM_*_MAX` (pinned by test).
+- **A custom token's art is a catalog card's, named by id — never an upload or a URL.**
+  `custom.art { game?, card_id }` (MCP: `custom.art_card_id`); helpers never take art. The plan
+  only declares the slot (`ArtSource { face: None }`: the card's own image, or its front face's
+  when only the faces have one); `render_slip_for` finds the card and loads the one crop through
+  the card print's own `fetch_art` / `decode_art`, so the same lazy cache path, no DB connection
+  held, decoded and rendered on the blocking pool, above the type line where a card's art goes.
+  Order: the shape (the id through `check_card_id`, the card print's validator) → the printer →
+  the art's card (unknown = **404**; one with no image at all, `has_art_crop`, = **422** naming
+  it, before any fetch) → render → queue. A crop that exists but can't be had right now prints
+  without it and is counted (`missing_art`, on the REST and MCP answers). The footer credits the
+  illustrator only when the art really printed and the fonts can draw the name (`art_footer`); a
+  long one wraps. The job stays a slip (`card_id: null`).
 - **Fonts are embedded and licensed.** `render::fonts` `include_bytes!`es static instances of
   Inter (500/600/700/800, italic 500) and a subset of the Mana symbol font from
   `api/assets/fonts/`, each beside its SIL OFL 1.1 text; a font change rebuilds those files
@@ -3067,9 +3079,10 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   the expensive-write bucket the imports use) and its preview (`/api/printers/preview`,
   **Analytics**: the same render as a memoised read). The slip print
   (`/api/printers/{id}/slips`) is **Import** too (paper comes out); the slip preview
-  (`/api/printers/slips/preview`) and catalog stay **General** on purpose — no art fetch, no DB,
-  a few ms of CPU already bounded by `RENDER_LIMIT`, and the SPA re-previews as a custom token
-  is typed (`UserRoute::from_path` keeps `slips/…` off the `{id}/…` arms, pinned by test). The MCP `print_card` and `print_slip` charge the same
+  (`/api/printers/slips/preview`) and catalog stay **General** on purpose — a
+  few ms of CPU already bounded by `RENDER_LIMIT`, at most one card lookup and one lazily cached
+  crop (the same crop the image proxy serves unmetered per user), and the SPA re-previews as a
+  custom token is typed (`UserRoute::from_path` keeps `slips/…` off the `{id}/…` arms, pinned by test). The MCP `print_card` and `print_slip` charge the same
   Import class in-tool (`tools::rate::PRINT`) after its shape checks, before any DB work. Guessing a live code is bounded by the
   40-bit space, the 10-minute TTL and those two limiters (≤ 30 guesses a minute per address,
   ≤ 300 per account). The device routes are in their own `no-store` group outside the
@@ -3086,7 +3099,7 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   credential is refused in the dispatch seam and `refuse_undeclared_arguments` refuses a stray key
   or `preview`. They have **no `preview` and no carve-out**: a print cannot be undone (paper comes
   out), so each description ends with a confirmation sentence — what prints (the card; the
-  helper, or the custom token's full text), on which printer, how many copies; the job's title and
+  helper, or the custom token's full text and which card's art), on which printer, how many copies; the job's title and
   printer for a cancel — then the user's explicit confirmation. Shape checks come first, then the
   rate charge (`print_card` / `print_slip`: Import; the rest are General routes and charge
   nothing), then DB work. A foreign and an unknown printer (or job) are one not-found.

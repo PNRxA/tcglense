@@ -150,6 +150,25 @@ describe('useSlipPreviewQuery', () => {
     expect(api.previewSlip).toHaveBeenCalledTimes(2)
   })
 
+  it('asks again for a render whose art was missing, and only for that', async () => {
+    api.getConfig.mockResolvedValue(config(true))
+    for (const [missing_art, calls] of [
+      [1, 2],
+      [0, 1],
+    ]) {
+      api.previewSlip.mockReset().mockResolvedValue({ title: 'x', render: { missing_art } })
+      const spec = ref<SlipRequest | null>({ custom: { name: `Beast ${missing_art}` } })
+      const open = ref(true)
+      withQueryClient(qc, () => useSlipPreviewQuery(spec, open))
+      await flushPromises()
+      open.value = false
+      await flushPromises()
+      open.value = true
+      await flushPromises()
+      expect(api.previewSlip).toHaveBeenCalledTimes(calls!)
+    }
+  })
+
   it('never asks when the server has printers off', async () => {
     api.getConfig.mockResolvedValue(config(false))
     withQueryClient(qc, () => useSlipPreviewQuery(ref({ helper: 'ring' }), ref(true)))

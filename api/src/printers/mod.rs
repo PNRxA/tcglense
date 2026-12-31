@@ -14,7 +14,7 @@
 //! * [`render`] — the one card renderer (and the test print): a catalog card in, the wire
 //!   raster out. Every print door uses it, so a card prints the same from the SPA, the REST
 //!   API and MCP.
-//! * [`slips`] — what a text-only slip says (a tabletop helper or a custom token): a print
+//! * [`slips`] — what a slip says (a tabletop helper or a custom token): a print
 //!   plan for the same renderer, no catalog card; pure.
 //! * [`print`] — the core those doors call: render a card, a slip (or the test print) and
 //!   queue it; list and cancel the owner's jobs.

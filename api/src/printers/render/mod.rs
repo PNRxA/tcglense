@@ -1,4 +1,4 @@
-//! The **one** thermal-print renderer: a catalog card (or a text-only slip,
+//! The **one** thermal-print renderer: a catalog card (or a slip,
 //! [`crate::printers::slips`], or the test pattern) in, the 384-dot 1-bit wire raster
 //! ([`crate::printers::raster`]) out. Every print door — the SPA's print
 //! dialog and its live preview, the REST print route for API keys / OAuth apps, and the MCP

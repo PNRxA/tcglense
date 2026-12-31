@@ -12,22 +12,15 @@ use chrono::Utc;
 
 use super::dto::{
     PrintCardRequest, PrintCardResponse, PrintJobInfo, PrintPreview, PrintPreviewQuery,
-    PrintRenderInfo,
+    PrintRenderInfo, game_of,
 };
 use crate::{
     auth::extractor::{AuthUser, WritableUser},
     error::AppError,
     extract::{JsonBody, Path, Query},
-    mcp::tools::DEFAULT_GAME,
     printers::{print as core, raster::WIDTH_DOTS},
     state::AppState,
 };
-
-fn game_of(game: Option<&str>) -> &str {
-    game.map(str::trim)
-        .filter(|g| !g.is_empty())
-        .unwrap_or(DEFAULT_GAME)
-}
 
 /// Print a card
 ///

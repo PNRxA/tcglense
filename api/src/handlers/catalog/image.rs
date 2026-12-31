@@ -100,6 +100,12 @@ pub(crate) async fn card_art_crop(
         .ok()
 }
 
+/// Whether [`card_art_crop`] has anything to fetch for the card itself (or its front face) —
+/// decided from the row alone.
+pub(crate) fn has_art_crop(card: &card::Model) -> bool {
+    resolve_card_source(card, &card.external_id, None, "art_crop").is_ok()
+}
+
 /// The image a card display shows (`crate::card_displays`): one whole card face, resolved to
 /// its provider URL. The URL carries the provider's image version, so it names the pixels wanted;
 /// the bytes fetched for it may still be an older copy ([`CachedImage::stale`]).

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 import { mount } from '@vue/test-utils'
+import { VueQueryPlugin } from '@tanstack/vue-query'
 import CustomSlipFields from '@/components/printers/CustomSlipFields.vue'
 import {
   DEFAULT_SLIP_LIMITS,
@@ -30,7 +31,10 @@ function mountFields(opts: { disabled?: boolean; draft?: Partial<SlipDraft> } = 
         })
     },
   })
-  return { wrapper: mount(Host, { attachTo: document.body }), draft }
+  return {
+    wrapper: mount(Host, { attachTo: document.body, global: { plugins: [VueQueryPlugin] } }),
+    draft,
+  }
 }
 
 describe('CustomSlipFields', () => {

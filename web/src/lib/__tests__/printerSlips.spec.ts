@@ -14,7 +14,12 @@ import {
   slipDraftIssues,
   switchSlipMode,
   type SlipDraft,
+  slipArtExactQuery,
+  slipArtFromCard,
+  slipArtPrinting,
+  slipArtQuery,
 } from '@/lib/printerSlips'
+import { makeCard } from '@/test/fixtures'
 
 const LIMITS = DEFAULT_SLIP_LIMITS
 
@@ -108,6 +113,36 @@ describe('customSlipFromDraft', () => {
   it('keeps paragraphs, one per line', () => {
     const slip = customSlipFromDraft(draft({ name: 'X', text: 'Flying\n\n  Vigilance ' }), LIMITS)
     expect(slip?.text).toBe('Flying\nVigilance')
+  })
+})
+
+describe('the art', () => {
+  const art = slipArtFromCard(
+    'mtg',
+    makeCard('card-1', { name: 'Beast', set_code: 'm11', set_name: 'Magic 2011' }),
+  )
+
+  it('goes out as the card it is taken from, and is absent otherwise', () => {
+    expect(customSlipFromDraft(draft({ name: 'Beast', art }), LIMITS)).toEqual({
+      name: 'Beast',
+      art: { game: 'mtg', card_id: 'card-1' },
+    })
+    expect(customSlipFromDraft(draft({ name: 'Beast' }), LIMITS)).not.toHaveProperty('art')
+    expect(slipArtPrinting({ ...art, collectorNumber: '174' })).toBe('M11 #174 · Magic 2011')
+  })
+
+  it('stays when the quick start is switched, both ways', () => {
+    const copy = switchSlipMode(draft({ name: 'Beast', art }), 'copy')
+    expect(copy.art).toEqual(art)
+    expect(switchSlipMode(copy, 'pt').art).toEqual(art)
+  })
+
+  it('is searched one hit per artwork, exact names apart unless it is search syntax', () => {
+    expect(slipArtQuery(' fact or fiction ')).toBe('(fact or fiction) unique:art')
+    expect(slipArtExactQuery(' Sol Ring ')).toBe('!"Sol Ring" unique:art')
+    for (const syntax of ['', ' ', 'art:squirrel', '"sol ring"', '!beast', 'pow>3']) {
+      expect(slipArtExactQuery(syntax)).toBeNull()
+    }
   })
 })
 

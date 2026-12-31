@@ -198,7 +198,9 @@ pub async fn print(
         Subject::Card(card_id) => print::render_card_for(state, DEVICE_GAME, &card_id)
             .await?
             .job(copies),
-        Subject::Slip(slip) => print::render_slip_for(&slip.spec()?).await?.job(copies),
+        Subject::Slip(slip) => print::render_slip_for(state, &slip.spec()?)
+            .await?
+            .job(copies),
     };
     match proposals::print_once(&state.db, id, device.user_id, printer_id, job).await? {
         PrintOnce::Enqueued(outcome) => Ok(Confirmed {
@@ -344,6 +346,7 @@ mod tests {
                     text: text.map(str::to_string),
                     power: size.map(str::to_string),
                     toughness: size.map(str::to_string),
+                    art: None,
                 }),
             })
         };
