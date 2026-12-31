@@ -2966,7 +2966,9 @@ the second kind; [Card displays](#card-displays) are the third. The printer's wi
   path), and the render runs on the blocking pool under `RENDER_LIMIT` (4 at once). An art crop
   that cannot be fetched or decoded prints text-only there and is counted (`missing_art`),
   never an error. A card too long for one strip steps down once (regular → compact) and is
-  then a **422**, never truncated. A finished render is memoised per (game, card id,
+  then a **422**, never truncated. Symbols print larger than the text they sit in (one ratio,
+  `render::text::symbol_size`, the cost included), so a line holding one gets a taller line box
+  while plain text keeps its pitch. A finished render is memoised per (game, card id,
   `updated_at`, `RENDER_VERSION`) — only when every art crop was present, so a transient
   failure is retried — so a preview followed by its print renders once; bump
   `render::RENDER_VERSION` with any change that alters the output for the same card. The
