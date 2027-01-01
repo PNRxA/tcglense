@@ -34,7 +34,8 @@ use std::collections::HashSet;
 
 use super::{
     CardIndex, CardResponses, MAX_CARDS_PER_OPENING, MAX_PACKS_PER_OPENING, OpenedCard, OpenedPack,
-    OpeningPool, PackOpening, ResolvedConfig, ResolvedPack, any_balance_colors, unaccounted_sheets,
+    OpeningPool, PackOpening, ResolvedConfig, ResolvedPack, any_balance_colors, god_pack_caveat,
+    unaccounted_sheets,
 };
 
 /// One dealt card, before its catalog payload is fetched: everything [`OpenedCard`] carries
@@ -68,6 +69,7 @@ struct PlannedPack {
     booster_code: String,
     name: Option<String>,
     variant: u32,
+    god_pack: bool,
     cards: Vec<DealtCard>,
     value_usd: String,
 }
@@ -133,6 +135,7 @@ impl OpeningPlan {
                     booster_code: pack.booster_code,
                     name: pack.name,
                     variant: pack.variant,
+                    god_pack: pack.god_pack,
                     cards: pack
                         .cards
                         .into_iter()
@@ -352,6 +355,11 @@ pub(super) fn open_packs(
                     booster_code: pack.config.code.clone(),
                     name: pack.config.name.clone(),
                     variant,
+                    god_pack: pack
+                        .config
+                        .variants
+                        .get(variant as usize)
+                        .is_some_and(|v| v.god_pack),
                     cards,
                     value_usd: format_cents(pack_cents),
                 });
@@ -379,6 +387,7 @@ fn caveats(packs: &[ResolvedPack], unpriced_count: u32) -> Vec<String> {
          these packs are worth on average."
             .to_string(),
     ];
+    out.extend(god_pack_caveat(packs));
     if any_balance_colors(packs) {
         out.push("Colour balancing of common slots isn't simulated.".to_string());
     }
@@ -645,6 +654,41 @@ mod tests {
             heavy > 30,
             "the 99-weight variant should dominate: {heavy}/40"
         );
+    }
+
+    /// A pack is flagged exactly when it rolled the God Pack variant, and a run over such a
+    /// booster carries the caveat whether or not one turned up.
+    #[test]
+    fn only_a_pack_that_rolled_the_god_pack_is_flagged() {
+        let open = |god_weight: u64| {
+            let packs = vec![pack(
+                8,
+                config(
+                    vec![
+                        variant(1, &[("common", 1)]),
+                        god_variant(god_weight, &[("godPackRareMythic", 1)]),
+                    ],
+                    vec![
+                        sheet("common", false, 1, &[(1, 1)]),
+                        sheet("godPackRareMythic", false, 1, &[(7, 1)]),
+                    ],
+                ),
+            )];
+            open_wire(&packs, &cards(), 3, 4).expect("opens")
+        };
+        let mixed = open(1);
+        let gods = mixed.packs.iter().filter(|p| p.god_pack).count();
+        assert!(gods > 0 && gods < mixed.packs.len(), "both kinds: {gods}");
+        for pack in &mixed.packs {
+            assert_eq!(pack.god_pack, pack.variant == 1);
+            assert_eq!(pack.god_pack, pack.cards[0].card.id == "ext-7");
+        }
+        assert!(open(u64::from(u32::MAX)).packs.iter().all(|p| p.god_pack));
+        assert!(mixed.caveats.iter().any(|c| c.contains("God Pack")));
+
+        let plain = open_wire(&one_booster(2), &cards(), 3, 1).expect("opens");
+        assert!(plain.packs.iter().all(|p| !p.god_pack));
+        assert!(!plain.caveats.iter().any(|c| c.contains("God Pack")));
     }
 
     #[test]

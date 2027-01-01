@@ -9,7 +9,13 @@
 // Those are different kinds of number, and the copy built here keeps them visibly different —
 // a booster's ~600-card pull pool must never be worded as "600 cards in this product".
 
-import type { PackOpening, ProductCardSection, ProductComponent, ProductEv } from '@/lib/api'
+import type {
+  PackEv,
+  PackOpening,
+  ProductCardSection,
+  ProductComponent,
+  ProductEv,
+} from '@/lib/api'
 
 /**
  * The sections the product page actually renders. A plain `booster`/`exclusive` section
@@ -289,14 +295,47 @@ export function oddsLabel(oneIn: number): string {
   return `1 in ${rounded.toLocaleString()} packs`
 }
 
+/** What a pack of almost nothing but rares and mythics is called, wherever one is named. */
+export const GOD_PACK_LABEL = 'God Pack'
+
 /**
- * The one legitimate per-pack card count on a sealed product's page: it comes from the
- * booster's own sheet configuration, so it says how many cards a pack deals — and it is
- * worded **per pack** for exactly that reason, never as "cards in this product". A booster
- * whose variants deal different numbers of cards has a fractional expectation, which is
- * rendered as the range it really is (`14–15 cards per pack`) rather than a fake decimal.
- * Empty string when there is no count to state, so the caller renders nothing.
+ * How often a booster turns out to be a God Pack, from the API's `god_pack_one_in` — always
+ * "about" and "on average", because one in 1,000 is a rate over many packs and says nothing
+ * about the next thousand. Empty string when the booster has none, so the caller renders
+ * nothing; `undefined` (a response cached before the field existed) counts as none.
  */
+export function godPackOddsLabel(oneIn: number | null | undefined): string {
+  if (oneIn == null || !Number.isFinite(oneIn) || oneIn <= 0) return ''
+  const odds = oddsLabel(oneIn)
+  return `${GOD_PACK_LABEL}: ${oneIn > 1.5 ? 'about ' : ''}${odds}, on average`
+}
+
+/** One line per booster of the product that has God Packs, for the opener. A product with a
+ * single booster needs no name on its line; with several (a bundle), each line says whose
+ * odds it states — including when only one of them has any. */
+export function godPackOddsLines(packs: PackEv[]): string[] {
+  return packs.flatMap((pack) => {
+    const label = godPackOddsLabel(pack.god_pack_one_in)
+    if (!label) return []
+    return [packs.length > 1 ? `${boosterLabel(pack)} · ${label}` : label]
+  })
+}
+
+/**
+ * A God Pack's sheet name made readable. Sheet names are upstream's own keys and are shown as
+ * they come (`rareMythic`, `foil`); only the `godPack…` ones are words run together so long
+ * that they stop reading, so only those are spelled out.
+ */
+export function sheetLabel(sheet: string): string {
+  const rest = /^godPack([A-Z]\w*)$/.exec(sheet)?.[1]
+  if (!rest) return sheet === 'godPack' ? GOD_PACK_LABEL : sheet
+  const words = rest
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .replace('rare mythic', 'rare or mythic')
+  return `${GOD_PACK_LABEL} ${words}`
+}
+
 /**
  * A `0..1` priced share as the "N% of picks priced" annotation, shown only below one. It
  * mirrors the API's own `percent` guard at both ends: a share short of one is never printed
@@ -313,12 +352,32 @@ export function pricedShareLabel(share: number): string {
   return `${Math.round(pct)}% of picks priced`
 }
 
-export function cardsPerPackLabel(cardsPerPack: number): string {
+/** The most a God Pack is allowed to differ from an ordinary pack, in cards, when deciding
+ * whether it alone explains a fractional average ({@link cardsPerPackLabel}). */
+const GOD_PACK_SIZE_DIFFERENCE = 10
+
+/**
+ * The one legitimate per-pack card count on a sealed product's page: it comes from the
+ * booster's own sheet configuration, so it says how many cards a pack deals — and it is
+ * worded **per pack** for exactly that reason, never as "cards in this product". A booster
+ * whose variants deal different numbers of cards has a fractional expectation, which is
+ * rendered as the range it really is (`14–15 cards per pack`) rather than a fake decimal.
+ * Empty string when there is no count to state, so the caller renders nothing.
+ *
+ * A God Pack that deals a different number of cards moves the average by a sliver (six more
+ * cards one time in 1,000 is 14.006). Neither existing form is honest there: "14–15" offers
+ * two sizes as if they were alternatives, and a bare "14" says every pack is that size. So a
+ * sliver that small, on a booster with God Packs, reads "usually 14 cards per pack".
+ */
+export function cardsPerPackLabel(cardsPerPack: number, godPackOneIn?: number | null): string {
   if (!Number.isFinite(cardsPerPack) || cardsPerPack <= 0) return ''
   const rounded = Math.round(cardsPerPack)
-  if (Math.abs(cardsPerPack - rounded) < 0.005) {
-    return `${rounded.toLocaleString()} ${rounded === 1 ? 'card' : 'cards'} per pack`
-  }
+  const off = Math.abs(cardsPerPack - rounded)
+  const count = `${rounded.toLocaleString()} ${rounded === 1 ? 'card' : 'cards'} per pack`
+  // The `1e-6` floor is float noise in a weighted average, not a real difference.
+  if (godPackOneIn && off > 1e-6 && off <= Math.min(0.05, GOD_PACK_SIZE_DIFFERENCE / godPackOneIn))
+    return `usually ${count}`
+  if (off < 0.005) return count
   return `${Math.floor(cardsPerPack).toLocaleString()}–${Math.ceil(
     cardsPerPack,
   ).toLocaleString()} cards per pack`
@@ -342,7 +401,8 @@ export type OpeningSummary = { title: string; value: string; blurb: string }
  * "dealt", "this run", "one roll of the dice" — because the number is a sample of one, and a
  * lucky roll printed as a bare total is the most misleading figure this page could show. When
  * some pulls had no market price the blurb says how many, so the total is never read as
- * complete.
+ * complete. A God Pack in the run is named too, as the outlier it is: it is the likeliest
+ * reason for a total nobody should expect again.
  */
 export function openingSummary(opening: PackOpening): OpeningSummary {
   const packs = opening.packs.length
@@ -352,6 +412,14 @@ export function openingSummary(opening: PackOpening): OpeningSummary {
       ? 'What this run dealt'
       : `What this run dealt across ${packs.toLocaleString()} packs`
   const parts = ['This run is one roll of the dice, not what a pack is worth.']
+  const godPacks = opening.packs.filter((pack) => pack.god_pack).length
+  if (godPacks > 0) {
+    const rolled =
+      packs === 1
+        ? `The pack in this run rolled a ${GOD_PACK_LABEL}`
+        : `${godPacks.toLocaleString()} of the ${packs.toLocaleString()} packs in this run rolled a ${GOD_PACK_LABEL}`
+    parts.push(`${rolled}, which is far rarer than an ordinary pack.`)
+  }
   if (opening.unpriced_count > 0) {
     parts.push(
       `${opening.unpriced_count.toLocaleString()} of the ${dealt.toLocaleString()} cards dealt had no market price and count as $0.`,

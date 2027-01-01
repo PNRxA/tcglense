@@ -78,6 +78,7 @@ use crate::error::AppError;
 use crate::extract::{Path, Query};
 use crate::handlers::shared::valuation::price_cents;
 use crate::handlers::shared::{CardResponse, DataBody, load_product, require_game};
+use crate::mtgjson::god_packs;
 use crate::state::AppState;
 
 mod ev;
@@ -144,6 +145,9 @@ pub(crate) struct PackEv {
     /// One entry per sheet the pack draws from, in the order the sheets first appear in the
     /// configuration's variants.
     pub slots: Vec<SlotEv>,
+    /// "One in N of these is a God Pack" (an all-rare pack), on average; `null` when the
+    /// booster has none. Its slots and its value are already in the figures above.
+    pub god_pack_one_in: Option<f64>,
     /// The pack's biggest expected contributors (at most 10), by `contribution_usd` desc.
     pub top: Vec<PackCardOdds>,
 }
@@ -225,6 +229,8 @@ pub(crate) struct OpenedPack {
     pub name: Option<String>,
     /// Index of the rolled variant within the configuration's variant list.
     pub variant: u32,
+    /// Whether this pack rolled the booster's God Pack.
+    pub god_pack: bool,
     /// The cards dealt, slot by slot in the rolled variant's order.
     pub cards: Vec<OpenedCard>,
     /// 2-dp USD of this pack's pulls.
@@ -336,6 +342,18 @@ impl ResolvedConfig {
         }
     }
 
+    /// N in "one in N of these is a God Pack, on average", or `None` when no variant is one.
+    /// Finite by construction: only a variant carrying weight counts.
+    pub(super) fn god_pack_one_in(&self) -> Option<f64> {
+        let weight: u64 = self
+            .variants
+            .iter()
+            .filter(|v| v.god_pack)
+            .map(|v| v.weight)
+            .sum();
+        (weight > 0).then(|| self.variant_denominator() as f64 / weight as f64)
+    }
+
     /// The sheet a variant slot names, or `None` — a slot may name a sheet the ingest
     /// didn't store, and a missing sheet is skipped rather than failing the read.
     pub(super) fn sheet(&self, name: &str) -> Option<&ResolvedSheet> {
@@ -445,6 +463,61 @@ pub(super) fn unaccounted_sheets(packs: &[ResolvedPack]) -> Option<String> {
         sentence.push_str(&format!(", and {extra} more"));
     }
     Some(sentence)
+}
+
+/// What a God Pack variant adds to the caveats, or `None` when no booster has one: how rare
+/// it is, and — when its sheets are the ones we derived ([`god_packs`]) rather than
+/// upstream's own — that the odds *inside* it are ours, since nobody publishes them.
+pub(super) fn god_pack_caveat(packs: &[ResolvedPack]) -> Option<String> {
+    let mut odds: Vec<String> = Vec::new();
+    let mut derived = false;
+    for ResolvedPack { config, .. } in packs {
+        let Some(one_in) = config.god_pack_one_in() else {
+            continue;
+        };
+        let phrase = format!(
+            "about 1 in {} for {}",
+            grouped(one_in),
+            config.name.as_deref().unwrap_or(&config.code)
+        );
+        if !odds.contains(&phrase) {
+            odds.push(phrase);
+        }
+        derived |= config
+            .variants
+            .iter()
+            .filter(|v| v.god_pack)
+            .flat_map(|v| &v.slots)
+            .any(|(sheet, _)| god_packs::is_derived_sheet(sheet));
+    }
+    if odds.is_empty() {
+        return None;
+    }
+    let mut sentence = format!(
+        "A pack can be a God Pack, made up almost entirely of rares and mythics: {}, on \
+         average.",
+        odds.join(", ")
+    );
+    if derived {
+        sentence.push_str(
+            " How often each card appears inside one isn't published, so its cards are drawn \
+             at the usual relative odds of the booster's own rares and mythics.",
+        );
+    }
+    Some(sentence)
+}
+
+/// A positive number as a whole one with thousands separators: `1,000`.
+fn grouped(value: f64) -> String {
+    let digits = (value.round().max(0.0) as u64).to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// A `0..1` share as a whole-percent label that never rounds away the fact it qualifies:
@@ -867,6 +940,15 @@ pub(super) mod test_support {
                 .iter()
                 .map(|(name, count)| ((*name).to_string(), *count))
                 .collect(),
+            god_pack: false,
+        }
+    }
+
+    /// [`variant`], flagged as the booster's God Pack.
+    pub(super) fn god_variant(weight: u64, slots: &[(&str, u32)]) -> Variant {
+        Variant {
+            god_pack: true,
+            ..variant(weight, slots)
         }
     }
 
@@ -968,6 +1050,44 @@ mod tests {
             ),
         )];
         assert!(unaccounted_sheets(&whole).is_none());
+    }
+
+    /// Each affected booster is named with its own odds, and the sentence about the odds
+    /// *inside* a God Pack is said only of the sheets we derived, never of upstream's.
+    #[test]
+    fn the_god_pack_caveat_names_each_booster_and_whose_odds_it_uses() {
+        let booster = |name: Option<&str>, code: &str, one_in: u64, sheet: &str| {
+            let mut config = config(
+                vec![
+                    variant(one_in - 1, &[("common", 1)]),
+                    god_variant(1, &[(sheet, 1)]),
+                ],
+                vec![],
+            );
+            config.name = name.map(str::to_string);
+            config.code = code.to_string();
+            pack(1, config)
+        };
+        let derived = god_pack_caveat(&[
+            booster(Some("Booster Pack"), "play", 1_000, "godPackRareMythic"),
+            booster(None, "collector", 300, "godPackFoilLand"),
+        ])
+        .expect("a caveat");
+        assert_eq!(
+            derived,
+            "A pack can be a God Pack, made up almost entirely of rares and mythics: about 1 \
+             in 1,000 for Booster Pack, about 1 in 300 for collector, on average. How often \
+             each card appears inside one isn't published, so its cards are drawn at the \
+             usual relative odds of the booster's own rares and mythics."
+        );
+
+        let upstream = god_pack_caveat(&[booster(Some("Booster Pack"), "play", 1_000, "allRare")])
+            .expect("a caveat");
+        assert!(upstream.ends_with("for Booster Pack, on average."));
+        let plain = pack(1, config(vec![variant(1, &[("common", 1)])], vec![]));
+        assert!(god_pack_caveat(&[plain]).is_none());
+        assert_eq!(grouped(12.4), "12");
+        assert_eq!(grouped(1_234_567.0), "1,234,567");
     }
 
     #[test]

@@ -12,7 +12,14 @@ import { usePackOpeningQuery, useProductEvQuery } from '@/composables/useProduct
 import { useCurrency } from '@/composables/useCurrency'
 import { useDetailModalLink } from '@/composables/useDetailModalLink'
 import { PRODUCT_OPENER_KEYS, type PackOpenerKeys } from '@/lib/productQueryKeys'
-import { boosterLabel, openingSummary, openingVersusPrice } from '@/lib/productCounts'
+import {
+  boosterLabel,
+  GOD_PACK_LABEL,
+  godPackOddsLines,
+  openingSummary,
+  openingVersusPrice,
+  sheetLabel,
+} from '@/lib/productCounts'
 
 // "Open a pack": a seeded simulation of opening this product (issue #682), dealt by the API
 // (`GET /api/games/{game}/products/{id}/open?seed=&copies=`) off the same booster sheets the
@@ -66,6 +73,7 @@ const packsPerCopy = computed(() =>
 const singlePack = computed(() => packsPerCopy.value === 1)
 const openLabel = computed(() => (singlePack.value ? 'Open a pack' : 'Open a copy'))
 const show = computed(() => ev.value !== null)
+const godPackOdds = computed(() => godPackOddsLines(ev.value?.packs ?? []))
 
 /** The first value of a repeated query key, or null — a hand-written `?pack=` can be
  * anything, so both the shape and the range are checked before either is trusted. */
@@ -199,6 +207,13 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
       A simulated opening off this product's booster sheets — seeded, so the link reproduces it
       exactly.
     </p>
+    <ul
+      v-if="godPackOdds.length"
+      data-testid="god-pack-odds"
+      class="text-muted-foreground mb-3 space-y-1 text-xs"
+    >
+      <li v-for="line in godPackOdds" :key="line">{{ line }}</li>
+    </ul>
 
     <div class="flex flex-wrap items-center gap-3">
       <Button type="button" :disabled="fetching" @click="openAnother">
@@ -283,6 +298,14 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
             <h3 class="text-sm font-medium">
               Pack {{ index + 1 }}
               <span class="text-muted-foreground font-normal">· {{ boosterLabel(pack) }}</span>
+              <!-- Inside the heading, so a screen reader moving by headings hears which pack
+                it was. The accent chip, not foil or a rarity: it describes the pack. -->
+              <span
+                v-if="pack.god_pack"
+                data-testid="god-pack-badge"
+                class="bg-primary/15 text-primary ml-1.5 rounded px-1.5 py-0.5 text-xs font-semibold"
+                >{{ GOD_PACK_LABEL }}</span
+              >
             </h3>
             <span class="text-sm font-semibold tabular-nums">{{
               money.formatUsd(pack.value_usd)
@@ -309,7 +332,7 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-medium">{{ pull.card.name }}</p>
                   <p class="text-muted-foreground flex items-center gap-1.5 text-xs">
-                    <span class="truncate">{{ pull.sheet }}</span>
+                    <span class="truncate">{{ sheetLabel(pull.sheet) }}</span>
                     <span
                       v-if="pull.foil"
                       class="bg-foil/15 text-foil shrink-0 rounded px-1 py-0.5 text-[0.65rem] font-semibold tracking-wide uppercase"

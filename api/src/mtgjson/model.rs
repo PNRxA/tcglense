@@ -66,6 +66,177 @@ pub struct CardEntry {
     pub set_code: Option<String>,
     #[serde(default)]
     pub number: Option<String>,
+    /// What a derived God Pack sheet selects on ([`super::god_packs`]), with the four flags
+    /// below. All are read through [`Strings`], so a shape upstream never promised costs the
+    /// card the trait, never the document; and they are compact values rather than the
+    /// strings themselves, because there is one of these per card in `AllPrintings`.
+    #[serde(default, deserialize_with = "card_rarity")]
+    pub rarity: CardRarity,
+    /// One of the three traits [`Self::booster_fun`] reads, here from `promoTypes`.
+    #[serde(
+        default,
+        rename = "promoTypes",
+        deserialize_with = "names_booster_fun_promo"
+    )]
+    pub booster_fun_promo: bool,
+    /// A showcase or extended-art frame (`frameEffects`).
+    #[serde(
+        default,
+        rename = "frameEffects",
+        deserialize_with = "names_booster_fun_frame"
+    )]
+    pub booster_fun_frame: bool,
+    #[serde(default, rename = "borderColor", deserialize_with = "names_borderless")]
+    pub borderless: bool,
+    /// A basic land: `supertypes` names `Basic`, which only lands carry.
+    #[serde(default, rename = "supertypes", deserialize_with = "names_basic")]
+    pub basic_land: bool,
+}
+
+impl CardEntry {
+    /// A **Booster Fun** printing, as opposed to the card's default frame: borderless,
+    /// showcase or extended art, or a headliner. Read off the treatment itself because the
+    /// `boosterfun` promo type can't be relied on — MTGJSON names it on no more than a stray
+    /// card of any set since Lorwyn Eclipsed (2026-01). Where it does, the two agree.
+    pub fn booster_fun(&self) -> bool {
+        self.booster_fun_promo || self.booster_fun_frame || self.borderless
+    }
+}
+
+/// A card's rarity, as far as anything here tells them apart. Everything that isn't a rare
+/// or a mythic — including a value we don't know — is [`Self::Other`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CardRarity {
+    Mythic,
+    Rare,
+    #[default]
+    Other,
+}
+
+impl CardRarity {
+    pub fn is_rare_or_mythic(self) -> bool {
+        matches!(self, Self::Rare | Self::Mythic)
+    }
+}
+
+fn card_rarity<'de, D>(de: D) -> Result<CardRarity, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut rarity = CardRarity::Other;
+    de.deserialize_any(Strings(&mut |value| {
+        rarity = match value {
+            "mythic" => CardRarity::Mythic,
+            "rare" => CardRarity::Rare,
+            _ => CardRarity::Other,
+        }
+    }))?;
+    Ok(rarity)
+}
+
+fn names_booster_fun_promo<'de, D>(de: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    names_any(de, &["boosterfun", "headliner"])
+}
+
+fn names_booster_fun_frame<'de, D>(de: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    names_any(de, &["showcase", "extendedart"])
+}
+
+fn names_borderless<'de, D>(de: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    names_any(de, &["borderless"])
+}
+
+fn names_basic<'de, D>(de: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    names_any(de, &["Basic"])
+}
+
+/// Whether the value names any of `wanted`, as itself or as an array element.
+fn names_any<'de, D>(de: D, wanted: &[&str]) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut found = false;
+    de.deserialize_any(Strings(&mut |value| found |= wanted.contains(&value)))?;
+    Ok(found)
+}
+
+/// Hands every string in a value — the string itself, or each one in an array — to the
+/// callback without keeping any, and reads past everything else (`null`, a number, an
+/// object). Any well-formed JSON is accepted: see [`Weight`] for why.
+struct Strings<'f>(&'f mut dyn FnMut(&str));
+
+impl<'de> serde::de::Visitor<'de> for Strings<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any value")
+    }
+    fn visit_str<E>(self, value: &str) -> Result<(), E> {
+        (self.0)(value);
+        Ok(())
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_none<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_some<D>(self, de: D) -> Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        de.deserialize_any(self)
+    }
+    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while seq.next_element_seed(Strings(&mut *self.0))?.is_some() {}
+        Ok(())
+    }
+    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(())
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for Strings<'_> {
+    type Value = ();
+    fn deserialize<D>(self, de: D) -> Result<(), D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        de.deserialize_any(self)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1767,5 +1938,50 @@ mod tests {
             .map(|c| c.kind)
             .collect();
         assert_eq!(bundle, vec!["card", "other", "other"]);
+    }
+
+    /// A card's God Pack traits read whatever shape upstream states them in: an odd one costs
+    /// the card that trait, never the document.
+    #[test]
+    fn card_traits_tolerate_any_shape() {
+        let read = |fields: &str| -> (CardRarity, bool, bool) {
+            let card: CardEntry =
+                serde_json::from_str(&format!("{{{fields}}}")).expect("the card parses");
+            (card.rarity, card.booster_fun(), card.basic_land)
+        };
+        assert_eq!(
+            read(r#""rarity":"mythic","supertypes":["Legendary"],"frameEffects":["legendary"]"#),
+            (CardRarity::Mythic, false, false)
+        );
+        assert_eq!(
+            read(r#""rarity":"rare","promoTypes":["surgefoil"],"supertypes":["Basic","Snow"]"#),
+            (CardRarity::Rare, false, true)
+        );
+        let none = (CardRarity::Other, false, false);
+        for fields in [
+            "",
+            r#""rarity":null,"promoTypes":null,"supertypes":null,"borderColor":null"#,
+            r#""rarity":"special","promoTypes":[],"supertypes":[],"borderColor":"black""#,
+            r#""rarity":3,"promoTypes":{"a":["b",{}]},"supertypes":true,"frameEffects":0"#,
+            r#""rarity":["x"],"promoTypes":[1,null,{"k":"v"}],"supertypes":-1.5"#,
+        ] {
+            assert_eq!(read(fields), none, "{fields}");
+        }
+    }
+
+    /// Any one treatment makes a printing Booster Fun — the promo type on its own, and the
+    /// frame or border on a set whose cards don't carry it.
+    #[test]
+    fn booster_fun_is_read_off_the_treatment() {
+        for fields in [
+            r#""promoTypes":["universesbeyond","boosterfun"]"#,
+            r#""promoTypes":["headliner","serialized"],"borderColor":"black""#,
+            r#""frameEffects":["inverted","showcase"]"#,
+            r#""frameEffects":["extendedart"],"borderColor":"black""#,
+            r#""borderColor":"borderless""#,
+        ] {
+            let card: CardEntry = serde_json::from_str(&format!("{{{fields}}}")).expect("parses");
+            assert!(card.booster_fun(), "{fields}");
+        }
     }
 }

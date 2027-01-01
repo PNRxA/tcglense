@@ -218,6 +218,7 @@ fn config_model(raw: &RawBoosterConfig, now: DateTimeUtc) -> booster_config::Act
         .map(|variant| booster_config::Variant {
             weight: variant.weight,
             slots: variant.slots.clone(),
+            god_pack: variant.god_pack,
         })
         .collect();
     let total: u64 = variants
@@ -264,6 +265,7 @@ mod tests {
                 .iter()
                 .map(|(name, count)| ((*name).to_string(), *count))
                 .collect(),
+            god_pack: false,
         }
     }
 
@@ -595,6 +597,29 @@ mod tests {
         let links = SealedPack::find().all(&db).await.unwrap();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].quantity, 6);
+    }
+
+    /// A God Pack variant's flag reaches the stored column, and only that variant's.
+    #[tokio::test]
+    async fn a_god_pack_variant_is_stored_with_its_flag() {
+        let db = migrated_memory_db().await;
+        insert_card(&db, "sf-a").await;
+        let mut god = variant(1, &[("godPackRareMythic", 1)]);
+        god.god_pack = true;
+        let configs = vec![config(
+            "play",
+            vec![variant(999, &[("common", 1)]), god],
+            vec![
+                sheet("common", false, 1, &[("sf-a", 1)]),
+                sheet("godPackRareMythic", false, 1, &[("sf-a", 1)]),
+            ],
+        )];
+        run(&db, &configs, &[]).await;
+
+        let stored = BoosterConfig::find().one(&db).await.unwrap().expect("row");
+        assert_eq!(stored.total_weight, 1_000);
+        let flags: Vec<bool> = stored.variants().iter().map(|v| v.god_pack).collect();
+        assert_eq!(flags, vec![false, true]);
     }
 
     /// Nothing to write is not an error — an empty run clears the tables and reports zeroes.

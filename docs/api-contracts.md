@@ -1086,7 +1086,7 @@ at 120 points with the newest kept.
 | `get_card` | read-only | `card_id` (≤ 200, from `search_cards` / `list_printings`), `include?: ("rulings" \| "price_history" \| "combos" \| "products" \| "precons" \| "art_tags" \| "oracle_tags")[]` (deduplicated), `range?: "7d" \| "30d" \| "1y" \| "2y" \| "3y" \| "all"` (default `1y`; `price_history` only), `precons_page?: 1–1000` (`precons` only) | `{ card: { id, name, set_code, set_name, collector_number, rarity, lang, released_at, layout, mana_cost, cmc, type_line, oracle_text, power, toughness, loyalty, defense, colors, color_identity, keywords, produced_mana, faces? (multi-faced only), legalities (`null` = no data), prices: { usd, usd_foil, usd_etched, eur, tix }, finishes, artist, flavor_text, frame_effects, border_color, promo_types, reserved, promo, edhrec_rank, drop_name, image_url, url, store_ids: { tcgplayer_id, tcgplayer_etched_id, cardmarket_id, multiverse_ids, mtgo_id, mtgo_foil_id, arena_id }, buy_links: [{ store, region, url, exact_printing }] }, rulings?: [{ source, published_at, comment }], price_history?: { range, points: [{ date, usd, usd_foil, usd_etched }], truncated }, combos?: { available, combos (≤ 25, text cut to 400 characters), total, truncated, source, source_url }, products?: { products: [ProductSummary + { membership, foil_only }] (≤ 50), total, truncated, note }, precons?: { precons: [{ slug, name, set_code, deck_type, released_at, quantity, foil_only, commander, url }] (25 a page), page, total, has_more }, art_tags?: [{ slug, label }], oracle_tags?: [{ slug, label }] }` — `card_detail` (the `GET /cards/{id}` body, the folded foil-★ union included) plus one core per section (`card_ruling_list`, `card_price_history`, `card_combo_list` with `combo_data_available` — `available: false` = no combo data, unknown not "none" — `card_sealed_refs`, `card_precon_page`, `card_art_tag_list`, `card_oracle_tag_list` — both tag lists uncapped, rarest first, `[]` when none; oracle tags key on `oracle_id`, so every printing answers the same). Etched is a price only (the description says the collection tools count it as foil); the provider ids ride as `store_ids` (the detail's own, issue #686 — never on a search row) and `buy_links` mirrors `web/src/lib/buyLinks.ts`' card links for TCGplayer, Card Kingdom, Cardmarket and MTG Mate (`exact_printing: true` = the printing's product page by its TCGplayer / Cardmarket id, else the SPA's name search, `searchName` + `encodeURIComponent`); `keywords` is read off the card row. `products.note` (`PRODUCTS_NOTE`) keeps the sealed wording: only `membership: "contains"` is guaranteed. Unknown card = `isError` "card 'X' not found" |
 | `list_sets` | read-only | `query?` (≤ 100; every word a substring of the name, or the exact code, case-insensitive), `set_type?` (≤ 50, exact, case-insensitive), `limit?: 1–100` (default 25), `page?: 1–1000` | `{ sets: [{ code, name, set_type, released_at, card_count, parent_set_code, has_drops, drop_noun, has_subtypes, url }], total, page, has_more, set_types: { <type>: count } }` — `all_sets` (`GET /sets`), newest first, filtered and paged in the tool; `set_types` counts the `query` matches per type |
 | `get_set` | read-only | `code` (≤ 20), `drops_page?: 1–1000`, `drop?` (≤ 100, a drop-title filter) | `{ set: <list_sets row>, subtypes: [{ slug, title, card_count }] \| null (null unless `has_subtypes`), drops: { page, total, has_more, drops: [{ slug, title, released_at, card_count, cheapest_prints_usd, cards: [{ id, name, collector_number }] (≤ 30), cards_truncated, url }] } \| null (10 a page; null unless drop-grouped), note }` — `set_detail`, `set_subtype_page`, `set_drop_page`; no card list (`note` and the description point at `search_cards` with `set:<code> unique:prints` — the tool's default would fold a card's variants in the set into one row — whose walk matches `card_count`, and at `set:<code> unique:prints (cn:1 or …)` for collector numbers). `drop` / `drops_page` on a set without drops = `isError`; unknown set = "set 'X' not found" |
-| `get_product_analysis` | read-only | `product_id` (≤ 200, from `search_products`), `kind: "price_history" \| "expected_value" \| "open" \| "containers"`, `range?` (`price_history` only, default `1y`), `seed?: 0–4294967295` and `copies?: 1–36` (default 1) (`open` only; seed omitted = random) | `{ product: ProductSummary, kind, <kind>: …, note }`. `price_history`: `{ range, points: [{ date, usd, usd_foil }] (≤ 120), truncated }` (`product_price_history`). `expected_value`: `{ available, reason?, ev_usd_per_copy, packs: [{ set_code, booster_code, name, packs_per_copy, expected_cards_per_pack, ev_usd_per_pack, priced_share, slots: [{ sheet, foil, expected_picks, ev_usd, distinct_cards, priced_share }], top (≤ 10) }], top (≤ 10, per-copy contribution), caveats }` (`product_expected_value`) — REST's `{ data: null }` is `available: false` + `reason` (`NO_EV`), never an error or a zero; the per-pack figures are renamed so none reads as a count of a copy's cards. `open`: `{ seed, copies, packs: [{ set_code, booster_code, name, cards: [{ card_id, name, set_code, collector_number, foil, sheet, price_usd }], value_usd }], value_usd, priced_count, unpriced_count, caveats }` (`product_opening`; the 36-pack / 1200-card bounds refuse before drawing; `seed` echoed). `containers`: `{ containers: [ProductSummary + { quantity }] (≤ 50), total, truncated }` (`product_container_list`). `note` = `PRICE_NOTE` / `EV_NOTE` (an average over many openings, not what a copy holds) / `OPEN_NOTE` (one simulated opening, not a copy's contents) / `CONTAINERS_NOTE` |
+| `get_product_analysis` | read-only | `product_id` (≤ 200, from `search_products`), `kind: "price_history" \| "expected_value" \| "open" \| "containers"`, `range?` (`price_history` only, default `1y`), `seed?: 0–4294967295` and `copies?: 1–36` (default 1) (`open` only; seed omitted = random) | `{ product: ProductSummary, kind, <kind>: …, note }`. `price_history`: `{ range, points: [{ date, usd, usd_foil }] (≤ 120), truncated }` (`product_price_history`). `expected_value`: `{ available, reason?, ev_usd_per_copy, packs: [{ set_code, booster_code, name, packs_per_copy, expected_cards_per_pack, ev_usd_per_pack, priced_share, slots: [{ sheet, foil, expected_picks, ev_usd, distinct_cards, priced_share }], god_pack_one_in, top (≤ 10) }], top (≤ 10, per-copy contribution), caveats }` (`product_expected_value`) — REST's `{ data: null }` is `available: false` + `reason` (`NO_EV`), never an error or a zero; the per-pack figures are renamed so none reads as a count of a copy's cards. `open`: `{ seed, copies, packs: [{ set_code, booster_code, name, god_pack, cards: [{ card_id, name, set_code, collector_number, foil, sheet, price_usd }], value_usd }], value_usd, priced_count, unpriced_count, caveats }` (`product_opening`; the 36-pack / 1200-card bounds refuse before drawing; `seed` echoed). `containers`: `{ containers: [ProductSummary + { quantity }] (≤ 50), total, truncated }` (`product_container_list`). `note` = `PRICE_NOTE` / `EV_NOTE` (an average over many openings, not what a copy holds) / `OPEN_NOTE` (one simulated opening, not a copy's contents) / `CONTAINERS_NOTE` |
 
 **The user's cards: listing and analytics.** Two read tools on the twins' listing, summary and
 analytics cores — both take an optional `handle` (see **Public reads by `handle`** below).
@@ -2053,7 +2053,8 @@ alone that money figure is **per copy** (`expected_per_pack × price × quantity
 `caveats` is generated server-side and is meant to be **shown** (see below).
 
 `PackEv = { set_code, booster_code, name: string | null, quantity, cards_per_pack, ev_usd,
-priced_share, slots: SlotEv[], top: PackCardOdds[] }` is one booster configuration. `set_code` is
+priced_share, slots: SlotEv[], god_pack_one_in: number | null, top: PackCardOdds[] }` is one booster
+configuration. `set_code` is
 the lowercased set code (`blb`) and `booster_code` MTGJSON's booster key (`play`, `collector`,
 `draft`, `set`, …) — together the configuration's identity; `name` is upstream's display name
 (`Play Booster`) or `null`. `quantity` is how many of this pack **one copy** of the product opens
@@ -2063,7 +2064,9 @@ an expectation, fractional when the variants differ. `ev_usd` is 2-dp USD for **
 price (everything else counts as $0). `slots` is one entry per sheet the pack draws from, in the
 order the sheets first appear in the configuration's variants (stable — in practice sheet-name
 order, since the ingest sorts an unordered upstream JSON object); `top` is the pack's ten biggest
-contributors.
+contributors. `god_pack_one_in` is N in "one in N of these is a **God Pack**" (an all-rare pack), on
+average — `Σ weights / Σ God Pack variants' weights` — and `null` when the booster has none. Its
+sheets are ordinary `slots` entries and its value is already in `ev_usd`, so nothing is added for it.
 
 `SlotEv = { sheet, foil, picks, ev_usd, card_count, priced_share, top: PackCardOdds[] }` is what one
 **sheet** contributes to an average pack. `sheet` is upstream's own sheet name (`common`,
@@ -2092,8 +2095,9 @@ order (`sealed_packs`, configuration id ascending) — and each pack's roll is d
 `(seed, its ordinal in the whole opening)` rather than from one stream walked pack after pack,
 which together make pack *n* the same pack whatever `copies` was. `value_usd` is 2-dp USD of everything pulled (unpriced cards at $0), and
 `priced_count` / `unpriced_count` split the pulls that had a price from those that didn't.
-`OpenedPack = { set_code, booster_code, name, variant, cards: OpenedCard[], value_usd }` adds
-`variant`, the index of the variant that pack rolled within its configuration's variant list;
+`OpenedPack = { set_code, booster_code, name, variant, god_pack, cards: OpenedCard[], value_usd }`
+adds `variant`, the index of the variant that pack rolled within its configuration's variant list,
+and `god_pack`, whether that variant is the booster's God Pack;
 `OpenedCard = { card: Card, foil, sheet, price_usd: string | null }` is one dealt card, `foil` (and
 so `price_usd`) coming from the sheet it came off.
 
@@ -2118,6 +2122,10 @@ order, each emitted only when it applies (so a caveat that *is* there always mea
 they are meant to be **shown**: they are what stops an average or a lucky roll being read as a
 promise. An EV always leads with "an average over many packs at today's market prices — no single
 pack is worth this"; an opening always leads with "one simulated opening … a roll of the dice".
+A booster that can be a God Pack adds, on both reads, how rare one is ("about 1 in 1,000 for Booster
+Pack, … on average") and — when its sheets are derived rather than upstream's — that how often each
+card appears inside one isn't published, so they are drawn at the usual relative odds of the
+booster's own rares and mythics.
 The rest name the with-replacement approximation, un-simulated colour balancing, unpriced cards
 counted as $0 (with the priced share), and the sheets whose weight the catalog can't account for
 (worst first, at most three named and the rest counted).
@@ -2126,7 +2134,7 @@ counted as $0 (with the priced share), and the sheets whose weight the catalog c
 booster pass (`api/src/mtgjson/boosters.rs` → `api/src/mtgjson/ingest/boosters.rs`) into three
 tables rebuilt **wholesale** with `sealed_contents`, in the same transaction: `booster_configs`
 (one row per `(game, set_code, code)` — the booster's `name`, its pack variants as a JSON
-`[{ weight, slots: [[sheet, count], …] }]` list in upstream order — a zero-weight variant
+`[{ weight, slots: [[sheet, count], …], god_pack? }]` list in upstream order — a zero-weight variant
 dropped, and each variant's slots sorted by sheet name, since upstream states them as a JSON
 object with no order to keep — and `total_weight`, Σ of the variants *we stored*, recomputed
 rather than trusting upstream's `boostersTotalWeight` so the shares always sum to one), `booster_sheets` (one row per `(config, sheet name)` — the `foil`,
@@ -2140,6 +2148,15 @@ the unaccounted share knowable; a sheet whose every card dropped is still writte
 so a slot naming it reads as "we hold none of these" rather than as a missing slot. Row ids are not
 stable across rebuilds and never reach the wire — the wire carries external ids and upstream's own
 set/booster codes.
+
+One thing in those tables isn't upstream's: a **God Pack** whose odds Wizards published and MTGJSON
+doesn't model (`api/src/mtgjson/god_packs.rs`; today Nauctis — `nau`, one Booster Pack in 1,000 and
+one Collector Booster in 300). It is stored as one more variant, last in the list and flagged
+`god_pack` (absent = `false`), drawing from `godPack…` sheets derived from the same configuration's
+ordinary ones: the set's own rares and mythics of the slot's finish and frame, weighted by the copies
+an ordinary pack is expected to hold of each. The celebration card in a real one isn't a catalog
+card, so it is neither dealt nor counted in `cards_per_pack`. A set whose `booster` map MTGJSON hasn't
+published has no configuration to add it to, so its products still answer `{ data: null }`.
 
 ## Collection API contract
 

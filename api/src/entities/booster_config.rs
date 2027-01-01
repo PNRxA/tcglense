@@ -53,6 +53,11 @@ pub struct Variant {
     /// JSON object, so there is no order to preserve and sorting makes the column
     /// deterministic across rebuilds.
     pub slots: Vec<(String, u32)>,
+    /// This variant is a **God Pack**, the rare all-rare pack
+    /// ([`crate::mtgjson::god_packs`]). Omitted when `false`, so an ordinary variant encodes
+    /// as it did before the flag existed and a row stored then still decodes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub god_pack: bool,
 }
 
 impl Model {
@@ -96,15 +101,28 @@ mod tests {
             Variant {
                 weight: 3,
                 slots: vec![("common".to_string(), 7), ("rare".to_string(), 1)],
+                god_pack: false,
             },
             Variant {
                 weight: 1,
                 slots: vec![("common".to_string(), 6), ("list".to_string(), 1)],
+                god_pack: true,
             },
         ];
         let encoded = encode_variants(&variants);
         assert_eq!(decode_variants(&encoded), variants);
         assert_eq!(encode_variants(&[]), "[]");
+    }
+
+    /// A row written before the God Pack flag existed still decodes, and a variant that
+    /// isn't one encodes to the very same bytes.
+    #[test]
+    fn a_variant_without_the_god_pack_flag_reads_as_an_ordinary_one() {
+        let stored = r#"[{"weight":3,"slots":[["common",7],["rare",1]]}]"#;
+        let variants = decode_variants(stored);
+        assert_eq!(variants.len(), 1);
+        assert!(!variants[0].god_pack);
+        assert_eq!(encode_variants(&variants), stored);
     }
 
     #[test]

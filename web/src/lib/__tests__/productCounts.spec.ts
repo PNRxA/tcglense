@@ -13,12 +13,15 @@ import {
   pricedShareLabel,
   evVersusPrice,
   expectedValueHeading,
+  godPackOddsLabel,
+  godPackOddsLines,
   oddsLabel,
   openingSummary,
   openingVersusPrice,
   productCardChips,
   productCardCounts,
   productCardsHeading,
+  sheetLabel,
   visibleProductSections,
 } from '@/lib/productCounts'
 
@@ -291,6 +294,7 @@ const packEv = (overrides: Partial<PackEv> = {}): PackEv => ({
   cards_per_pack: 14,
   ev_usd: '5.00',
   priced_share: 1,
+  god_pack_one_in: null,
   slots: [],
   top: [],
   ...overrides,
@@ -448,7 +452,93 @@ describe('cardsPerPackLabel', () => {
   })
 })
 
+describe('cardsPerPackLabel with God Packs', () => {
+  it('says "usually" when a rare God Pack is all that moves the average', () => {
+    // Six more cards one time in 1,000: "14–15" would name a size no pack has.
+    expect(cardsPerPackLabel(14.006, 1000)).toBe('usually 14 cards per pack')
+    expect(cardsPerPackLabel(13.001, 1000)).toBe('usually 13 cards per pack')
+    expect(cardsPerPackLabel(14.98, 300)).toBe('usually 15 cards per pack')
+  })
+
+  it('states a plain count when the God Pack deals the same number of cards', () => {
+    expect(cardsPerPackLabel(14, 1000)).toBe('14 cards per pack')
+    expect(cardsPerPackLabel(14.000000000000002, 1000)).toBe('14 cards per pack')
+  })
+
+  it('keeps the range when ordinary packs really do differ in size', () => {
+    expect(cardsPerPackLabel(14.251, 1000)).toBe('14–15 cards per pack')
+    expect(cardsPerPackLabel(14.04, 1000)).toBe('14–15 cards per pack')
+    expect(cardsPerPackLabel(14.006, null)).toBe('14–15 cards per pack')
+  })
+})
+
+describe('godPackOddsLabel', () => {
+  it('words the odds as an approximate average, with thousands grouped', () => {
+    expect(godPackOddsLabel(1000)).toBe('God Pack: about 1 in 1,000 packs, on average')
+    expect(godPackOddsLabel(300)).toBe('God Pack: about 1 in 300 packs, on average')
+  })
+
+  it('is empty for a booster with none, a cached older response included', () => {
+    for (const none of [null, undefined, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(godPackOddsLabel(none)).toBe('')
+    }
+  })
+})
+
+describe('godPackOddsLines', () => {
+  const play = packEv({ god_pack_one_in: 1000 })
+  const collector = packEv({
+    booster_code: 'collector',
+    name: 'Collector Booster',
+    god_pack_one_in: 300,
+  })
+
+  it('needs no booster name when the product has one booster', () => {
+    expect(godPackOddsLines([play])).toEqual(['God Pack: about 1 in 1,000 packs, on average'])
+  })
+
+  it('names whose odds each line states when there are several', () => {
+    expect(godPackOddsLines([play, collector])).toEqual([
+      'Play Booster · God Pack: about 1 in 1,000 packs, on average',
+      'Collector Booster · God Pack: about 1 in 300 packs, on average',
+    ])
+    expect(godPackOddsLines([packEv(), collector])).toEqual([
+      'Collector Booster · God Pack: about 1 in 300 packs, on average',
+    ])
+  })
+
+  it('is empty when no booster has them', () => {
+    expect(godPackOddsLines([packEv()])).toEqual([])
+  })
+})
+
+describe('sheetLabel', () => {
+  it('spells out the God Pack sheets', () => {
+    expect(sheetLabel('godPackRareMythic')).toBe('God Pack rare or mythic')
+    expect(sheetLabel('godPackBoosterFun')).toBe('God Pack booster fun')
+    expect(sheetLabel('godPackFoilBoosterFun')).toBe('God Pack foil booster fun')
+    expect(sheetLabel('godPackFoilRareMythic')).toBe('God Pack foil rare or mythic')
+    expect(sheetLabel('godPackFoilLand')).toBe('God Pack foil land')
+  })
+
+  it('leaves every other sheet as upstream names it', () => {
+    for (const sheet of ['rareMythic', 'foil', 'common', 'godPackage']) {
+      expect(sheetLabel(sheet)).toBe(sheet)
+    }
+  })
+})
+
 describe('openingSummary', () => {
+  it('says when the run rolled a God Pack, and only then', () => {
+    const god = { god_pack: true }
+    const plain = { god_pack: false }
+    const blurb = (packs: object[]) =>
+      openingSummary(opening({ packs: packs as PackOpening['packs'] })).blurb
+    expect(blurb([god])).toContain('The pack in this run rolled a God Pack')
+    expect(blurb([plain, god, plain])).toContain('1 of the 3 packs in this run rolled a God Pack')
+    expect(blurb([plain, plain])).not.toContain('God Pack')
+  })
+
   it('words the total as one run of the dice', () => {
     const summary = openingSummary(opening({ packs: [{}] as PackOpening['packs'] }))
     expect(summary.title).toBe('What this run dealt')
@@ -481,6 +571,13 @@ describe('the EV + opener vocabulary as a whole', () => {
     out.push(openingVersusPrice(opening({ copies: 6 }), '10.00')!)
     for (const oneIn of [1, 2.5, 24, 900, Number.POSITIVE_INFINITY]) out.push(oddsLabel(oneIn))
     for (const per of [1, 14, 14.25]) out.push(cardsPerPackLabel(per))
+    out.push(cardsPerPackLabel(14.006, 1000))
+    for (const oneIn of [1, 300, 1000]) out.push(godPackOddsLabel(oneIn))
+    out.push(...godPackOddsLines([packEv({ god_pack_one_in: 1000 }), packEv()]))
+    for (const size of [1, 6]) {
+      const packs = Array(size).fill({ god_pack: true }) as PackOpening['packs']
+      out.push(openingSummary(opening({ packs })).blurb)
+    }
     for (const unpriced of [0, 3]) {
       const summary = openingSummary(
         opening({ unpriced_count: unpriced, packs: Array(6).fill({}) as PackOpening['packs'] }),

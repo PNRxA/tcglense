@@ -3495,6 +3495,25 @@ interesting decisions are the ones *not* taken:
   pack after pack, which makes an opening **prefix-stable across `copies`**: pack *n* is
   the same pack whether you asked for one copy or six, so raising the count extends the run
   rather than rerolling it, and `?pack=&copies=` in a shared URL means one thing.
+- **God Packs are derived from the set's own sheets.** Wizards publishes how often a
+  Nauctis booster is an all-rare God Pack (about 1 in 1,000 Booster Packs, 1 in 300
+  Collector Boosters) and its make-up by finish and frame ([Collecting
+  Nauctis](https://magic.wizards.com/en/news/feature/collecting-nauctis-the-sunken-realm)),
+  but **not** the rare-to-mythic split or any card's odds inside one. So
+  `mtgjson/god_packs.rs` takes the published half as data and infers the other: each slot
+  draws the set's own matching cards at the relative odds the same booster's ordinary
+  sheets give them, and the caveats say so. An even spread was rejected — a collector
+  sheet carries serialized headliners at a tiny weight, and dealing them like any other
+  rare would swamp the expected value. "Booster Fun" is read off the treatment
+  (borderless, showcase, extended art, a headliner) as well as MTGJSON's `boosterfun`
+  promo type, because upstream has all but stopped stating that one: from Lorwyn Eclipsed
+  (2026-01) on, selecting on it alone finds nothing and the God Pack would silently never
+  appear. The celebration card is left out: it isn't a catalog card. The entry **retires
+  itself**: a variant upstream states that already deals that many cards off all-rare
+  sheets is flagged and keeps its own odds. A full hand-authored Nauctis booster was
+  rejected, although MTGJSON had no `booster` map for the set when this was written: every
+  sheet's weights would be ours to transcribe and keep right, upstream publishes them
+  around release anyway, and until it does the product honestly has no expected value.
 - **An expected value for a `variable` pack — rejected; it is `null`.**
   `contents.variable` is upstream's "one of these, at random", so averaging over a
   configuration the buyer may not receive would be inventing a number. The pack walk

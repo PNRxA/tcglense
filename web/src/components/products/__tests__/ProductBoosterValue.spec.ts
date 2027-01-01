@@ -60,6 +60,7 @@ const pack = (overrides: Partial<PackEv> = {}): PackEv => ({
   cards_per_pack: 14,
   ev_usd: '5.00',
   priced_share: 1,
+  god_pack_one_in: null,
   slots: [slot()],
   top: [odds()],
   ...overrides,
@@ -160,6 +161,28 @@ describe('ProductBoosterValue', () => {
     const wrapper = await mountPanel({ ev: productEv() })
     expect(wrapper.text()).toContain('14 cards per pack')
     expect(wrapper.text().toLowerCase()).not.toContain('cards in this product')
+  })
+
+  it('states the God Pack odds on the resting view, only for a booster that has them', async () => {
+    const wrapper = await mountPanel({
+      ev: productEv({
+        packs: [
+          pack(),
+          pack({ booster_code: 'collector', name: 'Collector Booster', god_pack_one_in: 300 }),
+        ],
+      }),
+    })
+    const lines = wrapper.findAll('[data-testid="god-pack-odds"]')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]!.text()).toBe('God Pack: about 1 in 300 packs, on average')
+    expect(lines[0]!.element.closest('li')!.textContent).toContain('Collector Booster')
+  })
+
+  it('shows no God Pack odds off a response cached before the field existed', async () => {
+    const wrapper = await mountPanel({
+      ev: productEv({ packs: [pack({ god_pack_one_in: undefined })] }),
+    })
+    expect(wrapper.text()).not.toContain('God Pack')
   })
 
   it('names the coverage only when some picks are unpriced', async () => {

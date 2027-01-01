@@ -10,6 +10,10 @@ export type OpenedPack = { set_code: string, booster_code: string, name: string 
  */
 variant: number, 
 /**
+ * Whether this pack rolled the booster's God Pack.
+ */
+god_pack: boolean, 
+/**
  * The cards dealt, slot by slot in the rolled variant's order.
  */
 cards: Array<OpenedCard>, 
