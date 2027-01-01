@@ -14,7 +14,12 @@ import {
   slipDraftIssues,
   switchSlipMode,
   type SlipDraft,
+  slipArtExactQuery,
+  slipArtFromCard,
+  slipArtPrinting,
+  slipArtQuery,
 } from '@/lib/printerSlips'
+import { makeCard } from '@/test/fixtures'
 
 const LIMITS = DEFAULT_SLIP_LIMITS
 
@@ -108,6 +113,72 @@ describe('customSlipFromDraft', () => {
   it('keeps paragraphs, one per line', () => {
     const slip = customSlipFromDraft(draft({ name: 'X', text: 'Flying\n\n  Vigilance ' }), LIMITS)
     expect(slip?.text).toBe('Flying\nVigilance')
+  })
+})
+
+describe('the art', () => {
+  const art = slipArtFromCard(
+    'mtg',
+    makeCard('card-1', { name: 'Beast', set_code: 'm11', set_name: 'Magic 2011' }),
+  )
+
+  it('goes out as the card it is taken from, and is absent otherwise', () => {
+    expect(customSlipFromDraft(draft({ name: 'Beast', art }), LIMITS)).toEqual({
+      name: 'Beast',
+      art: { game: 'mtg', card_id: 'card-1' },
+    })
+    expect(customSlipFromDraft(draft({ name: 'Beast' }), LIMITS)).not.toHaveProperty('art')
+    expect(slipArtPrinting({ ...art, collectorNumber: '174' })).toBe('M11 #174 · Magic 2011')
+  })
+
+  it('stays when the quick start is switched, both ways', () => {
+    const copy = switchSlipMode(draft({ name: 'Beast', art }), 'copy')
+    expect(copy.art).toEqual(art)
+    expect(switchSlipMode(copy, 'pt').art).toEqual(art)
+  })
+
+  it('is searched by name, one hit per artwork, and by the exact name', () => {
+    expect(slipArtQuery(' Sol  Ring ')).toBe('"Sol" "Ring" unique:art')
+    expect(slipArtExactQuery(' Sol Ring ')).toBe('!"Sol Ring" unique:art')
+    expect(slipArtExactQuery(' ')).toBeNull()
+  })
+
+  it.each([
+    [
+      'Circle of Protection: Red',
+      '"Circle" "of" "Protection:" "Red"',
+      '"Circle of Protection: Red"',
+    ],
+    [
+      'B.F.M. (Big Furry Monster)',
+      '"B.F.M." "(Big" "Furry" "Monster)"',
+      '"B.F.M. (Big Furry Monster)"',
+    ],
+    ['Fact or Fiction', '"Fact" "or" "Fiction"', '"Fact or Fiction"'],
+    ['Who // What', '"Who" "//" "What"', '"Who // What"'],
+    ['Akroma’s Will', `"Akroma's" "Will"`, `"Akroma's Will"`],
+    ['Henzie "Toolbox" Torre', '"Henzie" "Toolbox" "Torre"', '"Henzie \\"Toolbox\\" Torre"'],
+    ['“Ach! Hans, Run!”', '"Ach! Hans, Run!"', '"\\"Ach! Hans, Run!\\""'],
+    // Half typed.
+    ['Henzie "Tool', '"Henzie" "\\"Tool"', '"Henzie \\"Tool"'],
+    ['Circle of Protection:', '"Circle" "of" "Protection:"', '"Circle of Protection:"'],
+  ])('takes %s for a name', (term, words, exact) => {
+    expect(slipArtQuery(term)).toBe(`${words} unique:art`)
+    expect(slipArtExactQuery(term)).toBe(`!${exact} unique:art`)
+  })
+
+  it.each([
+    'art:squirrel',
+    'beast -t:land',
+    'pow>=3',
+    'o:"draw a card"',
+    '(t:elf or t:goblin) c=g',
+    '!beast',
+    'beast -giant',
+    '/^beast/',
+  ])('sends the search %s as typed', (search) => {
+    expect(slipArtQuery(` ${search} `)).toBe(`(${search}) unique:art`)
+    expect(slipArtExactQuery(search)).toBeNull()
   })
 })
 

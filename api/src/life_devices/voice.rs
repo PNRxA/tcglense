@@ -22,7 +22,10 @@ use crate::{
     error::AppError,
     handlers::{printers::dto::SlipRequest, shared::CardResponse, tools::life::load_session},
     print_assistant::{Proposal, assist_for, clean, voice::transcribe_for},
-    printers::{print, slips::HelperSlip},
+    printers::{
+        print::{self, ArtLabel},
+        slips::HelperSlip,
+    },
     ratelimit::{StricterClass, charge_user_class},
     state::AppState,
 };
@@ -121,10 +124,11 @@ pub async fn assist(
             Proposal::Slip {
                 slip,
                 title,
+                art,
                 copies,
             } => {
-                lines.push((line(&title), slip_detail(&slip), copies));
-                subjects.push(Subject::Slip(slip));
+                lines.push((line(&title), slip_detail(&slip, art.as_ref()), copies));
+                subjects.push(Subject::Slip(*slip));
             }
         }
     }
@@ -198,7 +202,9 @@ pub async fn print(
         Subject::Card(card_id) => print::render_card_for(state, DEVICE_GAME, &card_id)
             .await?
             .job(copies),
-        Subject::Slip(slip) => print::render_slip_for(&slip.spec()?).await?.job(copies),
+        Subject::Slip(slip) => print::render_slip_for(state, &slip.spec()?)
+            .await?
+            .job(copies),
     };
     match proposals::print_once(&state.db, id, device.user_id, printer_id, job).await? {
         PrintOnce::Enqueued(outcome) => Ok(Confirmed {
@@ -255,8 +261,23 @@ fn card_detail(card: &CardResponse) -> String {
     line_with_tail(&type_line(kind), tail.trim_start())
 }
 
-/// A helper's one-line summary; a custom token's own words, since no card says what it is.
-fn slip_detail(slip: &SlipRequest) -> String {
+/// Longest name of the art's card in a custom token's line, in characters: the token's own
+/// words keep half of it.
+const MAX_ART_NAME_CHARS: usize = 24;
+
+/// A helper's one-line summary; a custom token's own words, since no card says what it is, and
+/// whose art it prints: `Token Creature - Beast 3/3: Trample (art: Beast M11 #174)`.
+fn slip_detail(slip: &SlipRequest, art: Option<&ArtLabel>) -> String {
+    let words = slip_words(slip);
+    let Some(art) = art else {
+        return words;
+    };
+    let name: String = clean(&art.card).chars().take(MAX_ART_NAME_CHARS).collect();
+    let tail = format!("(art: {} {})", name.trim_end(), art.printing);
+    line_with_tail(&words, &tail)
+}
+
+fn slip_words(slip: &SlipRequest) -> String {
     let Some(custom) = &slip.custom else {
         let helper = slip.helper.as_deref().and_then(HelperSlip::from_id);
         return line(helper.map_or("", HelperSlip::summary));
@@ -335,8 +356,11 @@ mod tests {
 
     #[test]
     fn a_slip_says_what_it_is_in_one_line() {
-        let custom = |type_line: Option<&str>, text: Option<&str>, size: Option<&str>| {
-            slip_detail(&SlipRequest {
+        let drawn = |art: Option<ArtLabel>,
+                     type_line: Option<&str>,
+                     text: Option<&str>,
+                     size: Option<&str>| {
+            let slip = SlipRequest {
                 helper: None,
                 custom: Some(CustomSlipRequest {
                     name: "Beast".into(),
@@ -344,9 +368,12 @@ mod tests {
                     text: text.map(str::to_string),
                     power: size.map(str::to_string),
                     toughness: size.map(str::to_string),
+                    art: None,
                 }),
-            })
+            };
+            slip_detail(&slip, art.as_ref())
         };
+        let custom = |type_line, text, size| drawn(None, type_line, text, size);
         let kind = Some("Token Creature — Beast");
         assert_eq!(
             custom(kind, Some("Trample\nHaste"), Some("3")),
@@ -356,12 +383,37 @@ mod tests {
         assert_eq!(custom(None, Some("Haste"), None), "Haste");
         assert_eq!(custom(None, None, None), "");
         assert_eq!(custom(kind, Some(&"x".repeat(500)), None).len(), 80);
+        // Whose art it prints outlives whatever has to be cut.
+        let art = |card: &str, number: &str| {
+            Some(ArtLabel {
+                card: card.into(),
+                printing: format!("M11 #{number}"),
+            })
+        };
+        assert_eq!(
+            drawn(art("Beast", "174"), kind, Some("Trample"), Some("3")),
+            "Token Creature - Beast 3/3: Trample (art: Beast M11 #174)"
+        );
+        assert_eq!(
+            drawn(art("Beast", "174"), None, None, None),
+            "(art: Beast M11 #174)"
+        );
+        let long = "Asmoranomardicadaistinaculdacar";
+        let text = "x".repeat(500);
+        let details = ["174", "175"].map(|n| drawn(art(long, n), kind, Some(&text), None));
+        assert_ne!(details[0], details[1]);
+        assert!(
+            details[0].starts_with("Token Creature - Beast: xx"),
+            "{details:?}"
+        );
+        assert!(details[0].ends_with(" M11 #174)"), "{details:?}");
+        assert_eq!(details[0].chars().count(), MAX_LINE_CHARS);
         for helper in HelperSlip::ALL {
             let slip = SlipRequest {
                 helper: Some(helper.id().to_string()),
                 custom: None,
             };
-            assert_eq!(slip_detail(&slip), helper.summary());
+            assert_eq!(slip_detail(&slip, None), helper.summary());
         }
     }
 }

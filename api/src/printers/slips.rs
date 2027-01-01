@@ -1,8 +1,10 @@
-//! What a **slip** says — a text-only print that needs no catalog card: a tabletop helper
+//! What a **slip** says — a print that is not a catalog card's: a tabletop helper
 //! (The Monarch, The Initiative, Day/Night, City's Blessing, The Ring) or a custom token the
-//! user types (a name, a type line, rules text, P/T). Pure: a [`SlipSpec`] in, a text-only
-//! [`PrintPlan`] out, which goes through the one card renderer
-//! ([`super::render::render_card`], no art slots) and the one queue like any card print.
+//! user types (a name, a type line, rules text, P/T), which may borrow the art of a catalog
+//! card ([`SlipArt`]). Pure: a [`SlipSpec`] in, a [`PrintPlan`] out, which goes through the one
+//! card renderer ([`super::render::render_card`]) and the one queue like any card print. The
+//! plan only declares the art slot; [`super::print::render_slip_for`] finds the card and loads
+//! its crop.
 //!
 //! The helper wording is fixed here — a change to it is a code change. It follows the
 //! official helper cards, consistent with the vendored Comprehensive Rules (the monarch 726,
@@ -16,9 +18,12 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::render::{
-    content::{PrintFace, PrintPlan},
-    fonts::FONTS,
+use super::{
+    print::check_card_id,
+    render::{
+        content::{ArtSource, PrintFace, PrintPlan},
+        fonts::FONTS,
+    },
 };
 use crate::{error::AppError, text::is_stripped_from_display};
 
@@ -183,6 +188,16 @@ pub struct CustomSlip {
     pub text: Option<String>,
     /// Power and toughness: both or neither.
     pub pt: Option<(String, String)>,
+    /// The catalog card whose art prints above the type line.
+    pub art: Option<SlipArt>,
+}
+
+/// The catalog card a custom token borrows its art from: its shape checked, not yet looked up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlipArt {
+    pub game: String,
+    /// The printing's external id.
+    pub card_id: String,
 }
 
 /// What to print.
@@ -193,7 +208,16 @@ pub enum SlipSpec {
 }
 
 impl SlipSpec {
-    /// The text-only print plan (no art slots).
+    /// The card whose art this slip prints, if any (never a helper's).
+    pub fn art(&self) -> Option<&SlipArt> {
+        match self {
+            Self::Helper(_) => None,
+            Self::Custom(custom) => custom.art.as_ref(),
+        }
+    }
+
+    /// The print plan: one art slot for a custom token with art (the card's own image, which
+    /// for a card with several is its front face's), none otherwise.
     pub fn plan(&self) -> PrintPlan {
         match self {
             Self::Helper(helper) => helper.plan(),
@@ -208,15 +232,31 @@ impl SlipSpec {
                         power,
                         toughness,
                         loyalty: None,
-                        art: None,
+                        art: custom.art.as_ref().map(|_| 0),
                     }],
-                    art: Vec::new(),
+                    art: custom
+                        .art
+                        .iter()
+                        .map(|_| ArtSource { face: None })
+                        .collect(),
                     footer: CUSTOM_FOOTER.to_string(),
                     title: custom.name.chars().take(100).collect(),
                 }
             }
         }
     }
+}
+
+/// The footer of a custom slip printed with a card's art: it credits the illustrator, unless
+/// the card names none or the name has a character the fonts can't draw.
+pub fn art_footer(artist: Option<&str>) -> String {
+    artist
+        .map(clean_line)
+        .filter(|name| !name.is_empty() && name.chars().all(|c| FONTS.can_print(c)))
+        .map_or_else(
+            || CUSTOM_FOOTER.to_string(),
+            |name| format!("{CUSTOM_FOOTER} · Art: {name}"),
+        )
 }
 
 /// The raw custom-token fields as a request carries them.
@@ -227,6 +267,14 @@ pub struct CustomSlipInput<'a> {
     pub text: Option<&'a str>,
     pub power: Option<&'a str>,
     pub toughness: Option<&'a str>,
+    pub art: Option<SlipArtInput<'a>>,
+}
+
+/// The raw art choice: the card's game and external id.
+#[derive(Debug, Clone, Copy)]
+pub struct SlipArtInput<'a> {
+    pub game: &'a str,
+    pub card_id: &'a str,
 }
 
 /// One line of display text: every whitespace character (a tab included) becomes a space
@@ -375,7 +423,9 @@ fn clean_stat(raw: Option<&str>, field: &str) -> Result<Option<String>, AppError
 /// Clean and bound a custom token (`422` on any violation, never truncated): `name` 1–60
 /// characters, `type_line` ≤ 60, `text` ≤ 500 (its `{…}` symbols short), `power` /
 /// `toughness` ≤ 4 each without spaces and both or neither; every character printable by the
-/// embedded fonts. A blank optional field is absent.
+/// embedded fonts; the art card's id 1–[`MAX_CARD_ID_CHARS`](super::print::MAX_CARD_ID_CHARS)
+/// characters (whether it exists is the print core's to say). A blank optional text field is
+/// absent.
 pub fn custom_slip(input: CustomSlipInput<'_>) -> Result<CustomSlip, AppError> {
     let name = clean_field(Some(input.name), "name", CUSTOM_NAME_MAX)?
         .ok_or_else(|| AppError::Validation("name must not be empty".to_string()))?;
@@ -399,11 +449,21 @@ pub fn custom_slip(input: CustomSlipInput<'_>) -> Result<CustomSlip, AppError> {
             ));
         }
     };
+    let art = input
+        .art
+        .map(|art| {
+            Ok::<_, AppError>(SlipArt {
+                game: art.game.to_string(),
+                card_id: check_card_id("the art's card_id", art.card_id)?.to_string(),
+            })
+        })
+        .transpose()?;
     Ok(CustomSlip {
         name,
         type_line,
         text,
         pt,
+        art,
     })
 }
 
@@ -434,7 +494,12 @@ mod tests {
     use super::*;
     use crate::printers::{
         raster::{BYTES_PER_ROW, MAX_HEIGHT_DOTS},
-        render::{layout::PresetName, render_card},
+        render::{
+            art::ArtImage,
+            layout::{DrawOp, PresetName, REGULAR_PRESET, fit_card_layout},
+            render_card,
+            text::Measurer,
+        },
     };
 
     fn input(name: &str) -> CustomSlipInput<'_> {
@@ -543,6 +608,7 @@ mod tests {
             text: Some("  Trample \r\n\r\n\u{2066}Haste\t\n  "),
             power: Some(" 3 "),
             toughness: Some("3"),
+            art: None,
         })
         .expect("valid");
         assert_eq!(slip.name, "Beast");
@@ -655,6 +721,7 @@ mod tests {
             text: Some("It’s “flying” — €1 × 2… ©"),
             power: Some("½"),
             toughness: Some("1"),
+            art: None,
         });
         ok.expect("Latin and common punctuation print");
         assert_eq!(
@@ -708,6 +775,107 @@ mod tests {
         }
     }
 
+    /// A busy picture the size of the provider's art crop.
+    fn photo_pixels() -> image::RgbaImage {
+        image::RgbaImage::from_fn(626, 457, |x, y| {
+            let wave = ((x as f32 / 23.0).sin() + (y as f32 / 17.0).cos()) * 40.0 + 100.0;
+            let noise = (x * 7919 + y * 104_729) % 61;
+            let v = wave as u8 + noise as u8;
+            image::Rgba([v, v / 2 + 40, 255 - v, 255])
+        })
+    }
+
+    fn photo() -> ArtImage {
+        ArtImage::from_rgba(photo_pixels()).expect("non-empty")
+    }
+
+    fn with_art(spec: SlipSpec) -> SlipSpec {
+        match spec {
+            SlipSpec::Custom(slip) => SlipSpec::Custom(CustomSlip {
+                art: Some(SlipArt {
+                    game: "mtg".into(),
+                    card_id: "card-1".into(),
+                }),
+                ..slip
+            }),
+            helper => helper,
+        }
+    }
+
+    #[test]
+    fn a_custom_slip_with_art_has_one_slot_above_its_type_line_and_helpers_none() {
+        let art = |card_id| {
+            custom_slip(CustomSlipInput {
+                art: Some(SlipArtInput {
+                    game: "mtg",
+                    card_id,
+                }),
+                ..input("Beast")
+            })
+        };
+        let spec = SlipSpec::Custom(art(" card-1 ").expect("valid"));
+        assert_eq!(spec.art().map(|art| art.card_id.as_str()), Some("card-1"));
+        let plan = spec.plan();
+        assert_eq!(plan.art, vec![ArtSource { face: None }]);
+        assert_eq!(plan.faces[0].art, Some(0));
+        let printed = render_card(&plan, &[Some(photo())]).expect("fits");
+        assert_eq!((printed.art_slots, printed.missing_art), (1, 0));
+        // Art that could not be had leaves exactly the text-only slip.
+        let missing = render_card(&plan, &[None]).expect("fits");
+        assert_eq!((missing.art_slots, missing.missing_art), (1, 1));
+        let plain = SlipSpec::Custom(custom_slip(input("Beast")).expect("valid"));
+        assert!(plain.art().is_none() && plain.plan().art.is_empty());
+        let plain = render_card(&plain.plan(), &[]).expect("fits");
+        assert_eq!(missing.raster, plain.raster);
+        assert!(printed.height > plain.height + 200);
+        for helper in HelperSlip::ALL {
+            assert!(SlipSpec::Helper(helper).art().is_none());
+        }
+        for bad in [
+            "",
+            "  ",
+            &"x".repeat(crate::printers::print::MAX_CARD_ID_CHARS + 1),
+        ] {
+            let err = message(art(bad).expect_err("refused"));
+            assert!(err.contains("card_id must be 1 to 64 characters"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_footer_credits_a_printable_artist_and_wraps_a_long_one_on_the_paper() {
+        assert_eq!(
+            art_footer(Some("Rebecca  Guay")),
+            "Custom token · Art: Rebecca Guay"
+        );
+        for unknown in [None, Some(" "), Some("天野喜孝")] {
+            assert_eq!(art_footer(unknown), CUSTOM_FOOTER, "{unknown:?}");
+        }
+        // Many words, and one longer than the strip: more lines, nothing past the edge.
+        for artist in [
+            "Magali Villeneuve & Wayne Reynolds & Kev Walker & Volkan Baǵa".to_string(),
+            "W".repeat(80),
+        ] {
+            let mut plan = with_art(SlipSpec::Custom(custom_slip(input("Beast")).unwrap())).plan();
+            plan.footer = art_footer(Some(&artist));
+            let layout = fit_card_layout(&plan, &*FONTS, &[None]).expect("fits");
+            let (mut printed, mut lines) = (String::new(), std::collections::BTreeSet::new());
+            for op in &layout.ops {
+                if let DrawOp::Text {
+                    x, y, text, font, ..
+                } = op
+                    && font.size == REGULAR_PRESET.footer_font.size
+                {
+                    assert!(x + FONTS.text(text, *font) <= 384.0, "{text}");
+                    printed.push_str(text);
+                    lines.insert(*y as i32);
+                }
+            }
+            let squash = |text: &str| text.replace(' ', "");
+            assert_eq!(squash(&printed), squash(&plan.footer));
+            assert!(lines.len() >= 2, "{lines:?}");
+        }
+    }
+
     #[test]
     fn a_custom_slip_prints_its_pt_box_and_the_largest_one_fits() {
         let beast = SlipSpec::Custom(
@@ -742,10 +910,14 @@ mod tests {
                 text: Some(&text),
                 power: Some("*+*+"),
                 toughness: Some("*+*+"),
+                art: None,
             })
             .expect("valid"),
         );
         let print = render_card(&largest.plan(), &[]).expect("fits");
+        assert!(print.height < MAX_HEIGHT_DOTS as usize, "{}", print.height);
+        let plan = with_art(largest).plan();
+        let print = render_card(&plan, &[Some(photo())]).expect("fits with art too");
         assert!(print.height < MAX_HEIGHT_DOTS as usize, "{}", print.height);
 
         // Hundreds of one-letter paragraphs within the cap don't fit: a clean refusal.
@@ -771,6 +943,14 @@ mod tests {
         let wide = "Wwww mmmm ".repeat(CUSTOM_TEXT_MAX / 10);
         let symbols = "{T}{2/W}{W/U} ".repeat(CUSTOM_TEXT_MAX / 14);
         let lines = "Flying {T}\n".repeat(CUSTOM_TEXT_MAX / 11);
+        let mut crop = Vec::new();
+        image::DynamicImage::ImageRgba8(photo_pixels())
+            .into_rgb8()
+            .write_to(
+                &mut std::io::Cursor::new(&mut crop),
+                image::ImageFormat::Jpeg,
+            )
+            .expect("jpeg");
         let cases: Vec<(&str, PrintPlan)> = vec![
             ("helper ring", SlipSpec::Helper(HelperSlip::Ring).plan()),
             ("wide text at cap", wide_slip(&name, &type_line, &wide)),
@@ -778,18 +958,34 @@ mod tests {
             ("45 short lines", wide_slip(&name, &type_line, &lines)),
         ];
         for (label, plan) in cases {
-            let runs = 20;
-            let start = std::time::Instant::now();
-            let mut outcome = String::new();
-            for _ in 0..runs {
-                outcome = match render_card(&plan, &[]) {
-                    Ok(print) => format!("{} rows {:?}", print.height, print.preset),
-                    Err(too_long) => format!("too long ({} rows)", too_long.0),
-                };
+            for art in [false, true] {
+                time_slip(label, plan.clone(), art.then_some(&crop));
             }
-            let per = start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
-            println!("{label}: {per:.2} ms per render — {outcome}");
         }
+    }
+
+    /// Time one plan, `crop` (an encoded image) decoded each time as the print core does.
+    fn time_slip(label: &str, mut plan: PrintPlan, crop: Option<&Vec<u8>>) {
+        if crop.is_some() {
+            plan.art = vec![ArtSource { face: None }];
+            plan.faces[0].art = Some(0);
+        }
+        let runs = 20;
+        let start = std::time::Instant::now();
+        let mut outcome = String::new();
+        for _ in 0..runs {
+            let art: Vec<_> = crop
+                .map(|crop| ArtImage::decode(crop))
+                .into_iter()
+                .collect();
+            outcome = match render_card(&plan, &art) {
+                Ok(print) => format!("{} rows {:?}", print.height, print.preset),
+                Err(too_long) => format!("too long ({} rows)", too_long.0),
+            };
+        }
+        let per = start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+        let art = if crop.is_some() { " + art" } else { "" };
+        println!("{label}{art}: {per:.2} ms per render — {outcome}");
     }
 
     fn wide_slip(name: &str, type_line: &str, text: &str) -> PrintPlan {
@@ -800,6 +996,7 @@ mod tests {
                 text: Some(text),
                 power: Some("*+*+"),
                 toughness: Some("*+*+"),
+                art: None,
             })
             .expect("valid"),
         )

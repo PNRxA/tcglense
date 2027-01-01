@@ -6,6 +6,7 @@
 use super::harness::*;
 use super::mcp::{call, legacy, structured, tool_error};
 use super::printer_print::{CARD, device_takes, key_of, print_app};
+use super::printer_slips::{art_file, seed_art};
 use super::printers::{PW, paired_printer};
 
 const WRITES: [&str; 4] = [
@@ -85,6 +86,73 @@ async fn mcp_print_slip_queues_the_rest_previews_raster_for_a_custom_token_and_a
     }
 }
 
+/// The model picks a card with search_cards and passes its `id` on: the REST preview's raster.
+#[tokio::test]
+async fn mcp_print_slip_prints_a_found_cards_art() {
+    let app = print_app(true).await;
+    let (session, key, printer_id, token) =
+        printer_user(&app, "slip-mcp-art@example.com", "198.51.100.79").await;
+    seed_art(&app, 910_010, "slip-art-mcp", |card| card).await;
+    let found = structured(
+        &call(
+            &app,
+            &key,
+            "search_cards",
+            json!({ "filter": "packleader unique:art" }),
+        )
+        .await,
+    );
+    let found = &found["results"][0]["cards"][0];
+    // What the user is shown to confirm the art by.
+    assert_eq!(found["set_code"], "m11");
+    assert_eq!(found["collector_number"], "174");
+    let custom = |field: &str, art: Value| {
+        let mut custom = json!({ "name": "Beast", "text": "Trample" });
+        custom[field] = art;
+        custom
+    };
+    let (_, _, shown) = send(
+        &app,
+        json_with_bearer(
+            "POST",
+            "/api/printers/slips/preview",
+            &session,
+            json!({ "custom": custom("art", json!({ "card_id": "slip-art-mcp" })) }),
+        ),
+    )
+    .await;
+    let args = json!({
+        "printer_id": printer_id,
+        "custom": custom("art_card_id", found["id"].clone())
+    });
+    let printed = structured(&call(&app, &key, "print_slip", args).await);
+    assert_eq!(printed["status"], "queued");
+    assert!(printed.get("missing_art").is_none(), "{printed:?}");
+    let (_, bytes) = device_takes(&app, &token).await;
+    use base64::Engine;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+        shown["raster"].as_str().expect("raster")
+    );
+
+    // Art that can't be loaded is told; art that isn't there refuses the print.
+    seed_art(&app, 910_011, "slip-art-mcp-broken", |card| card).await;
+    std::fs::write(art_file(&app, "slip-art-mcp-broken"), b"not an image").expect("broken");
+    let args = json!({
+        "printer_id": printer_id,
+        "custom": custom("art_card_id", json!("slip-art-mcp-broken"))
+    });
+    let printed = structured(&call(&app, &key, "print_slip", args).await);
+    assert_eq!(printed["missing_art"], json!(1));
+    for (id, said) in [(CARD, "has no art"), ("nope", "card 'nope' not found")] {
+        let args = json!({
+            "printer_id": printer_id, "custom": custom("art_card_id", json!(id))
+        });
+        let message = tool_error(&call(&app, &key, "print_slip", args).await);
+        assert!(message.contains(said), "{message}");
+    }
+}
+
 #[tokio::test]
 async fn mcp_print_slip_refuses_every_bad_slip_and_queues_nothing() {
     let app = print_app(true).await;
@@ -123,6 +191,10 @@ async fn mcp_print_slip_refuses_every_bad_slip_and_queues_nothing() {
             "both power and toughness",
         ),
         (json!({ "custom": { "name": "猫" } }), "can't print"),
+        (
+            json!({ "custom": { "name": "Beast", "art_card_id": "x".repeat(65) } }),
+            "1 to 64 characters",
+        ),
         (json!({ "helper": "ring", "copies": 0 }), "between 1 and 10"),
         (
             json!({ "helper": "ring", "copies": 11 }),

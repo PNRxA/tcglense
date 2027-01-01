@@ -35,6 +35,7 @@ export type {
   CustomSlipRequest,
   HelperSlipInfo,
   PrintSlipRequest,
+  SlipArtRequest,
   SlipCatalog,
   SlipRequest,
 } from './generated'

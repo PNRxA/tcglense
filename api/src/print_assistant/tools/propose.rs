@@ -8,7 +8,7 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    handlers::printers::dto::{CustomSlipRequest, SlipRequest},
+    handlers::printers::dto::{CustomSlipRequest, SlipArtRequest, SlipRequest},
     mcp::tools::{
         ToolFailure, cards_by_external_id, input_schema, item_id,
         printers::print::{CustomToken, helper_ids},
@@ -111,16 +111,18 @@ pub(super) async fn run(
             (None, helper, custom) if helper.is_some() != custom.is_some() => {
                 let slip = SlipRequest {
                     helper,
-                    custom: custom.map(custom_slip),
+                    custom: custom.map(|token| custom_slip(token, game)),
                 };
                 let spec = slip.spec().map_err(|err| refuse(err.into()))?;
-                // Rendered as it would print, so one too long for the strip is caught here.
-                let rendered = render_slip_for(&spec)
+                // Rendered as it would print, so one too long for the strip — or art no card
+                // has — is caught here.
+                let rendered = render_slip_for(state, &spec)
                     .await
                     .map_err(|err| refuse(err.into()))?;
                 Proposal::Slip {
-                    slip,
+                    slip: Box::new(slip),
                     title: rendered.title,
+                    art: rendered.art,
                     copies,
                 }
             }
@@ -134,13 +136,17 @@ pub(super) async fn run(
     Ok(AssistAnswer { message, proposals })
 }
 
-/// The model's custom token as the print route's body.
-fn custom_slip(token: CustomToken) -> CustomSlipRequest {
+/// The model's custom token as the print route's body, its art from `game`'s catalog.
+fn custom_slip(token: CustomToken, game: &str) -> CustomSlipRequest {
     CustomSlipRequest {
         name: token.name,
         type_line: token.type_line,
         text: token.text,
         power: token.power,
         toughness: token.toughness,
+        art: token.art_card_id.map(|card_id| SlipArtRequest {
+            game: Some(game.to_string()),
+            card_id,
+        }),
     }
 }

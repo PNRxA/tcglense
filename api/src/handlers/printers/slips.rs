@@ -1,10 +1,11 @@
-//! Text-only slips over [`crate::printers::print`]'s slip core: the catalog of tabletop
-//! helpers (and the custom token's field bounds), a preview, and printing one. A slip needs no
-//! catalog card; it goes through the same renderer and queue as a card print.
+//! Slips over [`crate::printers::print`]'s slip core: the catalog of tabletop helpers (and the
+//! custom token's field bounds), a preview, and printing one. A slip is not a catalog card's
+//! print, though a custom token may borrow one's art; it goes through the same renderer and
+//! queue as a card print.
 //!
 //! The catalog and the preview are `AuthUser` (the preview stays in the per-user General
-//! class — it fetches nothing and touches no DB, a few milliseconds of CPU under the render
-//! limit, and the SPA re-previews while a custom token is typed); printing is `WritableUser`
+//! class — a few milliseconds of CPU under the render limit, at most one lazily cached art
+//! crop, and the SPA re-previews while a custom token is typed); printing is `WritableUser`
 //! in the `Import` class, like a card print (paper comes out).
 
 use axum::{Json, extract::State, http::StatusCode};
@@ -71,7 +72,8 @@ pub async fn list_slips(AuthUser(_user): AuthUser) -> Json<SlipCatalog> {
 /// Preview a slip
 ///
 /// Exactly the raster `POST /api/printers/{id}/slips` would queue for this slip — a tabletop
-/// helper (`helper`) or a custom token (`custom`), exactly one — in the card preview's shape.
+/// helper (`helper`) or a custom token (`custom`, with a catalog card's art when it names
+/// one), exactly one — in the card preview's shape.
 /// Writes nothing and needs no printer; a `POST` because a custom token's text does not belong
 /// in a URL.
 #[utoipa::path(
@@ -83,17 +85,18 @@ pub async fn list_slips(AuthUser(_user): AuthUser) -> Json<SlipCatalog> {
     responses(
         (status = 200, description = "The rendered slip.", body = PrintPreview),
         (status = 401, description = "Missing or invalid API key."),
-        (status = 404, description = "Printers are not enabled on this instance."),
-        (status = 422, description = "Both or neither of helper and custom, an unknown helper, a bad custom field, or a slip too long for one strip."),
+        (status = 404, description = "Printers are not enabled on this instance, or an unknown art game or card."),
+        (status = 422, description = "Both or neither of helper and custom, an unknown helper, a bad custom field, an art card without an image, or a slip too long for one strip."),
         (status = 429, description = "Rate limited (the per-user general class)."),
     ),
 )]
 pub async fn preview_slip(
+    State(state): State<AppState>,
     AuthUser(_user): AuthUser,
     JsonBody(body): JsonBody<SlipRequest>,
 ) -> Result<Json<PrintPreview>, AppError> {
     let spec = body.spec()?;
-    let rendered = core::render_slip_for(&spec).await?;
+    let rendered = core::render_slip_for(&state, &spec).await?;
     let print = &rendered.print;
     Ok(Json(PrintPreview {
         title: rendered.title,
@@ -106,9 +109,10 @@ pub async fn preview_slip(
 
 /// Print a slip
 ///
-/// Render a text-only slip for the 58 mm strip — a tabletop helper (`helper`: its fixed
-/// wording) or a custom token (`custom`: a name, an optional type line, rules text and P/T),
-/// exactly one — and queue it on the printer. The job has no `card_id`; its title is the
+/// Render a slip for the 58 mm strip — a tabletop helper (`helper`: its fixed wording) or a
+/// custom token (`custom`: a name, an optional type line, rules text, P/T and the `art` of a
+/// catalog card), exactly one — and queue it on the printer. Art that can't be fetched right
+/// now prints without it (`render.missing_art`). The job has no `card_id`; its title is the
 /// slip's name. A slip too long for one strip even at the smaller text size is a `422`, never
 /// truncated.
 #[utoipa::path(
@@ -122,8 +126,8 @@ pub async fn preview_slip(
         (status = 201, description = "The queued job and how the slip rendered.", body = PrintCardResponse),
         (status = 401, description = "Missing or invalid API key."),
         (status = 403, description = "API key is read-only (`code: read_only_credential`)."),
-        (status = 404, description = "Printers are not enabled on this instance, or the printer is not the caller's."),
-        (status = 422, description = "Both or neither of helper and custom, an unknown helper, a bad custom field or copies, a slip too long for one strip, or 20 jobs already waiting."),
+        (status = 404, description = "Printers are not enabled on this instance, the printer is not the caller's, or an unknown art game or card."),
+        (status = 422, description = "Both or neither of helper and custom, an unknown helper, a bad custom field or copies, an art card without an image, a slip too long for one strip, or 20 jobs already waiting."),
         (status = 429, description = "Rate limited (the per-user import class, 10 a minute)."),
     ),
 )]

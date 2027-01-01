@@ -30,7 +30,8 @@ use crate::{
 pub enum Subject {
     /// A catalog card's external id, in [`super::DEVICE_GAME`].
     Card(String),
-    /// A text slip, already validated.
+    /// A slip, already validated (a custom token's art is its card's id, looked up again when
+    /// it prints).
     Slip(SlipRequest),
 }
 

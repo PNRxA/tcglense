@@ -81,7 +81,7 @@ const TILE =
           <span class="min-w-0">
             <span class="block text-sm font-medium">Custom token…</span>
             <span class="text-muted-foreground line-clamp-2 block text-xs">
-              A P/T token like a 3/3 Beast, or a copy of a card.
+              A P/T token like a 3/3 Beast, or a copy of a card — with art if you like.
             </span>
           </span>
         </button>

@@ -11,6 +11,7 @@ use sea_orm::{
 use super::harness::*;
 use super::life_devices::{PW, device_app, paired_device, reset_password};
 use super::mcp::{API_RESOURCE, token_for, user_with_key};
+use super::printer_slips::seed_art;
 use super::printers::paired_printer;
 use super::voice_table::{CLIP, DEVICE, Player, ROOMY, clip, proposes, table, table_with};
 use crate::{
@@ -197,6 +198,72 @@ async fn a_spoken_request_becomes_a_print() {
     assert_eq!(status, StatusCode::OK, "{printed:?}");
     let jobs = table.jobs().await;
     assert_eq!((jobs.len(), jobs[1].title.as_str()), (2, "The Monarch"));
+}
+
+/// A custom token's art goes from the model's answer into the stored proposal and onto the paper.
+#[tokio::test]
+async fn a_spoken_custom_token_keeps_its_art() {
+    let table = table().await;
+    let app = &table.app;
+    let player = table
+        .player("spoken-art@example.com", "198.51.103.60")
+        .await;
+    let (printer, printer_token) = paired_printer(app, &player.session, "198.51.103.61").await;
+    seed_art(app, 910_020, "slip-art-voice", |card| card).await;
+    // A made-up card is the model's to correct.
+    let custom = |art: &str| json!([{ "custom": { "name": "Beast", "art_card_id": art } }]);
+    table.script.push(proposes(custom("made-up")));
+    // One token twice, alike but for the art.
+    seed_art(app, 910_021, "slip-art-voice-too", |card| card::Model {
+        collector_number: "175".into(),
+        ..card
+    })
+    .await;
+    let mut both = custom("slip-art-voice");
+    let other = custom("slip-art-voice-too")[0].take();
+    both.as_array_mut().unwrap().push(other);
+    table.script.push(proposes(both));
+    let (status, _, answer) = table.ask(&player.token, player.game).await;
+    assert_eq!(status, StatusCode::OK, "{answer:?}");
+    let refused = table.script.results(0);
+    assert!(
+        refused[0].1 && refused[0].0.contains("made-up"),
+        "{refused:?}"
+    );
+    assert_eq!(answer["proposals"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        answer["proposals"][0]["title"],
+        answer["proposals"][1]["title"]
+    );
+    assert_eq!(
+        answer["proposals"][0]["detail"],
+        "(art: Garruk's Packleader M11 #174)"
+    );
+    assert_eq!(
+        answer["proposals"][1]["detail"],
+        "(art: Garruk's Packleader M11 #175)"
+    );
+    let id = answer["proposals"][0]["id"].as_str().unwrap();
+    let (status, printed) = table.print(&player.token, id, printer, 1).await;
+    assert_eq!(status, StatusCode::OK, "{printed:?}");
+
+    let (_, _, shown) = send(
+        app,
+        json_with_bearer(
+            "POST",
+            "/api/printers/slips/preview",
+            &player.session,
+            json!({ "custom": { "name": "Beast", "art": { "card_id": "slip-art-voice" } } }),
+        ),
+    )
+    .await;
+    assert_eq!(shown["render"]["missing_art"], json!(0));
+    let (_, bytes) = super::printer_print::device_takes(app, &printer_token).await;
+    use base64::Engine;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+        shown["raster"].as_str().expect("raster")
+    );
 }
 
 #[tokio::test]

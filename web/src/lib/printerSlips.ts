@@ -1,4 +1,5 @@
-import type { CustomSlipLimits, CustomSlipRequest, HelperSlipInfo } from '@/lib/api'
+import type { Card, CustomSlipLimits, CustomSlipRequest, HelperSlipInfo } from '@/lib/api'
+import { quoteExactValue } from '@/lib/searchBuilder'
 
 // The custom token slip's form rules — pure, so they're unit-tested apart from the dialog. The
 // server cleans and bounds every field again (`api/src/printers/slips.rs`) and answers a 422
@@ -7,6 +8,16 @@ import type { CustomSlipLimits, CustomSlipRequest, HelperSlipInfo } from '@/lib/
 
 /** What the custom token form edits. Two quick starts share the one wire shape (`custom`). */
 export type SlipDraftMode = 'pt' | 'copy'
+
+/** The catalog card whose art the token prints, with what the form shows of it. */
+export interface SlipArtChoice {
+  game: string
+  cardId: string
+  name: string
+  setCode: string
+  setName: string
+  collectorNumber: string
+}
 
 export interface SlipDraft {
   mode: SlipDraftMode
@@ -18,6 +29,8 @@ export interface SlipDraft {
   power: string
   toughness: string
   text: string
+  /** Null: text only. */
+  art: SlipArtChoice | null
 }
 
 /** The copy quick start's name prefix. */
@@ -43,12 +56,75 @@ export function emptySlipDraft(mode: SlipDraftMode = 'pt'): SlipDraft {
     power: '',
     toughness: '',
     text: '',
+    art: null,
   }
+}
+
+/** A search hit as the form's art choice. */
+export function slipArtFromCard(game: string, card: Card): SlipArtChoice {
+  return {
+    game,
+    cardId: card.id,
+    name: card.name,
+    setCode: card.set_code,
+    setName: card.set_name,
+    collectorNumber: card.collector_number,
+  }
+}
+
+/** The printing an art choice comes from: `M11 #174 · Magic 2011` (the code first, so a cut
+ *  line loses the set's name). */
+export function slipArtPrinting(art: SlipArtChoice): string {
+  return `${art.setCode.toUpperCase()} #${art.collectorNumber} · ${art.setName}`
+}
+
+// What the art search takes for search syntax rather than a card's name, one whitespace-separated
+// word at a time: a filter (`t:beast`, `-pow>=3`, `(art:squirrel`), `!exact`, `-word` or
+// `/regex/`. A name's own punctuation is none of these: "Circle of Protection: Red" has nothing
+// against its colon, and "Who // What" is no regex.
+const SEARCH_WORD = /^[-(]*(?:[a-z]+(?::|=|!=|[<>]=?)[^\s)]|!\S|\/[^/])|^\(*-\S/i
+
+function isSearchSyntax(term: string): boolean {
+  return term.split(/\s+/).some((word) => SEARCH_WORD.test(word))
+}
+
+/** The apostrophes and quotes a phone's keyboard types, as card names spell them. */
+function plainQuotes(term: string): string {
+  return term
+    .trim()
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+}
+
+/** The words of a name, each to be found somewhere in it: `"a phrase"` is one, and a lone quote
+ *  is a character like any other. */
+function nameWords(name: string): string[] {
+  const paired = (name.split('"').length - 1) % 2 === 0
+  return paired
+    ? [...name.matchAll(/"([^"]*)"|[^\s"]+/g)].map((match) => match[1] ?? match[0])
+    : name.split(/\s+/)
+}
+
+/** The card search behind the art picker: one hit per artwork. A name goes out with every word
+ *  quoted, so no punctuation (or "or") in it is read as search syntax; a term that is a search
+ *  is sent as typed, grouped so an `or` stays inside it. */
+export function slipArtQuery(term: string): string {
+  const typed = plainQuotes(term)
+  if (isSearchSyntax(typed)) return `(${typed}) unique:art`
+  return [...nameWords(typed).map(quoteExactValue).filter(Boolean), 'unique:art'].join(' ')
+}
+
+/** The same for cards named exactly the term, listed first (a search for "Beast" is mostly for
+ *  the Beast, not Akroma's Beast). Null when the term is a search rather than a name. */
+export function slipArtExactQuery(term: string): string | null {
+  const name = plainQuotes(term)
+  return !name || isSearchSyntax(name) ? null : `!${quoteExactValue(name)} unique:art`
 }
 
 /**
  * Switch a draft's quick start, keeping what was typed: the copy mode suggests the `Token`
- * type line when there is none, and the P/T mode drops that suggestion again if untouched.
+ * type line when there is none, and the P/T mode drops that suggestion again if untouched. The
+ * chosen art stays.
  */
 export function switchSlipMode(draft: SlipDraft, mode: SlipDraftMode): SlipDraft {
   if (draft.mode === mode) return draft
@@ -194,6 +270,7 @@ export function customSlipFromDraft(
     slip.power = power
     slip.toughness = toughness
   }
+  if (draft.art) slip.art = { game: draft.art.game, card_id: draft.art.cardId }
   return slip
 }
 

@@ -31,7 +31,9 @@ over one marked no_image when both fit.
 3. A tabletop reminder (the monarch, the initiative, day and night, the city's blessing, the \
 Ring tempts you): a `helper` slip.
 4. Only when no real card fits: a `custom` slip with the token's name, type line, text and \
-power/toughness as asked. Prefer a real card over a custom slip.
+power/toughness as asked. Prefer a real card over a custom slip. Add art (`art_card_id`, a card \
+found with find_cards that is not marked no_image) only when they ask for a picture or clearly \
+want one.
 
 Randomness: when the player asks for something random, call pick_random_cards. Never choose a \
 \"random\" card yourself. \"A random human\" means a creature type, so filter by type (`t:human`, \

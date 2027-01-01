@@ -142,10 +142,12 @@ pub enum Proposal {
         card: Box<CardResponse>,
         copies: i32,
     },
-    /// A text-only slip, already validated, for `printers::print::render_slip_for`.
+    /// A slip, already validated, for `printers::print::render_slip_for`.
     Slip {
-        slip: SlipRequest,
+        slip: Box<SlipRequest>,
         title: String,
+        /// The card whose art it prints.
+        art: Option<crate::printers::print::ArtLabel>,
         copies: i32,
     },
 }

@@ -3,6 +3,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import SlipArtPicker from '@/components/printers/SlipArtPicker.vue'
 import SegmentedToggle from '@/components/shared/SegmentedToggle.vue'
 import type { CustomSlipLimits } from '@/lib/api'
 import {
@@ -16,7 +17,8 @@ import {
 } from '@/lib/printerSlips'
 
 // The custom token's fields: a quick start (a P/T token or a copy of a card — one wire shape),
-// the name (or the copied card's), type line, power / toughness and rules text. Presentational:
+// the name (or the copied card's), type line, power / toughness, rules text and optional art.
+// Presentational:
 // the rules live in `lib/printerSlips.ts`, the engine in `usePrintSlip`. `disabled` locks every
 // field (the quick start included) while a print is being sent, so the token can't change
 // under a job already on its way.
@@ -211,5 +213,11 @@ defineExpose({ focusName })
         {{ issues.text }}
       </p>
     </div>
+
+    <SlipArtPicker
+      :model-value="draft.art"
+      :suggestion="mode === 'copy' ? draft.copyOf : draft.name"
+      @update:model-value="update('art', $event)"
+    />
   </fieldset>
 </template>

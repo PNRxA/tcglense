@@ -8,7 +8,7 @@ import { usePrintSlip } from '@/composables/usePrintSlip'
 import type { CustomSlipLimits } from '@/lib/api'
 import type { SlipChoice } from '@/lib/printerSlips'
 
-// "Print" dialog for a slip that needs no catalog card: one tabletop helper (its preview, then
+// "Print" dialog for a slip, which is not a catalog card's own print: one tabletop helper (its preview, then
 // print) or a custom token (the form, a live preview as it is typed, then print). Opened from
 // the `/printers` page's `SlipPicker`. The server renders the preview and the print; the
 // engine is `usePrintSlip`, the body the shared `PrintJobForm` (the card dialog's too).
@@ -57,7 +57,8 @@ function focusOnOpen(event: Event) {
       <DialogDescription class="text-muted-foreground mt-1 text-sm">
         <template v-if="choice?.kind === 'helper'">{{ choice.helper.summary }}</template>
         <template v-else>
-          A token of your own — a creature with its power and toughness, or a copy of a card.
+          A token of your own — a creature with its power and toughness, or a copy of a card — with
+          any card’s art if you like.
         </template>
       </DialogDescription>
 

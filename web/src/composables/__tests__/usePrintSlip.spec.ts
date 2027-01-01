@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, effectScope, isRef, nextTick, ref, type Ref } from 'vue'
-import type { PrintPreview, Printer, SlipRequest } from '@/lib/api'
+import { ApiError, type PrintPreview, type Printer, type SlipRequest } from '@/lib/api'
 import { DEFAULT_SLIP_LIMITS, type SlipChoice, type SlipDraft } from '@/lib/printerSlips'
 
 // The slip dialog's engine: a custom token's spec reaches the preview only once typing pauses,
@@ -309,6 +309,40 @@ describe('usePrintSlip', () => {
     await nextTick()
     expect(preview.spec.value).toEqual({ custom: { name: 'Beast' } })
     expect(slip.canPrint.value).toBe(true)
+    slip.stop()
+  })
+
+  it('previews and prints with the chosen art, and without it once removed', async () => {
+    const slip = setup({ kind: 'custom' })
+    const art = {
+      game: 'mtg',
+      cardId: 'card-1',
+      name: 'Garruk’s Packleader',
+      setCode: 'm11',
+      setName: 'Magic 2011',
+      collectorNumber: '174',
+    }
+    await typeAndSettle(slip, { name: 'Beast', art })
+    const spec = { custom: { name: 'Beast', art: { game: 'mtg', card_id: 'card-1' } } }
+    expect(preview.spec.value).toEqual(spec)
+    await slip.print()
+    expect(submit).toHaveBeenCalledWith(spec)
+    await nextTick()
+    expect(slip.queued.value).toEqual(JOB)
+
+    // A different slip: "Sent to …" no longer speaks for it.
+    await typeAndSettle(slip, { art: null })
+    expect(preview.spec.value).toEqual({ custom: { name: 'Beast' } })
+    expect(slip.queued.value).toBeNull()
+    slip.stop()
+  })
+
+  it('says it is the art that is gone when the preview is a 404', async () => {
+    const slip = setup({ kind: 'custom' })
+    await typeAndSettle(slip, { name: 'Beast' })
+    state.error.value = new ApiError("card 'card-1' not found", 404)
+    await nextTick()
+    expect(slip.renderError.value).toContain('Choose other art')
     slip.stop()
   })
 })

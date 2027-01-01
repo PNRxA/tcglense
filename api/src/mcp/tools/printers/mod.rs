@@ -1,6 +1,6 @@
 //! The thermal-printer tools, listed only when the instance runs with `PRINTERS_ENABLED`
 //! (`server.rs` drops [`NAMES`] from the tool list otherwise, so a call is an unknown tool):
-//! `list_printers` (here), the prints ([`print`]: a card, a text-only slip, the test page) and
+//! `list_printers` (here), the prints ([`print`]: a card, a slip, the test page) and
 //! the queue ([`jobs`]: list a printer's jobs, cancel one). Each runs the core its REST route
 //! runs, so it renders, queues and refuses exactly as that route does.
 //!

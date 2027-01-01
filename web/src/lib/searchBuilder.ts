@@ -270,7 +270,7 @@ function unquote(value: string): string {
  * (the server collapses whitespace itself, so a half-typed trailing space survives the panel's
  * round trip). Whitespace-only clears the filter.
  */
-function quoteExactValue(value: string): string {
+export function quoteExactValue(value: string): string {
   return value.trim() ? `"${value.replace(/["\\]/g, (c) => `\\${c}`)}"` : ''
 }
 

@@ -83,7 +83,9 @@ pub use combos::card_combos;
 pub use commander_stats::commander_stats;
 pub use export::{export_cards, export_set_cards};
 pub use image::card_image;
-pub(crate) use image::{CardFaceImage, card_art_crop, card_face_image, fetch_card_face_image};
+pub(crate) use image::{
+    CardFaceImage, card_art_crop, card_art_image, card_face_image, fetch_card_face_image,
+};
 pub use keywords::list_keywords;
 // The oracle-tag cores (issue #760) for in-process callers — the MCP tools' twins of
 // `search_art_tags` / `card_art_tag_list`; unused by the REST side itself.

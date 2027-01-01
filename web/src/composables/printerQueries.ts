@@ -143,7 +143,9 @@ function isCustomSlipKey(key: QueryKey | undefined): boolean {
 /**
  * Exactly the raster printing a slip would send. A POST on the wire but a pure read (it writes
  * nothing), so it is a query keyed by the spec ref itself (never its `.value`); the raster is a
- * pure function of the spec, so it never goes stale. `spec` null (the form isn't valid yet) never asks. While a custom token is re-previewed the
+ * pure function of the spec, so it never goes stale — except one whose art couldn't be loaded
+ * just then, which is asked for again. `spec` null (the form isn't valid yet) never asks. While
+ * a custom token is re-previewed the
  * last raster stays on screen (placeholder data) — but only from one custom token to the
  * next, never a helper's raster under another slip's title. No retry: a 422 is the answer.
  */
@@ -155,7 +157,8 @@ export function useSlipPreviewQuery(
   const options = {
     queryKey: [...SLIP_PREVIEW_KEY, spec] as const,
     queryFn: (token: string) => previewSlip(token, spec.value!),
-    staleTime: Infinity,
+    staleTime: (query: Query<PrintPreview, ApiError>) =>
+      query.state.data?.render?.missing_art ? 0 : Infinity,
     retry: false,
     refetchOnWindowFocus: false,
     placeholderData: (previous: PrintPreview | undefined, previousQuery?: Query) =>

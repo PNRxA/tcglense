@@ -110,6 +110,23 @@ pub(super) fn artist_id_count(artist_ids: Option<&str>) -> usize {
     })
 }
 
+/// The credit of the one picture that stands for a printing (its art crop): the whole credit, or
+/// the front face's artist alone where each face is its own painting ([`front_face_artwork`]).
+pub(crate) fn printed_art_credit<'a>(
+    layout: Option<&str>,
+    credit: Option<&'a str>,
+    artist_ids: Option<&str>,
+) -> Option<&'a str> {
+    let credit = credit?;
+    if front_face_artwork(layout) {
+        split_credit(credit, artist_id_count(artist_ids))
+            .first()
+            .copied()
+    } else {
+        Some(credit)
+    }
+}
+
 /// The key an artist folds under: lowercased, inner whitespace collapsed.
 pub(super) fn artist_key(name: &str) -> String {
     name.split_whitespace()
@@ -400,6 +417,25 @@ pub(super) mod tests {
         assert!(split_credit("  ", 0).is_empty());
         // An ampersand inside a name (no surrounding spaces) is not a separator.
         assert_eq!(split_credit("Tom&Jerry", 0), vec!["Tom&Jerry"]);
+    }
+
+    #[test]
+    fn the_printed_art_is_the_front_artists_only_where_faces_differ() {
+        let both = Some("Nana Qi & GodMachine");
+        let two = Some("a,b");
+        for layout in FRONT_FACE_ARTWORK_LAYOUTS {
+            let credit = printed_art_credit(Some(layout), both, two);
+            assert_eq!(credit, Some("Nana Qi"), "{layout}");
+        }
+        // One picture the two of them painted, or halves of one: both.
+        for layout in [None, Some("normal"), Some("split"), Some("adventure")] {
+            assert_eq!(printed_art_credit(layout, both, two), both, "{layout:?}");
+        }
+        // One artist whose name holds an ampersand.
+        let pair = Some("Greg & Tim Hildebrandt");
+        assert_eq!(printed_art_credit(Some("transform"), pair, Some("a")), pair);
+        assert_eq!(printed_art_credit(Some("transform"), None, None), None);
+        assert_eq!(printed_art_credit(Some("transform"), Some(" "), None), None);
     }
 
     #[test]

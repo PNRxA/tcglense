@@ -149,6 +149,7 @@ fn render_slip_examples() {
         text: Some("Trample (This creature can deal excess combat damage.)\nVigilance"),
         power: Some("3"),
         toughness: Some("3"),
+        ..Default::default()
     })
     .expect("valid");
     slips.push(("custom-sol-ring".to_string(), SlipSpec::Custom(sol_ring)));

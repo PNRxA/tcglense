@@ -58,6 +58,13 @@ pub struct DeviceAckRequest {
     pub detail: Option<String>,
 }
 
+/// A request's optional `game`: blank or absent is the default game.
+pub(super) fn game_of(game: Option<&str>) -> &str {
+    game.map(str::trim)
+        .filter(|g| !g.is_empty())
+        .unwrap_or(crate::mcp::tools::DEFAULT_GAME)
+}
+
 // ---------- The signed-in user's routes ----------
 
 /// One paired printer. Never carries a token or its hash.
@@ -191,7 +198,7 @@ pub struct PrintRenderInfo {
     pub layout: String,
     /// Rows of paper (dots; 8 ≈ 1 mm).
     pub height: i32,
-    /// Art crops the card has.
+    /// Art crops the print has room for: the card's, or a custom token's one chosen card's.
     pub art_slots: u32,
     /// Of those, how many could not be fetched and were printed text-only.
     pub missing_art: u32,
@@ -304,6 +311,23 @@ pub struct CustomSlipRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub toughness: Option<String>,
+    /// Print a catalog card's art above the type line. Leave it out for a text-only token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub art: Option<SlipArtRequest>,
+}
+
+/// The catalog card whose art a custom token slip prints (the front face's, for a card with
+/// several). A card without an image is a `422`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct SlipArtRequest {
+    /// The game the card belongs to; defaults to `mtg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub game: Option<String>,
+    /// The printing's external card id (each printing has its own art); ≤ 64 characters.
+    pub card_id: String,
 }
 
 impl CustomSlipRequest {
@@ -314,6 +338,13 @@ impl CustomSlipRequest {
             text: self.text.as_deref(),
             power: self.power.as_deref(),
             toughness: self.toughness.as_deref(),
+            art: self
+                .art
+                .as_ref()
+                .map(|art| crate::printers::slips::SlipArtInput {
+                    game: game_of(art.game.as_deref()),
+                    card_id: &art.card_id,
+                }),
         }
     }
 }
@@ -365,5 +396,28 @@ impl PrintSlipRequest {
             self.helper.as_deref(),
             self.custom.as_ref().map(CustomSlipRequest::input),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A spoken print's proposal is stored as this JSON: one written before slips had art must
+    /// still parse, and one without art is still written the same.
+    #[test]
+    fn a_slip_without_art_reads_and_writes_as_it_always_did() {
+        let stored = r#"{"custom":{"name":"Beast","power":"3","toughness":"3"}}"#;
+        let slip: SlipRequest = serde_json::from_str(stored).expect("parses");
+        assert_eq!(slip.custom.as_ref().and_then(|c| c.art.as_ref()), None);
+        assert_eq!(serde_json::to_string(&slip).expect("writes"), stored);
+
+        // The art's game defaults, and the spec carries both.
+        let with_art = r#"{"custom":{"name":"Beast","art":{"card_id":"card-1"}}}"#;
+        let slip: SlipRequest = serde_json::from_str(with_art).expect("parses");
+        let spec = slip.spec().expect("valid");
+        let art = spec.art().expect("art");
+        assert_eq!((art.game.as_str(), art.card_id.as_str()), ("mtg", "card-1"));
+        assert_eq!(serde_json::to_string(&slip).expect("writes"), with_art);
     }
 }

@@ -100,8 +100,20 @@ pub(crate) async fn card_art_crop(
         .ok()
 }
 
-/// The image a card display shows (`crate::card_displays`): one whole card face, resolved to
-/// its provider URL. The URL carries the provider's image version, so it names the pixels wanted;
+/// The art crop of the card itself (or its front face's), without fetching anything; `None`
+/// when it has none (or none on the allow-list) — decided from the row alone.
+pub(crate) fn card_art_image(card: &card::Model) -> Option<CardFaceImage> {
+    let size = "art_crop";
+    let (source_url, cache_key) = resolve_card_source(card, &card.external_id, None, size).ok()?;
+    Some(CardFaceImage {
+        size,
+        cache_key,
+        source_url,
+    })
+}
+
+/// An image of a card — the whole face a card display shows (`crate::card_displays`), or the
+/// art crop a custom slip prints ([`card_art_image`]) — resolved to its provider URL. The URL carries the provider's image version, so it names the pixels wanted;
 /// the bytes fetched for it may still be an older copy ([`CachedImage::stale`]).
 pub(crate) struct CardFaceImage {
     size: &'static str,
@@ -112,6 +124,20 @@ pub(crate) struct CardFaceImage {
 impl CardFaceImage {
     pub(crate) fn source_url(&self) -> &str {
         &self.source_url
+    }
+
+    pub(crate) fn cache_key(&self) -> &str {
+        &self.cache_key
+    }
+
+    /// Test seam: an art crop at any URL, past the allow-list (a loopback "provider").
+    #[cfg(test)]
+    pub(crate) fn art_crop_at(cache_key: &str, source_url: &str) -> Self {
+        Self {
+            size: "art_crop",
+            cache_key: cache_key.to_string(),
+            source_url: source_url.to_string(),
+        }
     }
 }
 

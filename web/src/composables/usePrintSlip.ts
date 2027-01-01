@@ -9,7 +9,7 @@ import {
   type SlipDraft,
   type SlipDraftMode,
 } from '@/lib/printerSlips'
-import { previewErrorMessage } from '@/lib/printers'
+import { slipPreviewErrorMessage } from '@/lib/printers'
 import { useDebounced } from '@/composables/useDebounced'
 import { useSlipPreviewQuery } from '@/composables/printerQueries'
 import { usePrintSlipSubmit } from '@/composables/usePrintCard'
@@ -89,7 +89,7 @@ export function usePrintSlip(
   const refreshing = computed(() => Boolean(rendered.value) && waiting.value)
   // A refusal is shown only for the spec as typed: mid-edit the next render may well succeed.
   const renderError = computed(() =>
-    preview.error.value && !settling.value ? previewErrorMessage(preview.error.value) : null,
+    preview.error.value && !settling.value ? slipPreviewErrorMessage(preview.error.value) : null,
   )
 
   const queue = usePrintSlipSubmit()

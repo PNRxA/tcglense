@@ -136,6 +136,7 @@ async fn it_looks_up_then_proposes() {
         Proposal::Slip {
             slip: monarch,
             title,
+            art: None,
             copies: 1,
         },
         Proposal::Slip { slip: beast, .. },

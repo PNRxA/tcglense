@@ -1,7 +1,8 @@
 //! Printing a catalog card — the one core behind every door: the SPA's print dialog (and its
 //! preview), `POST /api/printers/{id}/print` for API keys and OAuth apps, and the MCP
-//! `print_card` tool — and a text-only slip ([`super::slips`]: a tabletop helper or a custom
-//! token, `POST /api/printers/{id}/slips` and its preview), through the same renderer. The server renders the card ([`super::render`]) and queues the raster
+//! `print_card` tool — and a slip ([`super::slips`]: a tabletop helper or a custom token, which
+//! may carry a catalog card's art; `POST /api/printers/{id}/slips` and its preview), through the
+//! same renderer. The server renders the card ([`super::render`]) and queues the raster
 //! through the same queue engine a raw upload uses ([`super::jobs::enqueue`]: the same
 //! 20-job cap, TTL and long-poll wake).
 //!
@@ -19,16 +20,26 @@ use tokio::sync::Semaphore;
 
 use super::{
     MAX_QUEUED_JOBS_PER_PRINTER,
+    art_memo::{CROPS, CropKey},
     jobs::{self, Cancel, Enqueue, JobRow, NewJob},
-    render::{self, RenderedPrint, art::ArtImage, content::card_print_plan, layout::TooLong},
-    slips::SlipSpec,
+    render::{
+        self, RenderedPrint,
+        art::ArtImage,
+        content::{ArtSource, card_print_plan},
+        layout::TooLong,
+    },
+    slips::{SlipArt, SlipSpec, art_footer},
 };
 use crate::{
+    catalog::images::CachedImage,
     devices::DeviceKind,
     entities::card,
     error::AppError,
     handlers::{
-        catalog::card_art_crop,
+        catalog::{
+            CardFaceImage, artist_stats::printed_art_credit, card_art_crop, card_art_image,
+            fetch_card_face_image,
+        },
         shared::{load_card, require_game},
     },
     state::AppState,
@@ -69,6 +80,18 @@ pub fn check_copies(copies: Option<i32>) -> Result<i32, AppError> {
         )));
     }
     Ok(copies)
+}
+
+/// `id` trimmed, when it is a plausible external card id: 1–[`MAX_CARD_ID_CHARS`] characters
+/// (`422` naming `field` otherwise).
+pub fn check_card_id<'a>(field: &str, id: &'a str) -> Result<&'a str, AppError> {
+    let id = id.trim();
+    if id.is_empty() || id.chars().count() > MAX_CARD_ID_CHARS {
+        return Err(AppError::Validation(format!(
+            "{field} must be 1 to {MAX_CARD_ID_CHARS} characters"
+        )));
+    }
+    Ok(id)
 }
 
 /// Queue a validated job on the caller's printer and wake its long poll. `404` for a
@@ -143,6 +166,29 @@ fn too_long(TooLong(rows): TooLong) -> AppError {
     ))
 }
 
+/// The art of `card`, one crop per slot, through the lazy image cache (no DB connection held).
+/// `None` where it could not be had.
+async fn fetch_art(
+    state: &AppState,
+    game: &str,
+    card: &card::Model,
+    slots: &[ArtSource],
+) -> Vec<Option<CachedImage>> {
+    let mut crops = Vec::with_capacity(slots.len());
+    for slot in slots {
+        crops.push(card_art_crop(state, game, card, slot.face).await);
+    }
+    crops
+}
+
+/// Decode fetched crops (`None` for one that doesn't). CPU work: call it on the render pool.
+fn decode_art(crops: Vec<Option<CachedImage>>) -> Vec<Option<ArtImage>> {
+    crops
+        .into_iter()
+        .map(|crop| crop.and_then(|crop| ArtImage::decode(&crop.bytes)))
+        .collect()
+}
+
 /// A card rendered for printing.
 pub struct CardRender {
     pub card: card::Model,
@@ -171,12 +217,7 @@ pub async fn render_card_for(
     card_id: &str,
 ) -> Result<CardRender, AppError> {
     require_game(game)?;
-    let card_id = card_id.trim();
-    if card_id.is_empty() || card_id.chars().count() > MAX_CARD_ID_CHARS {
-        return Err(AppError::Validation(format!(
-            "card_id must be 1 to {MAX_CARD_ID_CHARS} characters"
-        )));
-    }
+    let card_id = check_card_id("card_id", card_id)?;
     let card = load_card(state, game, card_id).await?;
     let plan = card_print_plan(&card);
     let title = plan.title.clone();
@@ -189,20 +230,10 @@ pub async fn render_card_for(
     if let Some(print) = MEMO.lock().ok().and_then(|memo| memo.get(&key).cloned()) {
         return Ok(CardRender { card, title, print });
     }
-    // The art, one crop per slot, through the lazy image cache (no DB connection held).
-    let mut bytes = Vec::with_capacity(plan.art.len());
-    for source in &plan.art {
-        bytes.push(card_art_crop(state, game, &card, source.face).await);
-    }
-    let print = on_render_pool(move || {
-        let art: Vec<Option<ArtImage>> = bytes
-            .into_iter()
-            .map(|image| image.and_then(|image| ArtImage::decode(&image.bytes)))
-            .collect();
-        render::render_card(&plan, &art)
-    })
-    .await?
-    .map_err(too_long)?;
+    let crops = fetch_art(state, game, &card, &plan.art).await;
+    let print = on_render_pool(move || render::render_card(&plan, &decode_art(crops)))
+        .await?
+        .map_err(too_long)?;
     let print = Arc::new(print);
     if print.missing_art == 0
         && let Ok(mut memo) = MEMO.lock()
@@ -241,18 +272,105 @@ pub async fn print_card_for(
     Ok(PrintedCard { job, card, print })
 }
 
-fn slip_too_long(TooLong(rows): TooLong) -> AppError {
+fn slip_too_long(TooLong(rows): TooLong, with_art: bool) -> AppError {
     AppError::Validation(format!(
         "this slip is too long to print on one strip ({rows} rows at the smallest text size; \
-         the printer takes at most {}); shorten its text",
-        super::raster::MAX_HEIGHT_DOTS
+         the printer takes at most {}); shorten its text{}",
+        super::raster::MAX_HEIGHT_DOTS,
+        if with_art {
+            " or leave out the art"
+        } else {
+            ""
+        }
     ))
+}
+
+/// The art a slip prints: whose, and where its crop comes from. Not fetched yet.
+pub(crate) struct SlipArtwork {
+    pub game: String,
+    pub card: card::Model,
+    pub image: CardFaceImage,
+}
+
+impl SlipArtwork {
+    /// Which card and printing this is, for a person: `Beast M11 #174`.
+    fn label(&self) -> ArtLabel {
+        ArtLabel {
+            card: self.card.name.clone(),
+            printing: format!(
+                "{} #{}",
+                self.card.set_code.to_uppercase(),
+                self.card.collector_number
+            ),
+        }
+    }
+
+    /// The printed footer: the crop is one picture, so only who painted that one.
+    fn footer(&self) -> String {
+        art_footer(printed_art_credit(
+            self.card.layout.as_deref(),
+            self.card.artist.as_deref(),
+            self.card.artist_ids.as_deref(),
+        ))
+    }
+}
+
+/// The card and printing a slip's art comes from, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtLabel {
+    pub card: String,
+    /// `M11 #174`: what tells one printing of the card from the next.
+    pub printing: String,
+}
+
+/// The art a slip asks for: `404` for an unknown game or card (the card print's own answer),
+/// `422` for a card that has no image to print — the art was asked for, so its absence is told
+/// rather than printed around.
+async fn slip_artwork(state: &AppState, art: &SlipArt) -> Result<SlipArtwork, AppError> {
+    require_game(&art.game)?;
+    let card = load_card(state, &art.game, &art.card_id).await?;
+    let Some(image) = card_art_image(&card) else {
+        return Err(AppError::Validation(format!(
+            "{} ({} #{}) has no art to print; choose another card or printing",
+            card.name,
+            card.set_code.to_uppercase(),
+            card.collector_number
+        )));
+    };
+    Ok(SlipArtwork {
+        game: art.game.clone(),
+        card,
+        image,
+    })
+}
+
+/// An encoded crop, and whether it is worth keeping: not one already kept, nor a stale copy.
+struct SlipCrop {
+    bytes: Arc<Vec<u8>>,
+    keep: bool,
+}
+
+/// The crop of `art`, from the memo or else the image cache (no DB connection held). `None`
+/// when it can't be had right now.
+async fn slip_crop(state: &AppState, art: &SlipArtwork, key: &CropKey) -> Option<SlipCrop> {
+    if let Some(bytes) = CROPS.get(key) {
+        return Some(SlipCrop { bytes, keep: false });
+    }
+    let image = fetch_card_face_image(state, &art.game, &art.image)
+        .await
+        .ok()?;
+    Some(SlipCrop {
+        bytes: Arc::new(image.bytes),
+        keep: !image.stale,
+    })
 }
 
 /// A slip rendered for printing.
 pub struct SlipRender {
     pub title: String,
     pub print: RenderedPrint,
+    /// Whose art was asked for (printed or not: `print.missing_art`).
+    pub art: Option<ArtLabel>,
 }
 
 impl SlipRender {
@@ -268,22 +386,72 @@ impl SlipRender {
     }
 }
 
-/// Render a validated slip exactly as it would print — no DB, no art: the text-only plan
-/// through the one renderer on the blocking pool. `422` for a slip too long for one strip
-/// (never truncated). Not memoised: a few milliseconds of CPU, nothing fetched.
-pub async fn render_slip_for(spec: &SlipSpec) -> Result<SlipRender, AppError> {
-    let plan = spec.plan();
+/// Render a validated slip exactly as it would print, through the one renderer on the blocking
+/// pool. Without art it touches no DB and fetches nothing. A custom token's art is its card's
+/// crop, looked up ([`slip_artwork`]: `404` / `422`) and then fetched; one that can't be fetched
+/// or decoded right now prints text-only, counted in `missing_art` and not credited. `422` for a
+/// slip too long for one strip (never truncated). The render isn't memoised (milliseconds of
+/// CPU); a crop that decoded and is current is ([`super::art_memo`]), so previewing a token as
+/// it is typed asks the image cache — which may be the provider itself — for it once.
+pub async fn render_slip_for(state: &AppState, spec: &SlipSpec) -> Result<SlipRender, AppError> {
+    let art = match spec.art() {
+        None => None,
+        Some(art) => Some(slip_artwork(state, art).await?),
+    };
+    render_slip(state, spec, art).await
+}
+
+/// [`render_slip_for`] once the art's card is known.
+pub(crate) async fn render_slip(
+    state: &AppState,
+    spec: &SlipSpec,
+    art: Option<SlipArtwork>,
+) -> Result<SlipRender, AppError> {
+    let mut plan = spec.plan();
     let title = plan.title.clone();
-    let print = on_render_pool(move || render::render_card(&plan, &[]))
-        .await?
-        .map_err(slip_too_long)?;
-    Ok(SlipRender { title, print })
+    let label = art.as_ref().map(SlipArtwork::label);
+    let artwork = match art {
+        None => None,
+        Some(art) => {
+            let key = CropKey {
+                game: art.game.clone(),
+                cache_key: art.image.cache_key().to_string(),
+                source_url: art.image.source_url().to_string(),
+            };
+            Some((slip_crop(state, &art, &key).await, key, art.footer()))
+        }
+    };
+    let with_art = artwork.is_some();
+    let print = on_render_pool(move || {
+        let mut slots = Vec::new();
+        if let Some((crop, key, footer)) = artwork {
+            let decoded = crop.and_then(|crop| {
+                let decoded = ArtImage::decode(&crop.bytes)?;
+                if crop.keep {
+                    CROPS.put(key, crop.bytes);
+                }
+                Some(decoded)
+            });
+            if decoded.is_some() {
+                plan.footer = footer;
+            }
+            slots.push(decoded);
+        }
+        render::render_card(&plan, &slots)
+    })
+    .await?
+    .map_err(|too_long| slip_too_long(too_long, with_art))?;
+    Ok(SlipRender {
+        title,
+        print,
+        art: label,
+    })
 }
 
 /// Print a validated slip on `printer_id`, `copies` times. The body's shape (`copies`, and
 /// the slip itself, validated by the caller) is checked first, then the printer (a foreign
-/// printer is `404` before any rendering), then the slip is rendered and queued
-/// (`card_id: None`).
+/// printer is `404` before any rendering), then the art's card, then the slip is rendered and
+/// queued (`card_id: None`, whatever art it borrows: it is not a print of that card).
 pub async fn print_slip_for(
     state: &AppState,
     user_id: i32,
@@ -293,7 +461,7 @@ pub async fn print_slip_for(
 ) -> Result<(JobRow, RenderedPrint), AppError> {
     let copies = check_copies(copies)?;
     require_printer(state, printer_id, user_id).await?;
-    let render = render_slip_for(spec).await?;
+    let render = render_slip_for(state, spec).await?;
     let job = queue(state, printer_id, user_id, render.job(copies)).await?;
     Ok((job, render.print))
 }

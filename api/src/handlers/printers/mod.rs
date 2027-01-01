@@ -10,7 +10,7 @@
 //! * [`manage`] — the user's printers: list, rename, unpair.
 //! * [`jobs`] — the user's print queue: list, enqueue a raw raster, cancel.
 //! * [`print`] — server-rendered prints: a card, its preview, the test print.
-//! * [`slips`] — server-rendered text-only slips (tabletop helpers, custom tokens): the
+//! * [`slips`] — server-rendered slips (tabletop helpers, custom tokens): the
 //!   catalog, a preview, a print.
 //!
 //! Pairing, rename and unpair are `SessionUser` and out of OpenAPI (SPA session flow); the
