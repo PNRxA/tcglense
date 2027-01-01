@@ -56,7 +56,7 @@ const MAX_CONCURRENT_RENDERS: usize = 16;
 /// the API's own requests always have the rest. SQLite's single-connection pool → 1; the
 /// default Postgres pool of 10 → 5.
 pub(crate) fn render_permits(max_connections: u32) -> usize {
-    (max_connections as usize / 2).clamp(1, MAX_CONCURRENT_RENDERS)
+    crate::db::half_pool(max_connections).min(MAX_CONCURRENT_RENDERS)
 }
 /// Upper bound on one page's catalog reads before the plain shell is served instead.
 const RENDER_TIMEOUT: Duration = Duration::from_secs(3);

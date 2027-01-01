@@ -3600,6 +3600,38 @@ interesting decisions are the ones *not* taken:
   entry when a disconnected leader's request future is dropped, waking followers to retry
   leadership), and the leader publishes the body to followers over the watch channel so they
   get it even when the Redis write fails.
+- **Those anchor queries run split by item id, a few ranges at a time (2027-01 slow-log
+  follow-up).** Each seek is tiny, but one statement runs them strictly one after another: on a
+  cold cache every held item waits for its own random index-leaf read. Opening the collection
+  page fires three such reads at once (movers, value change, value history's pre-cutoff seed),
+  and for a 1,305-card collection prod logged each at ~2.5 s (the
+  local repro below reads ~2,300 blocks for one such query).
+  `AnchorSeeks` (`handlers::collection::anchor_seeks`) runs the same query once per contiguous
+  range of held ids (~150 items a range, at most 32 ranges), up to four at once per read, and
+  concatenates the rows in range order. One semaphore in `AppState`, half the DB pool, bounds
+  every anchor query in the process, so cold collections can't take the pool from the rest of
+  the API. The three reads start a third of the way round from each other, because over the same
+  cards in the same order they would wait on the same blocks. A small holding set, or a pool
+  whose half is one connection (SQLite always), runs the original single query.
+  **Measured locally, not in production:** Postgres 16, 111k cards × 200 days (22.2M rows), a
+  1,305-card collection, 128 MB `shared_buffers`, the OS cache dropped before each run, 10 pooled
+  connections, medians of 3 runs, the SQL replayed by a script rather than the app; each query
+  read the latest and week anchors, split as 9 ranges, 4 streams per read, 5 shared permits:
+
+  | | Single query | Split |
+  |---|---|---|
+  | Three reads at once, 1 ms added per block read | 3.18 s | 0.72 s (1.01 s without the staggered start) |
+  | One read alone, 1 ms added per block read | 3.19 s | 1.00 s |
+  | Three reads at once, raw fast local disk | 0.21 s | 0.09 s |
+  | One read alone, raw fast local disk | 0.18 s | 0.07 s |
+
+  The added 1 ms is a guess at prod's disk: its ~2.5 s spread over the repro's ~2,300 reads. The gain in production itself has
+  not been measured; it depends on how well that disk serves parallel reads.
+  Rejected: a covering `(game, as_of_date, card_id)` index that would put a day's prices side by
+  side, because the prod disk has little room for another index on the largest table; and reading
+  whole-day slices as the market trends do, because value history needs every day for each held
+  card, which a slice per day doesn't serve. `fetch_bucketed_snapshots` and the daily chunked
+  fetch are not split: the seed has already warmed the same leaf pages for the daily one.
 - **The daily snapshot's cards read is left as a sequential scan — a covering index was measured
   and rejected.** Each tick, `scryfall::price_history::load_price_columns` reads *every* card's
   five price columns (`SELECT id, price_usd, price_usd_foil, price_usd_etched, price_eur, price_tix

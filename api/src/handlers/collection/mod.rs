@@ -34,6 +34,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 mod analytics_inputs;
+pub(crate) mod anchor_seeks;
 mod breakdown;
 mod buildable;
 mod export;
@@ -50,6 +51,8 @@ mod write;
 #[cfg(test)]
 mod tests;
 
+// The process-wide limit and range split for per-holding anchor queries, held in `AppState`.
+pub use anchor_seeks::AnchorSeeks;
 pub use breakdown::collection_breakdown;
 pub use buildable::{buildable_precon, buildable_precon_buy_list, buildable_precons};
 pub use export::{export_collection, export_collection_cards};

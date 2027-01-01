@@ -7,7 +7,8 @@
 //! holdings to `(item id, regular copies, foil copies)` — never the wide catalog rows — and,
 //! for the reads anchored to a capture date, find the newest snapshot across the held items
 //! of a kind. Keeping those two steps here means the three surfaces can never disagree about
-//! *which* holdings they value or *which* capture is "the latest" for a kind.
+//! *which* holdings they value or *which* capture is "the latest" for a kind. The per-holding
+//! anchor queries that follow run through [`super::anchor_seeks`].
 
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect};
 

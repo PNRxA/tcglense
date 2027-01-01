@@ -80,6 +80,12 @@ pub fn pool_max_connections(db: &sea_orm::DatabaseConnection) -> u32 {
     }
 }
 
+/// Half of a pool of `max_connections`, at least 1: the concurrency cap for a class of reads
+/// that must always leave the rest of the API its own connections.
+pub fn half_pool(max_connections: u32) -> usize {
+    (max_connections as usize / 2).max(1)
+}
+
 /// Whether `url` selects the Postgres backend (matches sea-orm's own prefixing).
 fn is_postgres_url(url: &str) -> bool {
     url.starts_with("postgres://") || url.starts_with("postgresql://")

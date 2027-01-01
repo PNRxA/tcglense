@@ -21,7 +21,8 @@
 //! across all of *its* history rather than excluded by an older item's. Every anchor is a
 //! per-item `LIMIT 1` point-seek ([`SnapshotSeek`]) — two tiny index descents per held item
 //! (three for all-time, whose `first_priced` walk is the movers' honest non-point-seek too),
-//! never a scan of anyone's whole history.
+//! never a scan of anyone's whole history; a large collection's are split by item id and run a
+//! few ranges at a time ([`super::anchor_seeks`]).
 //!
 //! The fold is deliberately conservative about what counts as movement. A finish contributes
 //! to `value_usd` whenever its newest snapshot prices it (that snapshot is at or before `as_of`
@@ -59,6 +60,7 @@ use crate::state::AppState;
 use super::analytics_inputs::{
     HistoryTable, HoldingRow, latest_snapshot_date, load_card_holdings, load_product_holdings,
 };
+use super::anchor_seeks::AnchorRead;
 use super::price_movements::{SnapshotSeek, WindowTargets, decode_snapshot, null_snapshot};
 use crate::handlers::shared::price_window::MoverWindowSel;
 
@@ -262,7 +264,7 @@ async fn value_change_payload(
             // newest snapshot (the `as_of` value) plus the window's baseline — the newest at
             // or before the target day, or each finish's first priced row for all-time (the
             // unused columns are literal NULLs, never evaluated).
-            let rows = CollectionItem::find()
+            let query = CollectionItem::find()
                 .select_only()
                 .column_as(collection_item::Column::CardId, "item_id")
                 .expr_as(seek.latest(), "latest")
@@ -270,9 +272,16 @@ async fn value_change_payload(
                 .expr_as(anchors.first_usd, "first_usd")
                 .expr_as(anchors.first_foil, "first_foil")
                 .filter(collection_item::Column::UserId.eq(user.id))
-                .filter(collection_item::Column::Game.eq(game.as_str()))
-                .into_model::<AnchorSnapshots>()
-                .all(&state.db)
+                .filter(collection_item::Column::Game.eq(game.as_str()));
+            let rows: Vec<AnchorSnapshots> = state
+                .anchor_seeks
+                .fetch(
+                    &state.db,
+                    AnchorRead::ValueChange,
+                    query,
+                    collection_item::Column::CardId,
+                    &card_holdings,
+                )
                 .await?;
             fold_value_change(&card_holdings, &decode_anchors(rows, window)?, latest)
         }
@@ -301,7 +310,7 @@ async fn value_change_payload(
                 product_price_history::Column::PriceUsd,
                 product_price_history::Column::PriceUsdFoil,
             )?;
-            let rows = CollectionProductItem::find()
+            let query = CollectionProductItem::find()
                 .select_only()
                 .column_as(collection_product_item::Column::ProductId, "item_id")
                 .expr_as(seek.latest(), "latest")
@@ -309,9 +318,16 @@ async fn value_change_payload(
                 .expr_as(anchors.first_usd, "first_usd")
                 .expr_as(anchors.first_foil, "first_foil")
                 .filter(collection_product_item::Column::UserId.eq(user.id))
-                .filter(collection_product_item::Column::Game.eq(game.as_str()))
-                .into_model::<AnchorSnapshots>()
-                .all(&state.db)
+                .filter(collection_product_item::Column::Game.eq(game.as_str()));
+            let rows: Vec<AnchorSnapshots> = state
+                .anchor_seeks
+                .fetch(
+                    &state.db,
+                    AnchorRead::ValueChange,
+                    query,
+                    collection_product_item::Column::ProductId,
+                    &product_holdings,
+                )
                 .await?;
             fold_value_change(&product_holdings, &decode_anchors(rows, window)?, latest)
         }
