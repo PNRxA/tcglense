@@ -48,6 +48,7 @@ use crate::state::AppState;
 use super::analytics_inputs::{
     HoldingRow, PRICE_ID_CHUNK, load_card_holdings, load_product_holdings,
 };
+use super::anchor_seeks::AnchorRead;
 use super::price_movements::{SnapshotSeek, decode_snapshot};
 
 /// One held item's last captured snapshot before an explicit range cutoff. It seeds the
@@ -196,9 +197,11 @@ async fn value_history_payload(
     // snapshot **strictly before** the cutoff (so the window's first day carries a real price
     // instead of blanking). This is one correlated `LIMIT 1` point-seek per held card, driven
     // from the holdings table and riding the `m…031` covering index — no id chunking needed
-    // (it binds only `game` + the cutoff, not the id list). A held card with no pre-cutoff row
-    // yields a NULL snapshot, skipped. Each seeded anchor predates every windowed row below, so
-    // pushing them all first keeps each card's cells ascending by date for the fold.
+    // (it binds only `game` + the cutoff, not the id list), though a large collection's seeks
+    // are split into id ranges that run a few at a time (`anchor_seeks`). A held card
+    // with no pre-cutoff row yields a NULL snapshot, skipped. Each seeded anchor predates every
+    // windowed row below, so pushing them all first keeps each card's cells ascending by date
+    // for the fold.
     if let Some(cutoff) = &cutoff {
         let seek = SnapshotSeek::new(
             CardPriceHistory,
@@ -210,14 +213,21 @@ async fn value_history_payload(
             (collection_item::Entity, collection_item::Column::CardId),
             &game,
         );
-        let anchors = CollectionItem::find()
+        let query = CollectionItem::find()
             .select_only()
             .column_as(collection_item::Column::CardId, "item_id")
             .expr_as(seek.before(cutoff.as_str()), "snapshot")
             .filter(collection_item::Column::UserId.eq(user.id))
-            .filter(collection_item::Column::Game.eq(game.as_str()))
-            .into_model::<CutoffAnchor>()
-            .all(&state.db)
+            .filter(collection_item::Column::Game.eq(game.as_str()));
+        let anchors: Vec<CutoffAnchor> = state
+            .anchor_seeks
+            .fetch(
+                &state.db,
+                AnchorRead::ValueHistory,
+                query,
+                collection_item::Column::CardId,
+                &card_holdings,
+            )
             .await?;
         for anchor in anchors {
             let Some(snapshot) = anchor.snapshot else {
@@ -327,14 +337,21 @@ async fn value_history_payload(
             ),
             &game,
         );
-        let anchors = CollectionProductItem::find()
+        let query = CollectionProductItem::find()
             .select_only()
             .column_as(collection_product_item::Column::ProductId, "item_id")
             .expr_as(seek.before(cutoff.as_str()), "snapshot")
             .filter(collection_product_item::Column::UserId.eq(user.id))
-            .filter(collection_product_item::Column::Game.eq(game.as_str()))
-            .into_model::<CutoffAnchor>()
-            .all(&state.db)
+            .filter(collection_product_item::Column::Game.eq(game.as_str()));
+        let anchors: Vec<CutoffAnchor> = state
+            .anchor_seeks
+            .fetch(
+                &state.db,
+                AnchorRead::ValueHistory,
+                query,
+                collection_product_item::Column::ProductId,
+                &product_holdings,
+            )
             .await?;
         for anchor in anchors {
             let Some(snapshot) = anchor.snapshot else {

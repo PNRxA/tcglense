@@ -1523,7 +1523,12 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `UserRoute::from_path`'s analytics class (and, if the MCP `get_holdings_analysis` exposes it,
   read the cached body through a `*_body` core and charge `rate::HOLDINGS_ANALYSIS`), starting from the shared preamble in
   `collection/analytics_inputs.rs` (the holdings reduction + a kind's newest snapshot date,
-  so the three surfaces can never disagree about which capture is "the latest") — except "What
+  so the three surfaces can never disagree about which capture is "the latest"), and running any
+  per-holding anchor seek through `AppState::anchor_seeks` (`collection/anchor_seeks.rs`:
+  `AnchorSeeks::fetch` splits the query by held item id, runs a few ranges at once under the one
+  process-wide limit of half the DB pool, and starts each `AnchorRead` at a different range) —
+  never straight on `state.db`, which is serial on a cold cache and outside that limit; its fold
+  must not depend on row order across items — except "What
   can I build" (below): its three reads start from `decks::collection_supply` (the needed
   list's supply, not a holdings total), and only its ranking is cached — the detail and buy list
   are bounded one-precon reads computed per request — the SPA

@@ -3001,3 +3001,18 @@ async fn binder_arrange_moves_rows_in_place_on_pg() {
 
     db.teardown().await;
 }
+
+/// The collection analytics reads answer the same whether their anchor queries run whole or
+/// split by item id over several connections, on live Postgres.
+#[tokio::test]
+#[ignore = "requires a live Postgres; set TCGLENSE_TEST_POSTGRES_URL, run with --ignored"]
+async fn split_anchor_seeks_match_the_single_queries_on_pg() {
+    let Some(base) = test_pg_url() else {
+        return;
+    };
+    let db = PgTestDb::create(&base).await;
+    let wide = db.wide_pool(8).await;
+    crate::handlers::collection::anchor_seeks::tests::assert_split_matches_single(&wide).await;
+    wide.close().await.expect("close wide pool");
+    db.teardown().await;
+}

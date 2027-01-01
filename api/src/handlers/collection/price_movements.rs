@@ -40,7 +40,9 @@
 //! wanted end. That is one tiny index descent per held item per anchor — never a scan of
 //! every history row of every held card — and it stays fast on the churned Postgres
 //! visibility map the daily capture leaves behind (the "tiny point-seek" shape
-//! `docs/tradeoffs.md` endorses over a full-scan aggregate).
+//! `docs/tradeoffs.md` endorses over a full-scan aggregate). On a large collection the query
+//! is split by held item id and its ranges run a few at a time ([`super::anchor_seeks`]), since
+//! the descents of one statement wait for each other on a cold cache.
 //!
 //! By default every window is computed and returned together, so the UI's window selector and
 //! Singles / Sealed switch are pure client-side toggles. The SPA instead passes
@@ -89,6 +91,7 @@ use crate::state::AppState;
 use super::analytics_inputs::{
     HistoryTable, HoldingRow, latest_snapshot_date, load_card_holdings, load_product_holdings,
 };
+use super::anchor_seeks::AnchorRead;
 
 /// How many movers to return per direction, per window.
 const TOP_N: usize = 5;
@@ -480,7 +483,7 @@ async fn movers_payload(
             (collection_item::Entity, collection_item::Column::CardId),
             &game,
         );
-        let rows = CollectionItem::find()
+        let query = CollectionItem::find()
             .select_only()
             .column_as(collection_item::Column::CardId, "item_id")
             .expr_as(seek.latest(), "latest")
@@ -509,9 +512,16 @@ async fn movers_payload(
                 "first_foil",
             )
             .filter(collection_item::Column::UserId.eq(user.id))
-            .filter(collection_item::Column::Game.eq(game.as_str()))
-            .into_model::<PriceAnchorSnapshots>()
-            .all(&state.db)
+            .filter(collection_item::Column::Game.eq(game.as_str()));
+        let rows: Vec<PriceAnchorSnapshots> = state
+            .anchor_seeks
+            .fetch(
+                &state.db,
+                AnchorRead::Movers,
+                query,
+                collection_item::Column::CardId,
+                &card_holdings,
+            )
             .await?;
         for anchors in rows {
             if anchors.latest.is_none() {
@@ -536,7 +546,7 @@ async fn movers_payload(
             ),
             &game,
         );
-        let rows = CollectionProductItem::find()
+        let query = CollectionProductItem::find()
             .select_only()
             .column_as(collection_product_item::Column::ProductId, "item_id")
             .expr_as(seek.latest(), "latest")
@@ -565,9 +575,16 @@ async fn movers_payload(
                 "first_foil",
             )
             .filter(collection_product_item::Column::UserId.eq(user.id))
-            .filter(collection_product_item::Column::Game.eq(game.as_str()))
-            .into_model::<PriceAnchorSnapshots>()
-            .all(&state.db)
+            .filter(collection_product_item::Column::Game.eq(game.as_str()));
+        let rows: Vec<PriceAnchorSnapshots> = state
+            .anchor_seeks
+            .fetch(
+                &state.db,
+                AnchorRead::Movers,
+                query,
+                collection_product_item::Column::ProductId,
+                &product_holdings,
+            )
             .await?;
         for anchors in rows {
             if anchors.latest.is_none() {
@@ -642,8 +659,15 @@ async fn movers_payload(
     {
         let fallback_target = previous_day(&fallback_latest)?;
         if fallback_latest != targets.day {
-            append_card_baselines(&state, &game, user.id, &fallback_target, &mut card_prices)
-                .await?;
+            append_card_baselines(
+                &state,
+                &game,
+                user.id,
+                &card_holdings,
+                &fallback_target,
+                &mut card_prices,
+            )
+            .await?;
         }
         let retried = window_movers(
             &card_holdings,
@@ -671,6 +695,7 @@ async fn movers_payload(
                 &state,
                 &game,
                 user.id,
+                &product_holdings,
                 &fallback_target,
                 &mut product_prices,
             )
@@ -839,9 +864,9 @@ fn raw_window_empty(window: &RawWindow) -> bool {
 }
 
 /// One fallback-baseline snapshot per item, shaped by the same compact point-seek used by
-/// the main all-window query. Only a capture gap needs this — a daily feed's fallback
-/// baseline is the `prev_day` anchor, which the main query already carries. `snapshot` is
-/// `None` for a held item with no captured row at or before the fallback target.
+/// the main all-window query (and split the same way). Only a capture gap needs this — a daily
+/// feed's fallback baseline is the `prev_day` anchor, which the main query already carries.
+/// `snapshot` is `None` for a held item with no captured row at or before the fallback target.
 #[derive(FromQueryResult)]
 struct FallbackSnapshot {
     item_id: i32,
@@ -852,6 +877,7 @@ async fn append_card_baselines(
     state: &AppState,
     game: &str,
     user_id: i32,
+    holdings: &[HoldingRow],
     target: &str,
     prices: &mut HashMap<i32, Vec<PriceCell>>,
 ) -> Result<(), AppError> {
@@ -865,14 +891,21 @@ async fn append_card_baselines(
         (collection_item::Entity, collection_item::Column::CardId),
         game,
     );
-    let rows = CollectionItem::find()
+    let query = CollectionItem::find()
         .select_only()
         .column_as(collection_item::Column::CardId, "item_id")
         .expr_as(seek.at_or_before(target), "snapshot")
         .filter(collection_item::Column::UserId.eq(user_id))
-        .filter(collection_item::Column::Game.eq(game))
-        .into_model::<FallbackSnapshot>()
-        .all(&state.db)
+        .filter(collection_item::Column::Game.eq(game));
+    let rows: Vec<FallbackSnapshot> = state
+        .anchor_seeks
+        .fetch(
+            &state.db,
+            AnchorRead::Movers,
+            query,
+            collection_item::Column::CardId,
+            holdings,
+        )
         .await?;
     append_fallback_snapshots(rows, prices)?;
     Ok(())
@@ -882,6 +915,7 @@ async fn append_product_baselines(
     state: &AppState,
     game: &str,
     user_id: i32,
+    holdings: &[HoldingRow],
     target: &str,
     prices: &mut HashMap<i32, Vec<PriceCell>>,
 ) -> Result<(), AppError> {
@@ -898,14 +932,21 @@ async fn append_product_baselines(
         ),
         game,
     );
-    let rows = CollectionProductItem::find()
+    let query = CollectionProductItem::find()
         .select_only()
         .column_as(collection_product_item::Column::ProductId, "item_id")
         .expr_as(seek.at_or_before(target), "snapshot")
         .filter(collection_product_item::Column::UserId.eq(user_id))
-        .filter(collection_product_item::Column::Game.eq(game))
-        .into_model::<FallbackSnapshot>()
-        .all(&state.db)
+        .filter(collection_product_item::Column::Game.eq(game));
+    let rows: Vec<FallbackSnapshot> = state
+        .anchor_seeks
+        .fetch(
+            &state.db,
+            AnchorRead::Movers,
+            query,
+            collection_product_item::Column::ProductId,
+            holdings,
+        )
         .await?;
     append_fallback_snapshots(rows, prices)?;
     Ok(())

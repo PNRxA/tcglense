@@ -20,7 +20,7 @@ use crate::handlers::catalog::commander_stats::CommanderStatsCache;
 use crate::handlers::catalog::product_index_cache::ProductCardIndexCache;
 use crate::handlers::catalog::reprints::ReprintStatsCache;
 use crate::handlers::catalog::trends::MarketTrendsCache;
-use crate::handlers::collection::PreconCatalogCache;
+use crate::handlers::collection::{AnchorSeeks, PreconCatalogCache};
 use crate::handlers::precons::stats::PreconStatsCache;
 use crate::handlers::spa::SpaDocuments;
 use crate::handlers::tools::play::registry::PlayRegistry;
@@ -78,6 +78,9 @@ pub struct AppState {
     /// (value-history / movers) — Redis-backed when configured, else in-process;
     /// see [`crate::analytics_cache::AnalyticsCache`].
     pub analytics_cache: Arc<AnalyticsCache>,
+    /// Runs the collection analytics reads' per-holding anchor queries, split by item id, and
+    /// bounds them all at half the DB pool. See `crate::handlers::collection::anchor_seeks`.
+    pub anchor_seeks: Arc<AnchorSeeks>,
     /// Process-local memo for a sealed product's folded card index, with single-flight
     /// coalescing — `/products/{id}/cards` and `/products/{id}/cards/sections` build the
     /// same index from the same rows and the SPA calls them together, so without this a
@@ -233,7 +236,8 @@ impl AppState {
             .transpose()
             .map_err(AppError::Internal)?
             .map(Arc::new);
-        let spa = SpaDocuments::from_config(&config, crate::db::pool_max_connections(&db));
+        let pool_size = crate::db::pool_max_connections(&db);
+        let spa = SpaDocuments::from_config(&config, pool_size);
         let config_ref = Arc::new(config);
         Ok(Self {
             db,
@@ -249,6 +253,7 @@ impl AppState {
             rate_limiters,
             user_rate_limiters,
             analytics_cache,
+            anchor_seeks: Arc::new(AnchorSeeks::new(pool_size)),
             product_card_index: Arc::new(ProductCardIndexCache::default()),
             precon_catalog: Arc::new(PreconCatalogCache::default()),
             market_trends: Arc::new(MarketTrendsCache::default()),
