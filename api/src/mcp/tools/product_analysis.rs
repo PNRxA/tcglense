@@ -179,6 +179,8 @@ pub struct PackEvOut {
     /// 0–1: the share of expected picks that fall on a priced card (the rest count as $0).
     pub priced_share: f64,
     pub slots: Vec<SlotOut>,
+    /// One in N of these is an all-rare God Pack, on average; `null` = it has none.
+    pub god_pack_one_in: Option<f64>,
     /// The pack's biggest expected contributors (per pack).
     pub top: Vec<OddsOut>,
 }
@@ -236,6 +238,8 @@ pub struct OpenedPackOut {
     pub set_code: String,
     pub booster_code: String,
     pub name: Option<String>,
+    /// This pack rolled the booster's God Pack.
+    pub god_pack: bool,
     /// The cards this simulated pack dealt, slot by slot.
     pub cards: Vec<OpenedCardOut>,
     pub value_usd: String,
@@ -404,6 +408,7 @@ pub async fn run(
                                     priced_share: slot.priced_share,
                                 })
                                 .collect(),
+                            god_pack_one_in: pack.god_pack_one_in,
                             top: pack.top.into_iter().take(MAX_TOP).map(odds).collect(),
                         })
                         .collect(),
@@ -426,6 +431,7 @@ pub async fn run(
                         set_code: pack.set_code,
                         booster_code: pack.booster_code,
                         name: pack.name,
+                        god_pack: pack.god_pack,
                         cards: pack
                             .cards
                             .into_iter()

@@ -11,8 +11,10 @@ import {
   cardsPerPackLabel,
   evVersusPrice,
   expectedValueHeading,
+  godPackOddsLabel,
   oddsLabel,
   pricedShareLabel,
+  sheetLabel,
 } from '@/lib/productCounts'
 
 // What an average copy of this sealed product is worth at today's prices (issue #682),
@@ -75,8 +77,10 @@ const contributors = computed(() => ev.value?.top.slice(0, TOP_CONTRIBUTORS) ?? 
 const { hrefFor, onActivate, warm } = useDetailModalLink()
 
 /** Picks are an expectation over the pack's variants, so a slot that isn't a whole number
- * keeps its decimals rather than rounding to a count it never deals. */
+ * keeps its decimals rather than rounding to a count it never deals. A God Pack's sheets are
+ * drawn so rarely that two decimals would read as never. */
 function picksLabel(picks: number): string {
+  if (picks > 0 && picks < 0.01) return '<0.01'
   return Number.isInteger(picks) ? String(picks) : picks.toFixed(2)
 }
 </script>
@@ -150,11 +154,18 @@ function picksLabel(picks: number): string {
             <span class="text-foreground font-semibold tabular-nums">{{
               money.formatUsd(pack.ev_usd)
             }}</span>
-            per pack, on average · {{ cardsPerPackLabel(pack.cards_per_pack) }}
+            per pack, on average ·
+            {{ cardsPerPackLabel(pack.cards_per_pack, pack.god_pack_one_in) }}
             <template v-if="pack.priced_share < 1">
               · {{ pricedShareLabel(pack.priced_share) }}
             </template>
           </span>
+          <span
+            v-if="godPackOddsLabel(pack.god_pack_one_in)"
+            data-testid="god-pack-odds"
+            class="text-muted-foreground basis-full text-xs"
+            >{{ godPackOddsLabel(pack.god_pack_one_in) }}</span
+          >
         </li>
       </ul>
 
@@ -194,7 +205,7 @@ function picksLabel(picks: number): string {
               <tbody>
                 <tr v-for="slot in pack.slots" :key="slot.sheet" class="border-t">
                   <td class="py-1 pr-3">
-                    <span class="align-middle">{{ slot.sheet }}</span>
+                    <span class="align-middle">{{ sheetLabel(slot.sheet) }}</span>
                     <span
                       v-if="slot.foil"
                       class="bg-foil/15 text-foil ml-1.5 rounded px-1 py-0.5 align-middle text-[0.65rem] font-semibold tracking-wide uppercase"

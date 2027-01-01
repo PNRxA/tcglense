@@ -1810,8 +1810,9 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   may be worded as contents or as a promise, and `productCounts.ts` words both:
   `expectedValueHeading` ("per pack" vs "per copy", always "on average"), `cardsPerPackLabel`
   (a fractional expectation printed as the range it really is — `14–15 cards per pack` — never
-  a fake decimal), `oddsLabel` ("1 in 24 packs"; "most packs" under 1.5, where a ratio stops
-  informing), `boosterLabel`, `evVersusPrice` / `openingVersusPrice` (a *share of* today's
+  a fake decimal — except that a sliver its God Pack explains reads `usually 14 cards per
+  pack`), `oddsLabel` ("1 in 24 packs"; "most packs" under 1.5, where a ratio stops
+  informing), `godPackOddsLabel` ("about 1 in 1,000 packs, on average"), `boosterLabel`, `evVersusPrice` / `openingVersusPrice` (a *share of* today's
   price, never a gain), `openingSummary` (past tense, singular to this run). Its spec pins that
   no such string reads as containment and that every money figure keeps its qualifier, and each
   response's server-authored `caveats` are meant to be **shown**.
@@ -1847,7 +1848,7 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   (which boosters one copy of a product opens, and how many) — so a row id is not stable and
   never reaches the wire, and a change to how the walk flattens a quantity, keeps a variant or
   weights a sheet needs a `DERIVATION_VERSION` bump like a precon slug does (the sync is
-  otherwise ETag-gated, so a pure code change takes effect no other way). Nine couplings.
+  otherwise ETag-gated, so a pure code change takes effect no other way). Ten couplings.
   `booster_sheets.total_weight` counts **every** parsed card, *including* the ones our catalog
   couldn't resolve — that gap is the read's `priced_share` and a caveat, never re-normalised
   away, because re-normalising over what survived would silently inflate every remaining card's
@@ -1872,7 +1873,16 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   `/ev` is CDN-cacheable and answers `{ data: null }`, **not** `404`, for a product with no
   booster data — a commander deck, a randomised `variable` pack, anything MTGJSON doesn't
   describe: nothing to say is not a failure, and an error on every such product is worse than a
-  hidden panel.
+  hidden panel. Tenth, a **God Pack** is a pack variant flagged `god_pack`, added only by
+  `mtgjson/god_packs.rs` and only to the `(set, booster code)` pairs its table names with a cited
+  source: its odds are **exactly** the published 1 in N (the other weights × `N - 1`), it goes
+  **last**, its sheets come from that configuration's own ordinary sheets at their relative odds
+  (never an even spread, which would deal a headliner like any rare), a variant upstream already
+  models is flagged instead of duplicated, and a pack that can't be built whole adds nothing. Every
+  other configuration must come out byte-identical, because the seeded roll stream is a wire
+  contract; adding or changing an entry bumps `DERIVATION_VERSION`. It is worded as an average
+  ("about 1 in 1,000"), never as something a product holds, and a derived one always carries the
+  caveat that the odds inside it aren't published.
 
 ## Decks
 

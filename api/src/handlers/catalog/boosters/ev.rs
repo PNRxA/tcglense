@@ -29,7 +29,7 @@ use crate::entities::booster_sheet::UNRESOLVED_CARD_ID;
 
 use super::{
     CardIndex, CardResponses, PackCardOdds, PackEv, ProductEv, ResolvedConfig, ResolvedPack,
-    ResolvedSheet, SlotEv, any_balance_colors, percent, unaccounted_sheets, usd,
+    ResolvedSheet, SlotEv, any_balance_colors, god_pack_caveat, percent, unaccounted_sheets, usd,
 };
 
 /// Biggest contributors kept per slot before the pack- and product-level lists are cut down
@@ -145,6 +145,7 @@ struct PackPlan {
     ev_usd: String,
     priced_share: f64,
     slots: Vec<SlotPlan>,
+    god_pack_one_in: Option<f64>,
     top: Vec<PlannedOdds>,
 }
 
@@ -210,6 +211,7 @@ impl EvPlan {
                                 .collect(),
                         })
                         .collect(),
+                    god_pack_one_in: pack.god_pack_one_in,
                     top: pack
                         .top
                         .into_iter()
@@ -544,6 +546,7 @@ pub(super) fn evaluate(packs: &[ResolvedPack], index: &CardIndex) -> EvPlan {
             ev_usd: usd(ev_cents),
             priced_share,
             slots,
+            god_pack_one_in: pack.config.god_pack_one_in(),
             top,
         });
 
@@ -589,6 +592,7 @@ fn caveats(packs: &[ResolvedPack], any_unpriced: bool, copy_priced_share: f64) -
          pack is worth this."
             .to_string(),
     ];
+    out.extend(god_pack_caveat(packs));
 
     // The with-replacement approximation only needs saying where a sheet is actually drawn
     // without replacement: a fixed sheet isn't drawn at all, and one that allows duplicates
@@ -682,6 +686,41 @@ mod tests {
             ],
         );
         (vec![pack(3, config)], index(&prices))
+    }
+
+    /// The God Pack is one more variant: its odds are quoted, its cards are in the value, and
+    /// the caveat names it. A booster without one says nothing at all.
+    #[test]
+    fn a_god_pack_is_quoted_and_already_in_the_value() {
+        let (mut packs, index) = fixture();
+        let plain = evaluate_wire(&packs, &index);
+        assert_eq!(plain.packs[0].god_pack_one_in, None);
+        assert!(!plain.caveats.iter().any(|c| c.contains("God Pack")));
+
+        // The fixture's W = 4 becomes 4 x 999, plus 4: one pack in a thousand.
+        let booster = &mut packs[0].config;
+        for variant in &mut booster.variants {
+            variant.weight *= 999;
+        }
+        booster
+            .variants
+            .push(god_variant(4, &[("godPackRareMythic", 1)]));
+        booster.total_weight = 4_000;
+        booster
+            .sheets
+            .push(sheet("godPackRareMythic", false, 1, &[(4, 1)]));
+
+        let ev = evaluate_wire(&packs, &index);
+        assert_eq!(ev.packs[0].god_pack_one_in, Some(1_000.0));
+        // 0.999 x 1170c + 0.001 x 2000c = 1170.83c.
+        assert_eq!(ev.packs[0].ev_usd, "11.71");
+        assert!(
+            ev.caveats
+                .iter()
+                .any(|c| c.contains("about 1 in 1,000 for Play Booster, on average")),
+            "{:?}",
+            ev.caveats
+        );
     }
 
     #[test]

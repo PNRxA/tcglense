@@ -42,6 +42,11 @@ priced_share: number,
  */
 slots: Array<SlotEv>, 
 /**
+ * "One in N of these is a God Pack" (an all-rare pack), on average; `null` when the
+ * booster has none. Its slots and its value are already in the figures above.
+ */
+god_pack_one_in: number | null, 
+/**
  * The pack's biggest expected contributors (at most 10), by `contribution_usd` desc.
  */
 top: Array<PackCardOdds>, };

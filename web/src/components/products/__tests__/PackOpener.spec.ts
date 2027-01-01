@@ -61,7 +61,7 @@ vi.mock('@/composables/useProducts', async () => {
 const card = (id: string, name: string): Card =>
   ({ id, name, has_image: false, prices: { usd: null } }) as unknown as Card
 
-const packEv = (quantity: number): PackEv =>
+const packEv = (quantity: number, overrides: Partial<PackEv> = {}): PackEv =>
   ({
     set_code: 'blb',
     booster_code: 'play',
@@ -70,8 +70,10 @@ const packEv = (quantity: number): PackEv =>
     cards_per_pack: 14,
     ev_usd: '5.00',
     priced_share: 1,
+    god_pack_one_in: null,
     slots: [],
     top: [],
+    ...overrides,
   }) as PackEv
 
 const productEv = (quantity = 1): ProductEv => ({
@@ -86,6 +88,7 @@ const openedPack = (overrides: Partial<OpenedPack> = {}): OpenedPack => ({
   booster_code: 'play',
   name: 'Play Booster',
   variant: 0,
+  god_pack: false,
   cards: [
     {
       card: card('sf-1', 'Sheoldred, the Apocalypse'),
@@ -223,6 +226,43 @@ describe('PackOpener', () => {
     expect(wrapper.text()).toContain('This run is one roll of the dice')
     expect(wrapper.text()).toContain('1 of the 2 cards dealt had no market price')
     expect(wrapper.text()).toContain('of what one copy costs')
+  })
+
+  it('shows the God Pack odds beside the opener, only when a booster has them', async () => {
+    const ev = { ...productEv(), packs: [packEv(1, { god_pack_one_in: 1000 })] }
+    const { wrapper } = await mountOpener({ ev })
+    // Before anything is opened: the odds are about the booster, not about a run.
+    expect(wrapper.get('[data-testid="god-pack-odds"]').text()).toBe(
+      'God Pack: about 1 in 1,000 packs, on average',
+    )
+
+    const { wrapper: none } = await mountOpener()
+    expect(none.find('[data-testid="god-pack-odds"]').exists()).toBe(false)
+  })
+
+  it('badges only the pack that rolled the God Pack, and says so in the announced summary', async () => {
+    const { wrapper } = await mountOpener({
+      path: '/sealed/mtg/900002?pack=12345&copies=3',
+      opening: opening({
+        copies: 3,
+        packs: [openedPack(), openedPack({ god_pack: true }), openedPack()],
+      }),
+    })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="god-pack-badge"]')).toHaveLength(1)
+    const headings = wrapper.findAll('h3').filter((h) => /^Pack \d/.test(h.text()))
+    // In the heading's own text, so it is read out with the pack it marks.
+    expect(headings.map((h) => h.text().includes('God Pack'))).toEqual([false, true, false])
+    expect(wrapper.get('[aria-live="polite"]').text()).toContain(
+      '1 of the 3 packs in this run rolled a God Pack',
+    )
+  })
+
+  it('shows no badge on an ordinary run', async () => {
+    const { wrapper } = await mountOpener({ path: '/sealed/mtg/900002?pack=12345' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Sheoldred')
+    expect(wrapper.text()).not.toContain('God Pack')
   })
 
   it('rolls a new seed for "Open another"', async () => {
@@ -370,7 +410,9 @@ describe('PackOpener', () => {
   })
 
   it('adopts the destination product’s own seed on that step', async () => {
-    const { wrapper, router } = await mountOpener({ path: '/sealed/mtg/900002?pack=4242&copies=2' })
+    const { wrapper, router } = await mountOpener({
+      path: '/sealed/mtg/900002?pack=4242&copies=2',
+    })
     await router.replace({ path: '/sealed/mtg/900003', query: { pack: '77', copies: '4' } })
     await wrapper.setProps({ id: '900003' })
     await flushPromises()

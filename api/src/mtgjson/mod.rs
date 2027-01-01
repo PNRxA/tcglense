@@ -45,7 +45,8 @@
 //! and [`ingest::boosters`] rebuilds the `booster_configs` / `booster_sheets` /
 //! `sealed_packs` tables behind a sealed product's expected value and its pack opener
 //! (issue #682). Same fetch, same parse, same [`model::Indexes`] as the other three passes;
-//! only configurations a catalog product actually opens are stored.
+//! only configurations a catalog product actually opens are stored. [`god_packs`] adds the
+//! published odds of an all-rare God Pack to the sets that have one and upstream doesn't.
 //!
 //! Secret Lair Drop (`SLD`) products are the same gap with a twist: a drop's real contents
 //! is the *cards in that drop*, which the app already tracks ([`crate::scryfall::drops`]),
@@ -65,6 +66,7 @@ pub mod boosters;
 pub mod client;
 mod error;
 mod fallback;
+pub(crate) mod god_packs;
 pub mod ingest;
 pub mod model;
 mod precon_overlay;

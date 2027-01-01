@@ -94,6 +94,7 @@ fn variant(weight: u64, slots: &[(&str, u32)]) -> RawVariant {
             .iter()
             .map(|(sheet, count)| ((*sheet).to_string(), *count))
             .collect(),
+        god_pack: false,
     }
 }
 

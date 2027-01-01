@@ -49,11 +49,15 @@ async fn seed_card(db: &DatabaseConnection, external_id: &str, usd: Option<&str>
 }
 
 async fn insert_config(db: &DatabaseConnection, variants: &[Variant]) -> i32 {
+    insert_config_as(db, "play", variants).await
+}
+
+async fn insert_config_as(db: &DatabaseConnection, code: &str, variants: &[Variant]) -> i32 {
     let now = Utc::now();
     booster_config::ActiveModel {
         game: Set("mtg".to_string()),
         set_code: Set("tst".to_string()),
-        code: Set("play".to_string()),
+        code: Set(code.to_string()),
         name: Set(Some("Play Booster".to_string())),
         total_weight: Set(variants.iter().map(|v| v.weight as i64).sum()),
         variants: Set(encode_variants(variants)),
@@ -160,6 +164,7 @@ async fn seed_boosters(app: &TestApp) {
             Variant {
                 weight: 3,
                 slots: vec![("common".to_string(), 3), ("rare".to_string(), 1)],
+                god_pack: false,
             },
             Variant {
                 weight: 1,
@@ -168,6 +173,7 @@ async fn seed_boosters(app: &TestApp) {
                     ("rare".to_string(), 1),
                     ("land".to_string(), 1),
                 ],
+                god_pack: false,
             },
         ],
     )
@@ -519,4 +525,60 @@ async fn the_opening_bounds_are_422s() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// A booster with a God Pack states how often on both reads, flags the packs that rolled it,
+/// and a booster without one says `null` / `false` rather than omitting either field.
+#[tokio::test]
+async fn a_god_pack_is_on_both_reads() {
+    let app = test_app().await;
+    seed_boosters(&app).await;
+    let db = &app.state.db;
+    const GOD: &str = "910009";
+    insert_product(db, GOD, "Test God Pack", "tst", "play_pack", None).await;
+    let rare = seed_card(db, "bst-g1", Some("10.00")).await;
+    // One in one, so the roll is certain: the odds themselves are pinned at ingest.
+    let config = insert_config_as(
+        db,
+        "collector",
+        &[Variant {
+            weight: 1,
+            slots: vec![("godPackRareMythic".to_string(), 1)],
+            god_pack: true,
+        }],
+    )
+    .await;
+    insert_sheet(db, config, "godPackRareMythic", false, 1, &[(rare, 1)]).await;
+    insert_pack(db, product_id(db, GOD).await, config, 1).await;
+
+    let (status, _, ev) = send(&app, get(&format!("/api/games/mtg/products/{GOD}/ev"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ev["data"]["packs"][0]["god_pack_one_in"], 1.0);
+    let (status, _, run) = send(
+        &app,
+        get(&format!("/api/games/mtg/products/{GOD}/open?seed=1")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(run["packs"][0]["god_pack"], true);
+    for caveats in [&ev["data"]["caveats"], &run["caveats"]] {
+        assert!(
+            caveats
+                .as_array()
+                .expect("caveats")
+                .iter()
+                .any(|c| c.as_str().unwrap_or_default().contains("God Pack")),
+            "{caveats:?}"
+        );
+    }
+
+    let (_, _, ev) = send(&app, get(&format!("/api/games/mtg/products/{PACK}/ev"))).await;
+    let pack = ev["data"]["packs"][0].as_object().expect("a pack");
+    assert_eq!(pack.get("god_pack_one_in"), Some(&serde_json::Value::Null));
+    let (_, _, run) = send(
+        &app,
+        get(&format!("/api/games/mtg/products/{PACK}/open?seed=1")),
+    )
+    .await;
+    assert_eq!(run["packs"][0]["god_pack"], false);
 }

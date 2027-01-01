@@ -74,6 +74,8 @@ pub struct RawVariant {
     /// define is **kept**: the read tolerates it (it draws nothing), and dropping it here
     /// would silently shrink the pack.
     pub slots: Vec<(String, u32)>,
+    /// This variant is a God Pack ([`super::god_packs`]).
+    pub god_pack: bool,
 }
 
 /// One print sheet: its flags, its denominator, and its cards by Scryfall id.
@@ -242,7 +244,8 @@ pub(super) fn configs_from(
 /// Resolve one configuration: its variants (weight-0 ones dropped, slots sorted by sheet
 /// name) and its sheets (sorted by name, cards resolved `uuid` -> Scryfall id; an
 /// unresolvable card is dropped, or kept as an empty-id placeholder on a `fixed` sheet —
-/// see [`RawSheet::cards`]).
+/// see [`RawSheet::cards`]) — then the God Pack, for the few sets that have one
+/// ([`super::god_packs`]).
 fn build_config(
     set_code: &str,
     code: &str,
@@ -263,6 +266,7 @@ fn build_config(
             RawVariant {
                 weight: variant.weight,
                 slots,
+                god_pack: false,
             }
         })
         .collect();
@@ -302,13 +306,15 @@ fn build_config(
         })
         .collect();
 
-    RawBoosterConfig {
+    let mut built = RawBoosterConfig {
         set_code: set_code.to_string(),
         code: code.to_string(),
         name: config.name.clone(),
         variants,
         sheets,
-    }
+    };
+    super::god_packs::apply(&mut built, config, idx);
+    built
 }
 
 #[cfg(test)]
