@@ -51,6 +51,9 @@ pub struct SyncSource {
     /// upstream mode — a mirror consumer polls the origin every tick, which costs the
     /// source nothing.
     combos_upstream_interval_hours: u64,
+    /// Hours between card-sync ticks (`SYNC_INTERVAL_HOURS`), so a cadence counted in ticks
+    /// can tell "a tick early" from "the same tick, a few minutes sooner".
+    tick_interval_hours: u64,
 }
 
 impl SyncSource {
@@ -59,6 +62,7 @@ impl SyncSource {
         Self::new(config.sync_from_upstream, config.dataset_mirror_url.clone())
             .with_combos(config.combos_sync_enabled)
             .with_combos_upstream_interval(config.combos_upstream_interval_days.saturating_mul(24))
+            .with_tick_interval(config.sync_interval_hours)
     }
 
     /// Construct directly (used by tests). Trims a trailing slash off `mirror_base`
@@ -69,7 +73,19 @@ impl SyncSource {
             mirror_base: mirror_base.into().trim_end_matches('/').to_string(),
             combos_enabled: true,
             combos_upstream_interval_hours: 0,
+            tick_interval_hours: 0,
         }
+    }
+
+    /// Set how far apart (hours) the sync ticks using this source run.
+    pub fn with_tick_interval(mut self, hours: u64) -> Self {
+        self.tick_interval_hours = hours;
+        self
+    }
+
+    /// Hours between sync ticks (`0` = a single startup pass).
+    pub fn tick_interval_hours(&self) -> u64 {
+        self.tick_interval_hours
     }
 
     /// Set how often (hours) the upstream export is fetched; `0` = every tick.

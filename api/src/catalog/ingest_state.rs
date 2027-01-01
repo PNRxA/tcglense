@@ -29,11 +29,17 @@ use crate::entities::prelude::IngestState;
 /// The delay before a periodic loop's **first** run: `ZERO` (run now) when the interval is
 /// startup-only, nothing has ever run, or the last run is at least an interval old; otherwise
 /// the remaining time until the interval elapses since that last run. Shared by the Secret
-/// Lair drop sync ([`crate::scryfall::sld_tasks`]) and the card-sync tick
-/// ([`crate::tasks`] + [`super::sync_state`]), which each persist their last completed run in
-/// an `ingest_state` row precisely so a restart soon after a success defers instead of
-/// re-running on every boot. Kept pure (takes `now`) so the "skip a too-soon re-run across
-/// restarts" policy is unit-testable without a clock or a DB.
+/// Lair drop sync ([`crate::scryfall::sld_tasks`], counting from when its last run finished)
+/// and the card-sync tick ([`super::sync_schedule`], counting from when its last one
+/// **started**), which each persist their last completed run in an `ingest_state` row
+/// precisely so a restart soon after a success defers instead of re-running on every boot.
+///
+/// Don't gate work *inside* the tick on `.is_zero()`: ticks come a fixed interval apart, so a
+/// run that finishes a little sooner into its tick than the last one did would read as too
+/// soon and wait a whole tick more (see `spellbook::ingest::upstream_due`).
+///
+/// Kept pure (takes `now`) so the "skip a too-soon re-run across restarts" policy is
+/// unit-testable without a clock or a DB.
 pub(crate) fn initial_delay(
     last_run: Option<DateTimeUtc>,
     interval_hours: u64,

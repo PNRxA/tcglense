@@ -18,6 +18,7 @@ pub mod releases;
 pub mod rules;
 pub mod sealed_exclusives;
 pub mod sld_product_dates;
+pub(crate) mod sync_schedule;
 pub(crate) mod sync_state;
 
 use reqwest::Client;

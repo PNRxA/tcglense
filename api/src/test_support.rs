@@ -47,6 +47,7 @@ pub(crate) fn test_config() -> Config {
         redis_url: None,
         sync_on_startup: false,
         sync_interval_hours: 24,
+        sync_time_utc: None,
         seed_dummy_data: false,
         cdn_mode: false,
         image_bucket: None,
@@ -75,6 +76,10 @@ pub(crate) fn test_config() -> Config {
         alerts_email_enabled: false,
         alerts_interval_minutes: 60,
         release_alerts_enabled: false,
+        // Off: a slow test elsewhere would otherwise reach the log's `warn!` first, with no
+        // subscriber, and tracing could cache the callsite as disabled for the tests that
+        // capture it.
+        slow_request_ms: 0,
     }
 }
 

@@ -33,8 +33,9 @@ internet ─▶ Cloudflare (DNS · CDN · TLS · WAF)
                    └─▶ DigitalOcean Managed Postgres  (private VPC, ?sslmode=require)
 ```
 
-Rough cost: **~$20–27/mo** — App Platform Basic instance ~$5–12 + Managed Postgres ~$15
-+ Cloudflare free.
+You pay for one App Platform Basic instance and for Managed Postgres, whose **disk** is the
+part that grows (see [Postgres size and growth](./self-hosting.md#postgres-size-and-growth));
+check DigitalOcean's current prices. Cloudflare's free plan is enough.
 
 ## Why this shape
 
@@ -64,15 +65,20 @@ Reference file: [`.do/app.yaml`](../.do/app.yaml) — the App Platform spec.
 
 ## 1. DigitalOcean Managed Postgres
 
-1. **Create → Databases → PostgreSQL** (latest major), cheapest single-node tier (1 GB
-   RAM / 10 GB disk holds the ~2 GB catalog with room to grow). Put it in a **region you
-   will also deploy the app to**, attached to a **VPC**.
+1. **Create → Databases → PostgreSQL** (latest major). A single node with 1 vCPU and 1 GB
+   RAM is enough; **choose the disk with care**, because daily price history is kept for
+   good: about 30 GB to start, or 60 GB or more with `PRICE_BACKFILL_ENABLED=true`. See
+   [Postgres size and growth](./self-hosting.md#postgres-size-and-growth) for
+   the measurements and how to watch it. Put it in a **region you will also deploy the app
+   to**, attached to a **VPC**.
 2. Create a database named `tcglense` (or use `defaultdb`).
 3. Your `DATABASE_URL` uses the **private** host, port `25060`, and `?sslmode=require`
    (DO requires TLS; the API supports it):
    ```
    postgres://doadmin:<password>@<private-db-host>:25060/tcglense?sslmode=require
    ```
+   Keep this **direct** connection: a transaction-mode connection pool breaks the app's
+   locks ([why](./self-hosting.md#use-a-direct-connection)).
 
 After the app exists (step 3), add it to the database's **Trusted sources** so only it
 can connect. You can instead **attach** the database to the app and reference
@@ -132,8 +138,10 @@ The spec declares the secret env vars but not their values. In **App → Setting
 | `TURNSTILE_SECRET_KEY` / `TURNSTILE_SITE_KEY` | both; required before public signups can be enabled |
 
 Saving triggers a redeploy. The app runs migrations against Postgres on first boot, then
-pulls the catalog from the TCGLense mirror in the background (Postgres fills to ~2 GB
-over a few minutes).
+pulls the catalog from the TCGLense mirror in the background: cards first, then sealed
+products, tags, combos and decks. How long the whole first sync takes depends on the
+instance and the database; on small ones allow an hour or more, and longer for the price
+backfill if you turned it on.
 
 > **An email provider is mandatory for public signups.** The server refuses to enable
 > public registration without one — either `RESEND_API_KEY` or the Cloudflare Email
@@ -205,16 +213,21 @@ With both set, cutting a release (`scripts/release.sh`) builds the images and th
 **preserved** — the running app tracks the combined image's `:latest` tag, and each
 release moves that tag.
 
-**Rollback / pinning:** to pin or roll back to a specific version, set
-`image.tag: vX.Y.Z` in [`.do/app.yaml`](../.do/app.yaml) and run
-`doctl apps update <APP_ID> --spec .do/app.yaml` (this one *does* push the whole spec, so
-include your envs), or roll back from the App Platform **Activity** tab.
+**Rollback / pinning:** to pin or roll back to a specific version, export the **live** spec
+(`doctl apps spec get <APP_ID> > live.yaml`), set `image.tag: vX.Y.Z` in it, and run
+`doctl apps update <APP_ID> --spec live.yaml`; or roll back from the App Platform
+**Activity** tab. Don't apply the repo's `.do/app.yaml`, which would overwrite the
+console-set secrets and domain. While a version is pinned, a release only redeploys that
+version: set the tag back to `latest` to follow releases again. An older version won't start
+once a newer one has applied a database migration it doesn't know; then fix forward, or
+restore the database from before the upgrade as well.
 
 **Planned maintenance:** set the live `MAINTENANCE_MODE` environment variable to `true`.
-Saving it triggers a deployment; migrations complete before the server starts, then the
-platform `/api/health` check keeps the instance routed so the cached SPA can read fresh
+Saving it triggers a deployment; migrations run in the background once the server is
+listening, and the platform `/api/health` check keeps the instance routed so the cached SPA can read fresh
 `/api/config` and application requests receive the coded maintenance `503`. Confirm
-`/api/ready` reports maintenance, then set the variable back to `false` to leave the mode.
+`/api/ready` reports maintenance and the log says `migrations completed`, then set the
+variable back to `false` to leave the mode.
 
 ## The rate-limit caveat
 
@@ -244,8 +257,10 @@ firewall reproduce it exactly.
 rate limiters run **in-process** with no shared store, so a second replica keeps its own
 separate buckets and the limits diverge per process. Before raising `instance_count` or
 adding autoscaling, provision Redis (e.g. Upstash `rediss://…`) and set `REDIS_URL` on
-the component so the limiters share state. Postgres is already shared, so that is the only
-change needed to go multi-instance.
+the component so the limiters share state. Postgres is already shared, but two things stay
+in one process's memory: **online play tables** (players on different instances would not
+see the same table) and the progress of a collection import. See
+[Scaling past one instance](./deploy-digitalocean.md#scaling-past-one-instance).
 
 ## 7. Verify
 
@@ -256,4 +271,5 @@ curl -s https://<your-domain>/api/config          # -> {"maintenance_mode":false
 doctl apps logs <APP_ID> --type run | grep -iE "backend|migrat|listening"
 ```
 
-Open the site; the catalog populates as the background sync progresses.
+Open the site; the catalog populates as the background sync progresses. If the site is slow
+later, start with the [slow-request and slow-SQL logs](./self-hosting.md#when-the-site-is-slow).

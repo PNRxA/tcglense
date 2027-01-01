@@ -1,5 +1,6 @@
 use std::{env, net::IpAddr, path::PathBuf};
 
+use chrono::NaiveTime;
 use url::{Host, Url};
 
 use crate::print_assistant::settings::{self, PrintAssistantConfig};
@@ -116,6 +117,12 @@ pub struct Config {
     /// Defaults to 24 (daily); `0` disables the periodic refresh (startup only).
     /// Only takes effect when `sync_on_startup` is enabled.
     pub sync_interval_hours: u64,
+    /// The time of day (UTC) the card sync runs at, from `SYNC_TIME_UTC` (`HH:MM`), plus
+    /// every `sync_interval_hours` after it when that is below 24. `None` (the default)
+    /// counts from the last completed tick's start instead, so self-hosts don't all reach the
+    /// public mirror at one moment. Only set alongside an interval that divides 24 hours; a
+    /// malformed time or an incompatible interval refuses to boot. **Not** a secret.
+    pub sync_time_utc: Option<NaiveTime>,
     /// Seed a small dummy offline catalog instead of importing real card data.
     /// When true this takes precedence over `sync_on_startup`/`sync_interval_hours`:
     /// the server inserts deterministic fake sets/cards on boot and performs NO
@@ -308,6 +315,10 @@ pub struct Config {
     /// Independent of [`Self::alerts_enabled`] so a deployment can run one without the other.
     /// Set `false` to stop all release heads-ups. **Not** a secret.
     pub release_alerts_enabled: bool,
+    /// Log a request that takes at least this many milliseconds to answer
+    /// ([`crate::slow_requests`]). Default `1000`, like sqlx's slow-statement threshold; `0` =
+    /// off. **Not** a secret.
+    pub slow_request_ms: u64,
 }
 
 impl std::fmt::Debug for Config {
@@ -325,6 +336,7 @@ impl std::fmt::Debug for Config {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("maintenance_mode", &self.maintenance_mode)
+            .field("slow_request_ms", &self.slow_request_ms)
             .field("public_site_url", &self.public_site_url)
             .field("data_dir", &self.data_dir)
             .field("scryfall_user_agent", &self.scryfall_user_agent)
@@ -367,6 +379,7 @@ impl std::fmt::Debug for Config {
             .field("redis_url", &self.redis_url.as_ref().map(|_| "[redacted]"))
             .field("sync_on_startup", &self.sync_on_startup)
             .field("sync_interval_hours", &self.sync_interval_hours)
+            .field("sync_time_utc", &self.sync_time_utc)
             .field("seed_dummy_data", &self.seed_dummy_data)
             .field("cdn_mode", &self.cdn_mode)
             // Its own `Debug` redacts the access key pair.
@@ -725,6 +738,36 @@ fn email_provider_configured(
         || (cloudflare_email_api_token.is_some() && cloudflare_account_id.is_some())
 }
 
+/// Resolve `SYNC_TIME_UTC` against the sync interval. Unset or blank = `Ok(None)`. A value
+/// that isn't a 24-hour `HH:MM`, or an interval that can't keep the same times every day, is
+/// an error: quietly syncing at some other hour is exactly what the setting exists to stop.
+/// An interval of `0` has no schedule, so the time is ignored with a warning. Kept pure (no
+/// env access, no panic); [`Config::from_env`] turns `Err` into a startup panic.
+fn resolve_sync_time(raw: Option<&str>, interval_hours: u64) -> Result<Option<NaiveTime>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    if interval_hours == 0 {
+        tracing::warn!("SYNC_TIME_UTC is ignored because SYNC_INTERVAL_HOURS=0 syncs only at boot");
+        return Ok(None);
+    }
+    // chrono also takes `4:00`; the length check keeps to the one documented shape.
+    let time = NaiveTime::parse_from_str(raw, "%H:%M")
+        .ok()
+        .filter(|_| raw.len() == 5)
+        .ok_or_else(|| {
+            format!("SYNC_TIME_UTC must be a 24-hour UTC time written HH:MM, such as 16:00; got {raw:?}.")
+        })?;
+    if !24_u64.is_multiple_of(interval_hours) {
+        return Err(format!(
+            "SYNC_TIME_UTC needs SYNC_INTERVAL_HOURS to divide 24 (1, 2, 3, 4, 6, 8, 12 or 24), \
+             so the sync runs at the same times every day; it is {interval_hours}. Change the \
+             interval, or unset SYNC_TIME_UTC."
+        ));
+    }
+    Ok(Some(time))
+}
+
 /// Parse a boolean-ish env var, accepting the common truthy spellings
 /// (`1`/`true`/`yes`/`on`, case- and whitespace-insensitive). A set-but-not-truthy
 /// value reads as `false`; only an unset var falls back to `default`.
@@ -1020,6 +1063,10 @@ impl Config {
         // "startup only" (no periodic refresh). An unparseable value falls back to
         // the default rather than disabling refreshes silently.
         let sync_interval_hours = env_parse::<u64>("SYNC_INTERVAL_HOURS").unwrap_or(24);
+        // Optional fixed time of day for the tick; validated at boot (see the field docs).
+        let sync_time_utc =
+            resolve_sync_time(env_trimmed("SYNC_TIME_UTC").as_deref(), sync_interval_hours)
+                .unwrap_or_else(|message| panic!("{message}"));
         // Seed a dummy offline catalog instead of syncing real data. Parsed like the
         // other boolean flags; main.rs gives it precedence over the sync settings.
         let seed_dummy_data = env_bool("SEED_DUMMY_DATA", false);
@@ -1134,6 +1181,7 @@ impl Config {
         // Release heads-ups (Secret Lair drops + new sets) — on by default, its own switch so
         // it can run independently of price alerts.
         let release_alerts_enabled = env_bool("RELEASE_ALERTS_ENABLED", true);
+        let slow_request_ms = env_parse::<u64>("SLOW_REQUEST_MS").unwrap_or(1000);
 
         if let Err(message) = validate_public_auth_posture(
             &host,
@@ -1180,6 +1228,7 @@ impl Config {
             redis_url,
             sync_on_startup,
             sync_interval_hours,
+            sync_time_utc,
             seed_dummy_data,
             cdn_mode,
             image_bucket,
@@ -1208,6 +1257,7 @@ impl Config {
             alerts_email_enabled,
             alerts_interval_minutes,
             release_alerts_enabled,
+            slow_request_ms,
         }
     }
 
@@ -1344,6 +1394,42 @@ mod tests {
         assert!(rendered.contains("[redacted]"));
         assert!(!rendered.contains("super-secret-signing-key-value"));
         assert!(!rendered.contains("database-password"));
+    }
+
+    // ----- SYNC_TIME_UTC -----
+
+    #[test]
+    fn a_sync_time_is_optional_and_parsed_as_hh_mm() {
+        assert_eq!(resolve_sync_time(None, 24), Ok(None));
+        assert_eq!(resolve_sync_time(Some("  "), 24), Ok(None));
+        let at = |h, m| Ok(NaiveTime::from_hms_opt(h, m, 0));
+        assert_eq!(resolve_sync_time(Some("16:00"), 24), at(16, 0));
+        assert_eq!(resolve_sync_time(Some(" 00:05\n"), 6), at(0, 5));
+        // An unset time never constrains the interval.
+        assert_eq!(resolve_sync_time(None, 5), Ok(None));
+    }
+
+    #[test]
+    fn a_malformed_sync_time_refuses_to_boot() {
+        for bad in [
+            "4pm", "24:00", "16:60", "4:00", "16", "16:00:00", "16:00Z", "+4:00",
+        ] {
+            let err = resolve_sync_time(Some(bad), 24).unwrap_err();
+            assert!(err.contains("SYNC_TIME_UTC"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_sync_time_needs_an_interval_that_divides_the_day() {
+        for hours in [1, 2, 3, 4, 6, 8, 12, 24] {
+            assert!(resolve_sync_time(Some("16:00"), hours).is_ok());
+        }
+        for hours in [5, 7, 36, 48, u64::MAX] {
+            let err = resolve_sync_time(Some("16:00"), hours).unwrap_err();
+            assert!(err.contains("SYNC_INTERVAL_HOURS"), "{hours}: {err}");
+        }
+        // Startup-only has no schedule to set.
+        assert_eq!(resolve_sync_time(Some("16:00"), 0), Ok(None));
     }
 
     // ----- Image bucket (all-or-nothing, boot-closed) -----

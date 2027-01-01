@@ -148,6 +148,9 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 - Rate limiting **fails open**, CAPTCHA **fails closed**; `TRUST_PROXY_HEADERS` only behind a proxy that overwrites `X-Forwarded-For`.
 - In-process work a REST route would do under `Analytics`/`Import` (an MCP tool) charges that class via `ratelimit::charge_user_class` — the middleware's own `charge`, one shared budget, never General — after the shape checks, before any DB work.
 
+**[Request logging](./docs/invariants.md#request-logging)**
+- The slow-request line (`slow_requests.rs`, `SLOW_REQUEST_MS`) carries the route template, never a raw path, query or identity; a new long-poll route joins its `HELD_OPEN_ROUTES`.
+
 **[OAuth authorization server](./docs/invariants.md#oauth-authorization-server)**
 - On iff `Config::oauth_enabled()` (`OAUTH_ENABLED` or `MCP_ENABLED`; MCP-only pieces stay behind `MCP_ENABLED`); off = no routes and a `tcgo_` bearer is a plain 401; only hashes stored; prefixes never `tcgl_`.
 - A token is bound to the resource its grant approved (`OAuthAudience::Mcp` `/api/mcp` or `Api` `/api`) and is 401 at the other — every consumer names its audience (`resolve_access_token` / `PreresolvedOAuthToken::authenticate`); on REST it is `AuthMethod::OAuth(scope)` with API-key semantics (scope is the extractor, `SessionUser`/`MaybeUser` refuse it).
