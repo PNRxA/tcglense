@@ -76,7 +76,10 @@ pub(crate) fn test_config() -> Config {
         alerts_email_enabled: false,
         alerts_interval_minutes: 60,
         release_alerts_enabled: false,
-        slow_request_ms: 1000,
+        // Off: a slow test elsewhere would otherwise reach the log's `warn!` first, with no
+        // subscriber, and tracing could cache the callsite as disabled for the tests that
+        // capture it.
+        slow_request_ms: 0,
     }
 }
 

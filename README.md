@@ -19,13 +19,13 @@ docker compose -f deploy/docker-compose.homelab.yml up -d
 # then open http://<host>:8080
 ```
 
-On first boot it imports the MTG catalog from Scryfall in the background (a one-off
-~30s). New-account signup starts closed. On a trusted local network with no email
+On first boot it imports the MTG catalog from the TCGLense mirror in the background (cards
+first; the whole first sync can take an hour or more on a small machine). New-account signup starts closed. On a trusted local network with no email
 provider, explicitly export `SIGNUPS_ENABLED=true` and
 `ALLOW_INSECURE_DEV_AUTH=true` before bringing it up; that bypass is rejected for an
 internet-facing origin. For a public site, configure HTTPS (`COOKIE_SECURE=true` and a
 real `PUBLIC_SITE_URL`), Resend with a verified-domain sender, and both Turnstile keys.
-Images are published to GHCR and Docker Hub on every release.
+Images are published to GHCR on every release, and to Docker Hub when its secrets are set.
 
 **Other ways to deploy** — managed cloud (recommended for a public site), the scalable
 Caddy + Postgres + Redis split, bare metal, and putting a CDN in front — are in the

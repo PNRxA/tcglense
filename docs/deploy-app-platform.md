@@ -218,7 +218,9 @@ release moves that tag.
 `doctl apps update <APP_ID> --spec live.yaml`; or roll back from the App Platform
 **Activity** tab. Don't apply the repo's `.do/app.yaml`, which would overwrite the
 console-set secrets and domain. While a version is pinned, a release only redeploys that
-version: set the tag back to `latest` to follow releases again.
+version: set the tag back to `latest` to follow releases again. An older version won't start
+once a newer one has applied a database migration it doesn't know; then fix forward, or
+restore the database from before the upgrade as well.
 
 **Planned maintenance:** set the live `MAINTENANCE_MODE` environment variable to `true`.
 Saving it triggers a deployment; migrations run in the background once the server is

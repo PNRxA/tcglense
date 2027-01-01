@@ -142,11 +142,12 @@ services:
       - key: PUBLIC_SITE_URL
         scope: RUN_TIME
         value: https://tcglense.com
-      # Daily card sync at 16:00 UTC: the quietest hour in production's traffic, and clear of
-      # the managed database's daily load around 13:30 UTC (inferred to be its backup).
-      - key: SYNC_TIME_UTC
-        scope: RUN_TIME
-        value: "16:00"
+      # Optional: pin the daily card sync to a time of day (HH:MM, UTC). Pick your own quiet
+      # time, ideally not on the hour, so instances don't all reach the public mirror at once.
+      # Unset = a day after the last sync started.
+      # - key: SYNC_TIME_UTC
+      #   scope: RUN_TIME
+      #   value: "HH:MM"
       # Planned upgrade switch. App Platform redeploys after this changes; liveness
       # stays healthy so the combined app can serve its maintenance screen.
       - key: MAINTENANCE_MODE

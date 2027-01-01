@@ -33,10 +33,15 @@ fn stalled_join() -> Request<Body> {
 
 #[tokio::test]
 async fn the_real_router_logs_the_template_of_a_merged_route() {
-    let app = test_app().await;
+    let mut state = test_state().await;
+    state.config = Arc::new(Config {
+        slow_request_ms: 1000,
+        ..state.config.as_ref().clone()
+    });
+    let router = crate::build_router(state);
     let (log, _guard) = CapturedLog::start();
     tokio::time::pause();
-    let response = app.router.clone().oneshot(stalled_join());
+    let response = router.oneshot(stalled_join());
     assert!(
         tokio::time::timeout(Duration::from_secs(3), response)
             .await
