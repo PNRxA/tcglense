@@ -515,10 +515,10 @@ describe('godPackOddsLines', () => {
 describe('sheetLabel', () => {
   it('spells out the God Pack sheets', () => {
     expect(sheetLabel('godPackRareMythic')).toBe('God Pack rare or mythic')
-    expect(sheetLabel('godPackBoosterFun')).toBe('God Pack booster fun')
-    expect(sheetLabel('godPackFoilBoosterFun')).toBe('God Pack foil booster fun')
-    expect(sheetLabel('godPackFoilRareMythic')).toBe('God Pack foil rare or mythic')
-    expect(sheetLabel('godPackFoilLand')).toBe('God Pack foil land')
+    expect(sheetLabel('godPackBoosterFun')).toBe('God Pack Booster Fun')
+    expect(sheetLabel('godPackFoilBoosterFun')).toBe('God Pack Booster Fun')
+    expect(sheetLabel('godPackFoilRareMythic')).toBe('God Pack rare or mythic')
+    expect(sheetLabel('godPackFoilLand')).toBe('God Pack land')
   })
 
   it('leaves every other sheet as upstream names it', () => {

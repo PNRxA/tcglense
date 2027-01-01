@@ -324,7 +324,8 @@ export function godPackOddsLines(packs: PackEv[]): string[] {
 /**
  * A God Pack's sheet name made readable. Sheet names are upstream's own keys and are shown as
  * they come (`rareMythic`, `foil`); only the `godPack…` ones are words run together so long
- * that they stop reading, so only those are spelled out.
+ * that they stop reading, so only those are spelled out. "Foil" is left out of them: every
+ * caller puts the foil tag beside the name.
  */
 export function sheetLabel(sheet: string): string {
   const rest = /^godPack([A-Z]\w*)$/.exec(sheet)?.[1]
@@ -332,7 +333,9 @@ export function sheetLabel(sheet: string): string {
   const words = rest
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
+    .replace(/^foil /, '')
     .replace('rare mythic', 'rare or mythic')
+    .replace('booster fun', 'Booster Fun')
   return `${GOD_PACK_LABEL} ${words}`
 }
 

@@ -332,7 +332,7 @@ const { hrefFor, onActivate, warm } = useDetailModalLink()
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-medium">{{ pull.card.name }}</p>
                   <p class="text-muted-foreground flex items-center gap-1.5 text-xs">
-                    <span class="truncate">{{ sheetLabel(pull.sheet) }}</span>
+                    <span class="min-w-0 break-words">{{ sheetLabel(pull.sheet) }}</span>
                     <span
                       v-if="pull.foil"
                       class="bg-foil/15 text-foil shrink-0 rounded px-1 py-0.5 text-[0.65rem] font-semibold tracking-wide uppercase"
