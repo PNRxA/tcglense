@@ -60,6 +60,24 @@ and add the one-line summary to `AGENTS.md`.
   work of an `Analytics` / `Import` REST route must charge that class; a new stricter class
   that such a caller needs is a new `StricterClass` variant, never a General charge.
 
+## Request logging
+
+- **The slow-request line names a route, never a request.** `slow_requests.rs` logs one WARN
+  line when a request takes at least `SLOW_REQUEST_MS` to its response headers: the method,
+  axum's `MatchedPath` **template**, the status (absent, with `aborted=true`, when the client
+  went away first) and `elapsed_ms`. Never add the raw path, the query string, a header, a
+  user, a handle, an IP or an id. A request that matched no route (a page document, a static
+  file, a 404) is `(unmatched)`, and a non-standard method is `OTHER`: both would otherwise be
+  the client's own text. The layer sits **outside** `TraceLayer` in `build_router`, because
+  that layer's span carries the raw URI and would put it on the line whenever `RUST_LOG`
+  enables the span.
+- **A new route that holds its request open by design joins `HELD_OPEN_ROUTES`**: today the
+  three device long polls (printer jobs, a life counter's game, a card display's state),
+  `/api/mcp` and the play socket. Left out of the list, it logs a line per idle poll.
+  `security_tests::slow_requests` fails when an entry no longer names a route the real router
+  matches, so a renamed route takes its entry with it. A route that is merely slow (an
+  upstream model call, an import) stays logged.
+
 ## OAuth authorization server
 
 The OAuth 2.1 server that hosted MCP clients and the command-line client use

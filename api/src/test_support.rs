@@ -76,6 +76,7 @@ pub(crate) fn test_config() -> Config {
         alerts_email_enabled: false,
         alerts_interval_minutes: 60,
         release_alerts_enabled: false,
+        slow_request_ms: 1000,
     }
 }
 

@@ -34,6 +34,7 @@ mod ratelimit;
 mod release_alerts;
 mod router;
 mod scryfall;
+mod slow_requests;
 mod spellbook;
 mod state;
 mod tasks;

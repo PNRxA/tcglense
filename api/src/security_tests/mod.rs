@@ -139,6 +139,7 @@ mod set_stats;
 mod sharing;
 mod signup_toggle;
 mod sitemap;
+mod slow_requests;
 mod spa_html;
 mod subtypes;
 mod tag_browse;

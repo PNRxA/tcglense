@@ -1829,6 +1829,12 @@ pub fn build_router(state: AppState) -> Router {
     app.layer(from_fn_with_state(state.clone(), startup_gate_middleware))
         .layer(cors_layer())
         .layer(TraceLayer::new_for_http())
+        // Outside `TraceLayer`, so the slow-request line is never emitted inside its span,
+        // which carries the raw URI when `RUST_LOG` enables it.
+        .layer(from_fn_with_state(
+            crate::slow_requests::threshold(state.config.slow_request_ms),
+            crate::slow_requests::log_slow_requests,
+        ))
         .layer(from_fn(security_headers_middleware))
         .with_state(state)
 }

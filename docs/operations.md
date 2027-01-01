@@ -525,6 +525,10 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   refusal — a Scryfall `4xx`, once per asset per 6h, with the edge headers and a body
   snippet — and on every transient failure with its full cause chain; the TCGplayer CDN's
   routine no-art `403`/`404` is debug-only),
+  `SLOW_REQUEST_MS` (`1000`; one WARN line, `slow request`, for a request that takes at
+  least this long to its response headers: method, route template, status, `elapsed_ms`, and
+  `aborted=true` with no status when the client gave up first; `0` = off; long polls,
+  `/api/mcp` and the play socket are left out — see `docs/invariants.md` § Request logging),
   `DATA_DIR` (`./data`; holds cached card images under
   `images/`), `WEB_ROOT` (unset; when set, the API also serves the built SPA static
   files from this dir, and every other non-`/api` path as a **page document** from its

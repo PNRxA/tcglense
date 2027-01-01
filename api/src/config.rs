@@ -315,6 +315,10 @@ pub struct Config {
     /// Independent of [`Self::alerts_enabled`] so a deployment can run one without the other.
     /// Set `false` to stop all release heads-ups. **Not** a secret.
     pub release_alerts_enabled: bool,
+    /// Log a request that takes at least this many milliseconds to answer
+    /// ([`crate::slow_requests`]). Default `1000`, like sqlx's slow-statement threshold; `0` =
+    /// off. **Not** a secret.
+    pub slow_request_ms: u64,
 }
 
 impl std::fmt::Debug for Config {
@@ -332,6 +336,7 @@ impl std::fmt::Debug for Config {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("maintenance_mode", &self.maintenance_mode)
+            .field("slow_request_ms", &self.slow_request_ms)
             .field("public_site_url", &self.public_site_url)
             .field("data_dir", &self.data_dir)
             .field("scryfall_user_agent", &self.scryfall_user_agent)
@@ -1176,6 +1181,7 @@ impl Config {
         // Release heads-ups (Secret Lair drops + new sets) — on by default, its own switch so
         // it can run independently of price alerts.
         let release_alerts_enabled = env_bool("RELEASE_ALERTS_ENABLED", true);
+        let slow_request_ms = env_parse::<u64>("SLOW_REQUEST_MS").unwrap_or(1000);
 
         if let Err(message) = validate_public_auth_posture(
             &host,
@@ -1251,6 +1257,7 @@ impl Config {
             alerts_email_enabled,
             alerts_interval_minutes,
             release_alerts_enabled,
+            slow_request_ms,
         }
     }
 

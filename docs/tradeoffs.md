@@ -1423,6 +1423,24 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   fires dozens of art requests; the SPA polls status several times a second), so
   the image routes keep the open posture noted under image caching.
 
+## Slow-request log
+
+- **One WARN line over a threshold, not an access log or a metrics stack.** sqlx logs a
+  statement over 1 s, but nothing said which *route* was slow, so a p95 spike could not be
+  traced, nor told apart from slow rendering, an upstream call or a wait for a pool connection.
+  `SLOW_REQUEST_MS` defaults to the same 1 s, so the two logs read together. The costs, all
+  accepted:
+  - **No path and no user** means a line says `/api/collection/{game}/movers` was slow, not for
+    whom. The log is a place identities should not collect; the SQL log beside it usually
+    narrows it down.
+  - **MCP calls are invisible to it.** Every tool shares `/api/mcp`, a play-table wait
+    legitimately lasts up to 45 s there, and the route template can't tell that from a slow
+    search. A slow tool still shows through its SQL.
+  - **Time to headers only:** a slow streamed body (an export, a mirrored dataset) is not
+    counted, since that mostly measures the client's connection.
+  - **Page documents and static files share one label**, `(unmatched)`: they come from the
+    router's fallback, which has no template.
+
 ## Browser security headers (CSP)
 
 - **The shipped Content-Security-Policy is narrow — `base-uri 'self'; object-src 'none';
