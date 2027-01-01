@@ -16,8 +16,9 @@ defaults `SIGNUPS_ENABLED` to `false` so the first deploy can be verified safely
 - **Cache / rate-limit store** — **Upstash Redis** (`rediss://`, TLS).
 - **CDN / web / DNS / TLS** — **Cloudflare** (free plan: global CDN, TLS, WAF).
 
-Rough cost: **~$21–36/mo** — Droplet $6–12 + Managed Postgres ~$15 + Upstash (free
-tier for a rate-limiter's traffic) + Cloudflare free.
+You pay for the Droplet and for Managed Postgres, whose **disk** is the part that grows (see
+[Postgres size and growth](./self-hosting.md#postgres-size-and-growth)); check
+DigitalOcean's current prices. Upstash's and Cloudflare's free plans are usually enough.
 
 ```
 internet ─▶ Cloudflare (DNS · CDN · TLS · WAF)
@@ -45,9 +46,12 @@ Reference files live in [`deploy/`](../deploy):
 
 ## 1. DigitalOcean Managed Postgres
 
-1. **Create → Databases → PostgreSQL** (latest major), the cheapest single-node tier
-   (1 GB RAM / 10 GB disk holds the ~2 GB catalog with room to grow). Place it in the
-   region you'll run the droplet in and attach it to a **VPC**.
+1. **Create → Databases → PostgreSQL** (latest major). A single node with 1 vCPU and 1 GB
+   RAM is enough; **choose the disk with care**, because daily price history is kept for
+   good: about 30 GB to start, or 60 GB or more with `PRICE_BACKFILL_ENABLED=true`. See
+   [Postgres size and growth](./self-hosting.md#postgres-size-and-growth) for
+   the measurements and how to watch it. Place it in the region you'll run the droplet in
+   and attach it to a **VPC**.
 2. In **Connection details**, switch to **VPC network** and copy the *private* host.
    Create a database named `tcglense` (or use the default `defaultdb`).
 3. After the droplet exists (step 3), add it to the database's **Trusted sources** so
@@ -57,6 +61,8 @@ Reference files live in [`deploy/`](../deploy):
    ```
    postgres://doadmin:<password>@<private-db-host>:25060/tcglense?sslmode=require
    ```
+   Keep this **direct** connection: a transaction-mode connection pool breaks the app's
+   locks ([why](./self-hosting.md#use-a-direct-connection)).
 
 Managed Postgres gives you **automatic daily backups + PITR** — that's the durability
 you're paying for, and why the droplet itself stays stateless.
@@ -78,8 +84,8 @@ state or plan to scale to more than one replica.
 ## 3. DigitalOcean Droplet
 
 1. **Create → Droplet** in the **same region + VPC** as the database. Ubuntu LTS,
-   **2 GB / $12** is comfortable during the first catalog sync (1 GB / $6 works but is
-   tight while the initial import runs).
+   **2 GB** of RAM is comfortable during the first catalog sync (1 GB works but is tight
+   while the initial import runs).
 2. Install Docker + the compose plugin.
 3. Put the deploy files on the box by cloning the repo — the commands below are run
    from the repo root, where the `deploy/` directory lives. (If you'd rather copy just
@@ -189,7 +195,7 @@ Create a firewall on the droplet:
 
 ## 6. Configure and launch
 
-From your deploy directory on the droplet:
+From the repo root on the droplet:
 
 ```sh
 cp deploy/do.env.example .env          # then fill it in (see below)
@@ -240,9 +246,13 @@ docker compose -f deploy/docker-compose.do.yml logs api | grep -iE "backend|migr
 ```
 
 On first boot the API runs migrations against Postgres, then pulls the card catalog
-from the TCGLense mirror in the background (Postgres fills to ~2 GB over a few
-minutes — that's why the DB tier needs ≥10 GB). Open the site; the catalog populates
-as the sync progresses.
+from the TCGLense mirror in the background. Open the site; cards appear first, and sealed
+products, tags, combos and decks follow as the sync goes on. How long the whole first sync
+takes depends on the droplet and the database; on a small one allow an hour or more, and
+longer for the price backfill if you turned it on.
+
+If the site is slow later, start with the
+[slow-request and slow-SQL logs](./self-hosting.md#when-the-site-is-slow).
 
 ## Scaling past one instance
 
@@ -261,6 +271,8 @@ DO Load Balancer):
   Optionally set `SYNC_ON_STARTUP=false` on all-but-one replica anyway to skip
   even the (cheap, version-gated) tick probes on the others — just never on
   *every* replica, or nothing syncs.
+- **Online play tables live in one process's memory**, so a table whose players reach
+  different replicas splits. Route `/api/tools/*/play/*` and `/api/mcp` to a single replica.
 - The collection **import-job registry stays per-process** (a poll can 404 when a
   non-sticky LB routes it to the other replica — a documented, accepted tradeoff;
   see `docs/tradeoffs.md` §Collection import).

@@ -3,7 +3,8 @@
 How to run your own TCGLense instance. Every topology needs a `JWT_SECRET` — the API
 refuses to boot without one (generate with `openssl rand -hex 32`). The three Docker
 images (`tcglense`, `tcglense-api`, `tcglense-web`) are published to **GHCR**
-(`ghcr.io/pnrxa/…`) and **Docker Hub** (`docker.io/pnrxa/…`) on every release; the
+(`ghcr.io/pnrxa/…`) on every release, and to **Docker Hub** (`docker.io/pnrxa/…`) when the
+repository has its Docker Hub secrets set; the
 build/publish/release mechanics and the full **environment-variable reference** live in
 [`operations.md`](./operations.md).
 
@@ -55,9 +56,12 @@ docker run -d --name tcglense -p 8080:8080 \
 ```
 </details>
 
-On first boot the API imports MTG card data from Scryfall in the background (a
-one-off ~30s; set `SYNC_ON_STARTUP=false` to skip, or `SEED_DUMMY_DATA=true` for an
-offline catalog). For HTTPS, put a reverse proxy / tunnel in front and set
+On first boot the API imports the MTG catalog in the background, from the TCGLense mirror
+by default (`SYNC_FROM_UPSTREAM=true` goes to Scryfall, MTGJSON and TCGCSV directly): cards
+first, then rulings, tags, combos, sealed products and decks. Set `SYNC_ON_STARTUP=false` to
+skip it, or `SEED_DUMMY_DATA=true` for an offline catalog. It then syncs daily and keeps
+every day's prices, so the SQLite file keeps growing for the same reason a
+[Postgres one does](#postgres-size-and-growth): leave the volume room. For HTTPS, put a reverse proxy / tunnel in front and set
 `COOKIE_SECURE=true` + `PUBLIC_SITE_URL=https://your-host`.
 
 ## Managed cloud (recommended for a public site)
@@ -72,6 +76,87 @@ Two step-by-step managed-service guides, both single-instance:
   variant: App Platform runs the combined image (no server to patch), Managed Postgres
   holds the data, Cloudflare is the CDN. GitHub releases **deploy themselves** once two
   DO secrets are set.
+
+## Postgres size and growth
+
+**Price history is what fills the disk, and nothing prunes it.** Each daily sync adds one row
+per card (over 100,000) and one per sealed product, priced or not. `card_price_history`
+carries four indexes and `product_price_history` three, so each row costs several times its
+own size. The rest of the catalog (cards, rulings, tags, combos, sealed contents, decks) is
+updated or rebuilt in place and grows slowly.
+
+`PRICE_BACKFILL_ENABLED=true` (off by default) also loads the past: TCGCSV's daily price
+archives back to 8 February 2024, more than a thousand days, or the last
+`PRICE_BACKFILL_DAYS` of them.
+
+One measured reference, the production deployment on 1 January 2027, with the backfill on
+and years of price history:
+
+| | |
+|---|---|
+| Database size | 32.2 GB |
+| Growth | about 1.4 GB in the previous four weeks (roughly 18 GB a year) |
+| Server | 1 vCPU, 1 GB RAM, 47 GB disk |
+| CPU | about 18% on average, near 100% briefly during the daily sync (about an hour) |
+| Memory | about 80% |
+
+**Choosing a disk.** A fresh install without the backfill has not been measured, so the first
+row below is an estimate from that growth rate:
+
+| | Start with | Why |
+|---|---|---|
+| Without the backfill | 30 GB, or 20 GB if you will watch it | starts small, then grows daily at about the rate above; 10 GB would likely last months, not years |
+| With the full backfill | 60 GB or more | over 30 GB once loaded, plus about 18 GB a year |
+
+Prefer a plan whose disk can grow without a bigger server. **Disk is the first thing to run
+out, not CPU**: the small server above keeps up. Look at CPU or memory only if the site is slow
+outside the sync window.
+
+**Checking it.** In `psql`, connected to the app's database:
+
+```sql
+-- The whole database
+SELECT pg_size_pretty(pg_database_size(current_database()));
+
+-- The largest tables, with their indexes
+SELECT relname AS table_name,
+       pg_size_pretty(pg_total_relation_size(relid)) AS total,
+       pg_size_pretty(pg_table_size(relid)) AS data,
+       pg_size_pretty(pg_indexes_size(relid)) AS indexes
+FROM pg_statio_user_tables
+ORDER BY pg_total_relation_size(relid) DESC
+LIMIT 10;
+```
+
+Run the first one monthly to learn your own rate. **Grow the disk at about 85% full, or when
+under three months of growth is left**, and do it before an upgrade that adds an index to a
+price-history table: building one needs free space for the whole index. A full disk stops
+every write, sign-ins and the daily sync included. Your host's disk graph reads higher than
+the query, because it also counts Postgres's write-ahead log.
+
+### Use a direct connection
+
+`DATABASE_URL` must be a **direct** connection to Postgres (port `25060` on DigitalOcean),
+never a transaction-mode connection pool such as PgBouncer's. The app takes session-level
+advisory locks (`api/src/db_lock.rs`) so that only one instance migrates, syncs or sends
+alerts at a time. A transaction-mode pool can run each statement on a different server
+connection, so those locks no longer protect anything. The app keeps its own pool
+(`DB_MAX_CONNECTIONS`, default 10).
+
+### When the site is slow
+
+Look in the API's log, at the default `RUST_LOG` or the shipped `info,sqlx::query=warn`:
+
+- **`slow request`**: a request that took at least `SLOW_REQUEST_MS` (default 1000, `0` = off),
+  with its method, route template, status and `elapsed_ms`. `aborted=true` means the client
+  gave up first. MCP calls and the devices' long polls are never listed.
+- **`slow statement`**: SQL that took over a second, with the statement.
+
+Both at the same moment point at the database; a slow request alone points at an upstream
+service, rendering, or a wait for a free database connection. Lines that cluster in the daily
+sync are expected on a small server. With a compose file, a variable reaches the API only if
+the file lists it under `environment:`; the shipped ones don't list `SLOW_REQUEST_MS`,
+`SYNC_TIME_UTC` or the `PRICE_BACKFILL_*` pair, so add the ones you change.
 
 ## Production split: Caddy, web, api, Postgres, Redis
 
