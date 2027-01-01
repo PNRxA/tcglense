@@ -47,6 +47,7 @@ pub(crate) fn test_config() -> Config {
         redis_url: None,
         sync_on_startup: false,
         sync_interval_hours: 24,
+        sync_time_utc: None,
         seed_dummy_data: false,
         cdn_mode: false,
         image_bucket: None,

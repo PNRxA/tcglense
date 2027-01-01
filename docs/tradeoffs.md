@@ -2280,7 +2280,7 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   Commander Spellbook's API documentation asks for sparse traffic and for credit with a link
   back; the backend that publishes the export is MIT-licensed. So the mirror origin is the only
   instance that fetches the ~650 MB export (a self-host imports the origin's compact re-serve,
-  the Secret Lair stance), and it asks for it only every `COMBOS_UPSTREAM_INTERVAL_DAYS` (30) —
+  the Secret Lair stance), and it asks for it only every `COMBOS_UPSTREAM_INTERVAL_DAYS` (30, to the nearest tick) —
   a conditional daily GET would already be a bodiless `304` most days, but "sparse" is their
   word and combos change on the order of a set release, so the origin doesn't even
   revalidate in between; the cost is that a brand-new set's combos reach the panels up to a
@@ -2723,11 +2723,21 @@ X4 Pro e-readers) to an account and shows it the card the user last sent. It is 
   background task re-runs the import every `SYNC_INTERVAL_HOURS` (default 24 = daily)
   to pick up newer prices/sets without a restart; because it's version-gated, a tick
   with no upstream change costs just the small bulk-data catalog fetch. The tick
-  schedule anchors to the last *completed* tick (persisted in `ingest_state`,
+  schedule anchors to the **start** of the last *completed* tick (persisted in `ingest_state`,
   `catalog::sync_state`): a restart soon after a success defers the re-import by the
   interval's remainder, while a tick that errored or timed out records **nothing** and
   retries within the hour — so restarting after a failure still forces an immediate
-  re-import. Set `SYNC_INTERVAL_HOURS=0` to keep the old startup-only behaviour. `default_cards` is
+  re-import. It used to count from the tick's completion, so each tick came later by the last
+  one's duration: with an hour-long tick, production's sync slid from 18:20 to 23:20 UTC in
+  four days (December 2026) and would have gone round the clock, through the busy hours and
+  the database's backup alike. `SYNC_TIME_UTC` pins the time of day (`catalog::sync_schedule`).
+  It has **no default hour**: every self-host reads the same public mirror, so a shared default
+  would send them all there at once, where start-anchoring leaves each at whatever hour it
+  first synced. The price is that without it a late retry does move the following days' ticks
+  (to that retry's start), while with it they return to the slot. A bad time, or an interval
+  that doesn't divide 24, refuses to boot rather than quietly syncing at another hour. A slot
+  that passes while a tick is still running is dropped (that tick's data is newer than the
+  slot asked for); one missed while the server was down is caught up at boot. Set `SYNC_INTERVAL_HOURS=0` to keep the old startup-only behaviour. `default_cards` is
   English-or-sole-language and **paper-only**
   (digital Arena/MTGO printings filtered out); switch datasets/filters in `scryfall/`.
   The parser assumes Scryfall's one-object-per-line bulk format; per-line length

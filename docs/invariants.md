@@ -5318,9 +5318,13 @@ Rationale: [`tradeoffs.md` § Server-rendered page documents and sitemaps](./tra
   **not** read oracle tags (`docs/tradeoffs.md` § Data ingest & datasets, "Tagger oracle tags").
 - **The card-sync tick self-heals — keep all four legs** (the 2026-08 outage: a stranded
   `CARD_SYNC` advisory lock plus a boot-anchored 24h ticker cost a week of daily price
-  snapshots). (1) The schedule anchors to the last *completed* tick persisted in
+  snapshots). (1) The schedule anchors to the **start** of the last *completed* tick, persisted in
   `ingest_state` (`(all, sync_tick)` via `catalog::sync_state` — the status route pins to the
-  card-data dataset, so bookkeeping rows there never surface); a skipped, errored, or
+  card-data dataset, so bookkeeping rows there never surface) — never its finish, which moved
+  every tick later by the last one's duration — or, with `SYNC_TIME_UTC`, to that time of day;
+  `catalog::sync_schedule` is the one place that decides it. Ticks are therefore a fixed time
+  apart, so a cadence gate *inside* the tick must allow for reaching it sooner than last time
+  (`spellbook::ingest::upstream_due` takes the nearest tick), or it skips a whole tick. A skipped, errored, or
   timed-out attempt retries in minutes-to-an-hour, never a full `SYNC_INTERVAL_HOURS`. (2) The
   tick body is bounded by `SYNC_TICK_DEADLINE`, so a wedged await can't hold the leader lock
   forever. (3) `capture_snapshots` runs **before** `refresh_all` and `snapshot_all` after it,

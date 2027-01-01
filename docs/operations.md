@@ -606,8 +606,14 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   the SPA via `GET /api/config`; unset = a generic message),
   `SYNC_ON_STARTUP` (`true`; import card data on boot — set `false` for offline
   dev/tests), `SYNC_INTERVAL_HOURS` (`24`; re-import cadence after the startup
-  import — `0` disables the periodic refresh; only applies when `SYNC_ON_STARTUP`
-  is on), `SEED_DUMMY_DATA` (`false`; seed a deterministic offline dummy catalog
+  import, counted from the last completed sync's **start** — `0` disables the periodic
+  refresh; only applies when `SYNC_ON_STARTUP` is on), `SYNC_TIME_UTC` (unset; `HH:MM`,
+  24-hour UTC — run the sync at that time of day, plus every `SYNC_INTERVAL_HOURS` after it
+  when that is below 24. The interval must divide 24; a malformed time or any other interval
+  refuses to boot. A time missed while the server was down is caught up at the next boot.
+  Unset, each instance keeps the hour it first synced at — there is no default hour, so
+  self-hosts don't all reach the public mirror at once; if you set it, pick your own quiet
+  time. Ignored, with a warning, when the interval is `0`), `SEED_DUMMY_DATA` (`false`; seed a deterministic offline dummy catalog
   instead of importing real data — **takes precedence** over `SYNC_ON_STARTUP`/
   `SYNC_INTERVAL_HOURS`, does no network sync, upsert-only so point it at a
   fresh/dedicated DB),
@@ -728,7 +734,7 @@ must route `/api/mcp` to the API like the rest of `/api/*` and also proxy the
   failed or missing combo sync never fails the card-sync tick — a mirror origin that doesn't
   offer the snapshot yet is a steady state the consumer just retries),
   `COMBOS_UPSTREAM_INTERVAL_DAYS` (`30`; how often the mirror origin asks Commander Spellbook
-  for the export at all — a completed import younger than this isn't even revalidated, since
+  for the export at all — a completed import younger than this, to the nearest tick, isn't even revalidated, since
   their terms ask for sparse traffic and combos change on the order of a set release; `0` =
   every card-sync tick; a failed import retries next tick regardless; mirror consumers are
   not gated, their daily poll hits this app's own origin),

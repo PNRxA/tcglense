@@ -16,6 +16,7 @@ use crate::{
         FingerprintBuild, fingerprint_build, fingerprint_import, spawn_fingerprint_build,
         spawn_fingerprint_import,
     },
+    catalog::sync_schedule::{PlannedTick, SyncSchedule},
     datasets::SyncSource,
     email::Emailer,
     entities::{prelude::User, user},
@@ -268,7 +269,7 @@ fn spawn_derived_price_passes(db: DatabaseConnection, analytics: Arc<AnalyticsCa
 /// ever run the pass. Kept separate from that bundle only because it is not a price pass.
 ///
 /// On the sync-enabled path it is **deliberately not run at boot**. `m..085` ships the
-/// column `false`, and the first tick is deferred by `ingest_state::initial_delay` — up to a
+/// column `false`, and the first tick is deferred by `catalog::sync_schedule` — up to a
 /// full `SYNC_INTERVAL_HOURS` — so a deploy carrying the migration serves every booster
 /// without its exclusive split until that tick lands. That is the same one-interval gap
 /// `m..076` accepted for the foil fold (duplicate star tiles until the first tick), taken
@@ -482,12 +483,14 @@ async fn run_sync_tick(
 /// idempotent and version-gated, so a tick with no upstream change is cheap (a small
 /// bulk-data catalog check, no ~500 MB download).
 ///
-/// The attempt schedule is anchored to the last *completed* tick persisted in
-/// `ingest_state` ([`crate::catalog::sync_state`]), not to boot time: at boot the first
-/// attempt is deferred by the remainder of the interval since that completion (so a
-/// restart minutes after a success doesn't immediately re-import), a completed tick
-/// sleeps the full interval, and an incomplete one — lock held by a peer, or over the
-/// [`SYNC_TICK_DEADLINE`] — retries after [`SYNC_RETRY_DELAY`]. The old boot-anchored
+/// The attempt schedule is anchored to the **start** of the last *completed* tick, persisted
+/// in `ingest_state` ([`crate::catalog::sync_state`]), not to boot time and not to when that
+/// tick finished (which moved every tick later by the last one's duration). When each attempt
+/// is due — that start plus the interval, or a fixed `SYNC_TIME_UTC` slot — is decided in
+/// [`crate::catalog::sync_schedule`]: a restart minutes after a success doesn't immediately
+/// re-import, and one that missed its slot does. An incomplete tick retries soon instead: after
+/// [`SYNC_RETRY_DELAY`] if a peer held the lock, [`SYNC_FAILURE_RETRY_DELAY`] if it failed or
+/// ran over the [`SYNC_TICK_DEADLINE`]. The old boot-anchored
 /// `interval` ticker retried a lost tick a *day* later, at the same wall-clock instant
 /// as the restart that cost it — a schedule that never self-healed (the 2026-08
 /// snapshot outage).
@@ -499,7 +502,7 @@ async fn run_sync_tick(
 fn spawn_card_sync(
     db: DatabaseConnection,
     http: Client,
-    sync_interval_hours: u64,
+    schedule: SyncSchedule,
     tcgcsv_user_agent: String,
     mut backfill: Option<BackfillConfig>,
     mut fingerprint: Option<FingerprintBuild>,
@@ -508,7 +511,7 @@ fn spawn_card_sync(
     database_url: String,
 ) {
     tokio::spawn(async move {
-        if sync_interval_hours == 0 {
+        if schedule.startup_only() {
             // Periodic refresh disabled: import once on startup only. The leader
             // lock keeps a second replica booting mid-import from starting its own
             // full import (the version gate only short-circuits on a *completed*
@@ -525,13 +528,14 @@ fn spawn_card_sync(
                 crate::db_lock::CARD_SYNC,
             )
             .await;
+            let started = Utc::now();
             let completed = run_sync_tick(&db, &http, &tcgcsv_user_agent, &source).await;
             // Prices/history may have changed even on an incomplete attempt (the import
             // flushes in batches): orphan cached analytics either way (#413).
             bump_all_price_epochs(&analytics).await;
             lease.release().await;
             if completed {
-                crate::catalog::sync_state::record_completed(&db).await;
+                crate::catalog::sync_state::record_completed(&db, started).await;
                 if let Some(cfg) = backfill.take() {
                     spawn_price_backfill(
                         db.clone(),
@@ -559,7 +563,7 @@ fn spawn_card_sync(
         // A recorded prior completion proves a full sync has run against this database
         // (cards + tcgplayer ids exist), so the once-per-boot follow-ups need not wait out
         // the boot deferral below for *this* process's first tick.
-        let last = crate::catalog::sync_state::last_completed(&db).await;
+        let last = crate::catalog::sync_state::last_completed_start(&db).await;
         if last.is_some() {
             if let Some(cfg) = backfill.take() {
                 spawn_price_backfill(
@@ -575,17 +579,15 @@ fn spawn_card_sync(
                 spawn_fingerprint_build(db.clone(), cfg);
             }
         }
-        let interval = Duration::from_secs(sync_interval_hours.saturating_mul(60 * 60));
-        let mut delay =
-            crate::catalog::ingest_state::initial_delay(last, sync_interval_hours, Utc::now());
-        if !delay.is_zero() {
+        let mut next = schedule.first_tick(last, Utc::now());
+        if !next.delay.is_zero() {
             tracing::info!(
-                defer_secs = delay.as_secs(),
+                defer_secs = next.delay.as_secs(),
                 "card sync completed recently; deferring the first tick"
             );
         }
         loop {
-            tokio::time::sleep(delay).await;
+            tokio::time::sleep(next.delay).await;
             // Leader-gate the attempt: exactly one replica refreshes + snapshots at a
             // time. A losing replica retries soon rather than in a full interval — a
             // crashed leader's session lock auto-releases, a killed one's lingering
@@ -604,17 +606,18 @@ fn spawn_card_sync(
                      replica — or, on a single instance, a killed predecessor's session \
                      awaiting the keepalive reap)"
                 );
-                delay = SYNC_RETRY_DELAY;
+                next = PlannedTick::after(SYNC_RETRY_DELAY, Utc::now());
                 continue;
             };
+            let started = next.started_at(Utc::now());
             let completed = run_sync_tick(&db, &http, &tcgcsv_user_agent, &source).await;
             // Prices/history may have changed even on an incomplete attempt (the import
             // flushes in batches): orphan cached analytics either way (#413).
             bump_all_price_epochs(&analytics).await;
             lease.release().await;
-            delay = if completed {
-                crate::catalog::sync_state::record_completed(&db).await;
-                interval
+            next = if completed {
+                crate::catalog::sync_state::record_completed(&db, started).await;
+                schedule.after_completed(started, Utc::now())
             } else {
                 // Provider error or deadline: retry re-attempts real fetches, so back
                 // off further than the lock-probe retry. Nothing is recorded, so a
@@ -624,7 +627,7 @@ fn spawn_card_sync(
                     retry_secs = SYNC_FAILURE_RETRY_DELAY.as_secs(),
                     "card-sync tick incomplete; retrying"
                 );
-                SYNC_FAILURE_RETRY_DELAY
+                PlannedTick::after(SYNC_FAILURE_RETRY_DELAY, Utc::now())
             };
             if completed {
                 // After the first completed sync, cards carry their tcgplayer_id, so
@@ -867,7 +870,7 @@ pub async fn start(state: &AppState, http: &Client) {
         spawn_card_sync(
             state.db.clone(),
             http.clone(),
-            state.config.sync_interval_hours,
+            SyncSchedule::new(state.config.sync_interval_hours, state.config.sync_time_utc),
             state.config.tcgcsv_user_agent.clone(),
             backfill,
             fingerprint,

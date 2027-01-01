@@ -4,8 +4,8 @@
 //! **Fetched sparsely.** Commander Spellbook asks for sparse traffic and the dataset moves
 //! on the order of a set release, so in upstream mode a completed import younger than
 //! `COMBOS_UPSTREAM_INTERVAL_DAYS` (default 30) isn't even asked about — [`upstream_due`]
-//! reads the last completed run's `finished_at` through the same `initial_delay` policy
-//! the Secret Lair sync defers by. A mirror consumer is not gated: its daily poll hits
+//! reads the last completed run's `finished_at` and picks the tick nearest to the interval.
+//! A mirror consumer is not gated: its daily poll hits
 //! this app's own origin, which costs the source nothing, and keeps self-hosts fresh.
 //!
 //! **Version-gated on the document's `ETag`** through `ingest_state` `(mtg, combos)`,
@@ -32,6 +32,7 @@
 //! confidently report "no combos".
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use chrono::Utc;
 use futures_util::TryStreamExt;
@@ -100,6 +101,7 @@ async fn refresh_inner(
         && !upstream_due(
             state.as_ref(),
             source.combos_upstream_interval_hours(),
+            source.tick_interval_hours(),
             Utc::now(),
         )
     {
@@ -198,18 +200,26 @@ async fn refresh_inner(
 }
 
 /// Whether the upstream export should be asked for at all: `true` unless a **completed**
-/// import finished less than `interval_hours` ago (`0` = always). An errored, running or
+/// import finished less than about `interval_hours` ago (`0` = always). "About" is half a
+/// tick: this is only ever asked from a sync tick, and those come a fixed time apart, so the
+/// tick one interval later is a few minutes *short* of it whenever it gets here sooner than
+/// the last one did — or hours short, if that one was a late retry. Taking the tick nearest to
+/// the interval keeps the cadence; an exact comparison would slip a whole tick. An errored, running or
 /// absent row is always due — the sparse cadence must never turn a failed import into a
 /// month-long gap. Pure (takes `now`), like the deferral it borrows.
 fn upstream_due(
     state: Option<&crate::entities::ingest_state::Model>,
     interval_hours: u64,
+    tick_interval_hours: u64,
     now: chrono::DateTime<Utc>,
 ) -> bool {
     let last_completed = state
         .filter(|s| s.status == "complete")
         .and_then(|s| s.finished_at);
-    initial_delay(last_completed, interval_hours, now).is_zero()
+    // Never more than half the cadence itself, so sparse ticks can't make every retry due.
+    let half_tick_minutes = interval_hours.min(tick_interval_hours).saturating_mul(30);
+    let slack = Duration::from_secs(half_tick_minutes.saturating_mul(60));
+    initial_delay(last_completed, interval_hours, now) <= slack
 }
 
 /// Marks a version the ingest minted itself (no `ETag` on the document) — never sent back
@@ -558,13 +568,71 @@ mod tests {
             finished_at: Some(now - chrono::Duration::hours(finished_hours_ago)),
         };
         // Never imported: due. Completed a day ago against a 30-day cadence: not due.
-        assert!(upstream_due(None, 720, now));
-        assert!(!upstream_due(Some(&row("complete", 24)), 720, now));
+        assert!(upstream_due(None, 720, 24, now));
+        assert!(!upstream_due(Some(&row("complete", 24)), 720, 24, now));
         // Past the cadence, or a cadence of "every tick": due.
-        assert!(upstream_due(Some(&row("complete", 721)), 720, now));
-        assert!(upstream_due(Some(&row("complete", 1)), 0, now));
+        assert!(upstream_due(Some(&row("complete", 721)), 720, 24, now));
+        assert!(upstream_due(Some(&row("complete", 1)), 0, 24, now));
         // A failed run is always due — the cadence never hides a failure for a month.
-        assert!(upstream_due(Some(&row("error", 1)), 720, now));
+        assert!(upstream_due(Some(&row("error", 1)), 720, 24, now));
+    }
+
+    /// Ticks start a fixed time apart but reach the combos at a varying moment: whichever way
+    /// that moves, the import runs on the tick one interval later and on none in between.
+    #[test]
+    fn the_upstream_fetch_keeps_its_cadence_across_uneven_ticks() {
+        use crate::entities::ingest_state::Model;
+        let first = chrono::DateTime::<Utc>::from_timestamp(1_798_473_600, 0).expect("time");
+        // Minutes into each tick that the combo pass runs; 300 is a late retry.
+        let minutes_in = [60, 75, 20, 45, 300, 10, 55, 5, 90, 30];
+        let runs = |interval_hours: u64, tick_hours: u64| -> Vec<usize> {
+            let mut state: Option<Model> = None;
+            let mut ran = Vec::new();
+            for (tick, minutes) in minutes_in.iter().cycle().take(61).enumerate() {
+                let start = first + chrono::Duration::hours((tick as u64 * tick_hours) as i64);
+                let now = start + chrono::Duration::minutes(*minutes);
+                if upstream_due(state.as_ref(), interval_hours, tick_hours, now) {
+                    ran.push(tick);
+                    state = Some(Model {
+                        id: 1,
+                        game: GAME.to_string(),
+                        dataset: DATASET.to_string(),
+                        source_updated_at: None,
+                        status: "complete".to_string(),
+                        detail: None,
+                        sets_imported: 0,
+                        cards_imported: 0,
+                        started_at: None,
+                        finished_at: Some(now),
+                    });
+                }
+            }
+            ran
+        };
+        assert_eq!(runs(24, 24), (0..61).collect::<Vec<_>>());
+        assert_eq!(runs(720, 24), [0, 30, 60]);
+        assert_eq!(runs(48, 24), (0..61).step_by(2).collect::<Vec<_>>());
+    }
+
+    /// The slack never lets an hourly retry of a tick that failed elsewhere ask again.
+    #[test]
+    fn a_retry_of_the_same_tick_does_not_refetch_the_combos() {
+        use crate::entities::ingest_state::Model;
+        let now = Utc::now();
+        let row = Model {
+            id: 1,
+            game: GAME.to_string(),
+            dataset: DATASET.to_string(),
+            source_updated_at: None,
+            status: "complete".to_string(),
+            detail: None,
+            sets_imported: 0,
+            cards_imported: 0,
+            started_at: None,
+            finished_at: Some(now - chrono::Duration::hours(2)),
+        };
+        assert!(!upstream_due(Some(&row), 24, 24, now));
+        assert!(!upstream_due(Some(&row), 24, 168, now));
     }
 
     #[test]
