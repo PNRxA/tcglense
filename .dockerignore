@@ -7,6 +7,11 @@
 # Node deps + build output (rebuilt in the web-builder stage)
 **/node_modules
 web/dist
+web/dist-app
+
+# The mobile app's native projects (docs/mobile-app.md); no image builds them
+web/android
+web/ios
 
 # Local databases + downloaded/cached data
 **/*.db

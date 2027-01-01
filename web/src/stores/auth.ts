@@ -14,6 +14,8 @@ import {
   refresh as apiRefresh,
   resetPassword as apiResetPassword,
 } from '@/lib/api'
+import { isNativeApp } from '@/lib/platform'
+import { loadSession } from '@/native/load'
 
 // Cross-tab refresh coordination.
 //
@@ -136,6 +138,29 @@ export const useAuthStore = defineStore('auth', () => {
     })
   }
 
+  /** The packaged app's sign-in: spend the code its browser sign-in came back with. The refresh
+   * token stays in `native/session.ts`, which has stored it by the time this adopts anything. */
+  async function openAppSession(args: { code: string; codeVerifier: string; redirectUri: string }) {
+    const epoch = ++sessionEpoch
+    clearSessionState()
+    restoreRecoverable.value = false
+    await queueSessionMutation(async () => {
+      const { openStoredSession, hasStoredSession } = await loadSession()
+      let session
+      try {
+        session = await openStoredSession(args)
+      } catch (error) {
+        // The code was refused or lost, but an earlier session may still be stored: let the next
+        // restore try it instead of looking signed out until the app restarts.
+        const stored = await hasStoredSession()
+        if (epoch === sessionEpoch) restoreRecoverable.value = stored
+        throw error
+      }
+      if (epoch !== sessionEpoch) throw sessionChangedError()
+      adoptSession(session.access_token, session.user)
+    })
+  }
+
   // There is deliberately no action for registration step one: sending the email
   // never mints a session. Completion does live here because it writes the shared
   // refresh cookie and must be ordered with refresh/logout/login/reset.
@@ -180,7 +205,8 @@ export const useAuthStore = defineStore('auth', () => {
     sessionResolved.value = true
     await queueSessionMutation(async () => {
       try {
-        await apiLogout()
+        if (isNativeApp()) await (await loadSession()).endStoredSession()
+        else await apiLogout()
       } catch {
         // Best effort: revoke/clear server-side if possible, but always clear locally.
       } finally {
@@ -232,6 +258,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function doRefresh(epoch: number): Promise<boolean> {
+    if (isNativeApp()) return doAppRefresh(epoch)
     if (await attemptRefresh(epoch)) return true
     if (epoch !== sessionEpoch) return false
 
@@ -266,6 +293,27 @@ export const useAuthStore = defineStore('auth', () => {
       // old cookie before the winner's response landed. Keep the session posture
       // and let a later refresh/router restore pick up the winner's live cookie.
       restoreRecoverable.value = true
+    }
+    return false
+  }
+
+  /** The packaged app's refresh. Its token is its own (no other tab, no cookie), so what each
+   * answer means is decided in `native/session.ts`; this only applies the outcome. */
+  async function doAppRefresh(epoch: number): Promise<boolean> {
+    const { refreshStoredSession } = await loadSession()
+    const outcome = await refreshStoredSession()
+    if (epoch !== sessionEpoch) return false
+    if (outcome.kind === 'session') {
+      user.value = outcome.session.user
+      accessToken.value = outcome.session.access_token
+      restoreRecoverable.value = false
+      return true
+    }
+    if (outcome.kind === 'kept') {
+      restoreRecoverable.value = true
+    } else {
+      clearSessionState()
+      restoreRecoverable.value = false
     }
     return false
   }
@@ -416,6 +464,7 @@ export const useAuthStore = defineStore('auth', () => {
     sessionResolved,
     restoreRecoverable,
     login,
+    openAppSession,
     prepareForRegistrationCompletion,
     completeRegistration,
     setUser,

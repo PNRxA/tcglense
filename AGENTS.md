@@ -10,6 +10,7 @@ in its area:
 - [`docs/architecture.md`](./docs/architecture.md) — the annotated file map for `api/src/` and `web/src/`, plus test organization
 - [`docs/design-system.md`](./docs/design-system.md) — design tokens (`web/src/assets/main.css`), the status/foil/rarity color vocabulary, chart-palette validation, and the artifacts coupled to any palette change
 - [`docs/operations.md`](./docs/operations.md) — running, commands, CI, e2e, releases, Docker, and the full environment-variable reference (authoritative: `api/src/config.rs`, `api/.env.example`)
+- [`docs/mobile-app.md`](./docs/mobile-app.md) — the packaged iOS/Android app: how the shell works, building it, the server settings it needs, changing the placeholder bundle id, what is untested
 - Self-hosting / deploying: [`docs/self-hosting.md`](./docs/self-hosting.md) (deploy hub), then [`docs/deploy-digitalocean.md`](./docs/deploy-digitalocean.md) (Droplet, recommended) · [`docs/deploy-app-platform.md`](./docs/deploy-app-platform.md) (PaaS)
 
 **TCGLense** tracks trading-card games: a card catalog (MTG first, via Scryfall),
@@ -25,6 +26,9 @@ email-first auth (Turnstile + rate limiting), and a public API with scoped `tcgl
 |--------|-------------------------|-------|
 | `api/` | Backend (HTTP JSON API) | Rust 2024 · axum 0.8 · SeaORM 1.1 · SQLite by default, Postgres picked at runtime by the `DATABASE_URL` scheme · JWT (HS256) · Argon2 |
 | `web/` | Frontend (SPA)          | Vue 3.5 · Vite 8 · Pinia · TanStack Query (vue-query) · vue-router · Tailwind 4 · shadcn-vue · TypeScript |
+
+The **mobile app** is `web/` in a Capacitor shell (`web/android/`, `web/ios/`, app-only code in
+`web/src/native/`) — `docs/mobile-app.md`.
 
 The `tcglense` **CLI + TUI** client lives in its own repository —
 [PNRxA/tcglense-cli](https://github.com/PNRxA/tcglense-cli) — and is **not** in this tree.
@@ -73,7 +77,8 @@ Skeleton only — the full annotated map is [`docs/architecture.md`](./docs/arch
   `collection_import/` · `deck_import/` · `oauth/` (authorization server) · `mcp/` (the
   remote MCP endpoint) · `security_tests/` (HTTP-level suites driving the real router).
 - `web/src/`: `views/` + `router/` · `components/` · `composables/` (query hooks) ·
-  `stores/` (Pinia) · `lib/api/` (typed client; `generated/` = ts-rs wire types).
+  `stores/` (Pinia) · `lib/api/` (typed client; `generated/` = ts-rs wire types) · `native/`
+  (the packaged app only).
 
 ## Adding a backend feature
 
@@ -153,6 +158,9 @@ area**; rationale: `docs/tradeoffs.md`; wire shapes: `docs/api-contracts.md`.
 
 **[Request logging](./docs/invariants.md#request-logging)**
 - The slow-request line (`slow_requests.rs`, `SLOW_REQUEST_MS`) carries the route template, never a raw path, query or identity; a new long-poll route joins its `HELD_OPEN_ROUTES`.
+
+**[The packaged mobile app](./docs/invariants.md#the-packaged-mobile-app)**
+- App-only code is `web/src/native/`, reached only through `native/load.ts` behind `isNativeApp()` (app build **and** native shell), so the website ships none of it; in the app every request is `credentials: 'omit'`; the refresh token is only ever in secure storage (never a log: `loggingBehavior: 'none'` stays), never leaves `native/session.ts`, rotates one at a time inside the auth store's queue and is stored before its answer is used — only `refresh_invalid` or a lost `refresh_superseded` ends the session (branch on the `code`, never the message; an unknown or missing code keeps the token); a callback counts only for the pending sign-in's `state`, and reopening the browser keeps that `state`; a hand-written overlay is listed in `native/backButton.ts`; no `.gz` file in the app's assets.
 
 **[OAuth authorization server](./docs/invariants.md#oauth-authorization-server)**
 - On iff `Config::oauth_enabled()` (`OAUTH_ENABLED` or `MCP_ENABLED`; MCP-only pieces stay behind `MCP_ENABLED`); off = no routes and a `tcgo_` bearer is a plain 401; only hashes stored; prefixes never `tcgl_`.

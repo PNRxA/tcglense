@@ -34,7 +34,7 @@ async function exportCollection(format: CollectionExportFormat) {
   exportMessage.value = null
   try {
     const blob = await auth.authFetch((token) => exportCollectionCsv(token, game.value, format))
-    downloadBlob(blob, `tcglense-${game.value}-collection-${format}.csv`)
+    await downloadBlob(blob, `tcglense-${game.value}-collection-${format}.csv`)
   } catch (err) {
     exportMessage.value = err instanceof ApiError ? err.message : 'Export failed. Please try again.'
   } finally {

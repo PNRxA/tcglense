@@ -1,9 +1,10 @@
 import { fileURLToPath, URL } from 'node:url'
 import { createReadStream, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { gunzipSync } from 'node:zlib'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 import tailwindcss from '@tailwindcss/vite'
@@ -64,9 +65,9 @@ const OG_IMAGE_URL = `${SITE_URL}${OG_IMAGE_PATH}`
 // which release is deployed (issue #250). Read here rather than imported so vue-tsc's
 // project build doesn't pull package.json (outside src/) into the app's type graph.
 const APP_VERSION = (
-  JSON.parse(
-    readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf-8'),
-  ) as { version: string }
+  JSON.parse(readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf-8')) as {
+    version: string
+  }
 ).version
 
 function robotsTxt(): string {
@@ -171,6 +172,8 @@ function seoDiscoveryFiles(): Plugin {
   }
   return {
     name: 'tcglense-seo-discovery-files',
+    // They describe a site to crawlers; the packaged app's files are nobody's site.
+    apply: (_config, { mode }) => mode !== 'app',
     // The dev and preview servers expose different types, so register on each.
     configureServer(server) {
       server.middlewares.use(handle)
@@ -232,8 +235,12 @@ function tesseractAssets(): Plugin {
   const sources = Object.fromEntries(
     Object.entries(TESSERACT_ASSETS).map(([out, pkgPath]) => [out, require.resolve(pkgPath)]),
   )
+  let appBuild = false
   return {
     name: 'tcglense-tesseract-assets',
+    configResolved(config) {
+      appBuild = config.mode === 'app'
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = req.url?.split('?')[0]
@@ -257,8 +264,63 @@ function tesseractAssets(): Plugin {
     },
     generateBundle() {
       for (const [fileName, source] of Object.entries(sources)) {
-        this.emitFile({ type: 'asset', fileName, source: readFileSync(source) })
+        const bytes = readFileSync(source)
+        // Android's build unpacks any `.gz` asset and drops the extension, so the packaged app
+        // would ask for a file that isn't there. Ship it unpacked under its real name instead.
+        if (appBuild && fileName.endsWith('.gz')) {
+          this.emitFile({
+            type: 'asset',
+            fileName: fileName.slice(0, -3),
+            source: gunzipSync(bytes),
+          })
+        } else {
+          this.emitFile({ type: 'asset', fileName, source: bytes })
+        }
       }
+    },
+  }
+}
+
+// The packaged mobile app's build (`npm run build:app` = `--mode app`, docs/mobile-app.md). It has
+// no server beside it, so it must name the one it talks to: checked here because a build without
+// it looks fine and then can't load anything. Its output stays apart from `dist/`, so neither
+// build can end up shipped as the other.
+//
+// https, because Android blocks plain http from the app: such a build would look permanently
+// offline. http to this machine stays allowed, for opening the build in a desktop browser.
+function isAppServerOrigin(value: string | undefined): boolean {
+  if (!value || !URL.canParse(value)) return false
+  const { origin, protocol, hostname } = new URL(value)
+  if (origin !== value) return false
+  return (
+    protocol === 'https:' ||
+    (protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(hostname))
+  )
+}
+
+function appBuild(): Plugin {
+  return {
+    name: 'tcglense-app-build',
+    apply: (_config, { mode, command }) => mode === 'app' && command === 'build',
+    config(_config, { mode }) {
+      const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_')
+      for (const name of ['VITE_API_URL', 'VITE_PUBLIC_SITE_URL']) {
+        const value = env[name]
+        if (name === 'VITE_PUBLIC_SITE_URL' && !value) continue
+        if (!isAppServerOrigin(value)) {
+          throw new Error(`${name} must be a bare https origin, e.g. https://example.com`)
+        }
+      }
+      return { build: { outDir: 'dist-app' } }
+    },
+    // The shell's `server.errorPath` (capacitor.config.ts): what a phone whose web view is too
+    // old for the bundle gets, so it is a plain file and not part of the bundle.
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'app-error.html',
+        source: readFileSync(new URL('./src/native/app-error.html', import.meta.url)),
+      })
     },
   }
 }
@@ -271,7 +333,14 @@ export default defineConfig({
     // with Vite's own env injection.
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(APP_VERSION),
   },
-  plugins: [vue(), vueDevTools(), tailwindcss(), seoDiscoveryFiles(), tesseractAssets()],
+  plugins: [
+    vue(),
+    vueDevTools(),
+    tailwindcss(),
+    seoDiscoveryFiles(),
+    tesseractAssets(),
+    appBuild(),
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

@@ -1,0 +1,81 @@
+name: Mobile app
+
+# Builds the Android debug APK of the packaged app (docs/mobile-app.md). Unsigned beyond the
+# runner's throwaway debug key and never published: it proves the shell still builds and gives a
+# file to try on a phone. iOS needs a macOS runner and a signing team, so it isn't built here.
+
+on:
+  push:
+    branches: [main]
+    paths: &app-paths
+      - 'web/**'
+      - '!web/e2e/**'
+      - '!web/**/__tests__/**'
+      - '!web/**/*.md'
+      - '!web/ios/**'
+      - '.github/workflows/mobile.yml'
+  pull_request:
+    paths: *app-paths
+  workflow_dispatch:
+
+# A newer push to the same branch/PR cancels the in-flight run.
+concurrency:
+  group: mobile-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  android-debug:
+    name: Android debug APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # Capacitor 8's Android libraries compile with Java 21. The runner image already has the
+      # Android SDK, with its licences accepted.
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            web/android/**/*.gradle
+            web/android/gradle/wrapper/gradle-wrapper.properties
+            web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Set the repository variable MOBILE_API_URL to build against another server.
+      - name: Build the web app for the shell
+        env:
+          VITE_API_URL: ${{ vars.MOBILE_API_URL || 'https://tcglense.com' }}
+        run: npm run build:app
+
+      - name: Copy it into the Android project
+        run: npx cap sync android
+
+      - name: Build the debug APK
+        working-directory: web/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: tcglense-debug-apk
+          path: web/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7

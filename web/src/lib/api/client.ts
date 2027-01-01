@@ -1,8 +1,18 @@
 import { announceMaintenance, MAINTENANCE_ERROR_CODE } from '@/lib/maintenance'
+import { isNativeApp } from '@/lib/platform'
 
 // Empty base -> relative '/api/...' URLs, which go through the Vite dev proxy in
 // dev and are same-origin in production. Override with VITE_API_URL if needed.
 export const API_URL = import.meta.env.VITE_API_URL ?? ''
+
+/**
+ * Whether a request may carry cookies. The website needs its refresh cookie; the packaged app
+ * must never ask for one: its origin is refused `Access-Control-Allow-Credentials`, so the
+ * browser would throw the answer away.
+ */
+function credentialsMode(requested: RequestCredentials = 'include'): RequestCredentials {
+  return isNativeApp() ? 'omit' : requested
+}
 
 /** Error thrown for non-2xx responses, carrying the server message and HTTP status. */
 export class ApiError extends Error {
@@ -88,7 +98,8 @@ interface RequestOptions {
   cache?: RequestCache
   /**
    * Whether the browser may attach and store cookies. `'include'` (the refresh cookie) unless
-   * a caller manages its own refresh token (`appSession.ts`), which passes `'omit'`.
+   * a caller manages its own refresh token (`appSession.ts`), which passes `'omit'`. Always
+   * `'omit'` in the packaged app (`credentialsMode`).
    */
   credentials?: RequestCredentials
 }
@@ -151,13 +162,13 @@ export function listQuery(params: {
  * single 401-refresh-and-retry fire (a bare `fetch` resolves on 401 and would skip it).
  *
  * `token` is optional: the collection and deck exports are per-user and pass one, the
- * card-search export is a public catalog read and doesn't. `credentials: 'include'`
- * either way, matching `request` — a public read simply has no cookie to act on.
+ * card-search export is a public catalog read and doesn't. The credentials mode is
+ * `request`'s either way — a public read simply has no cookie to act on.
  */
 export async function requestBlob(path: string, token?: string): Promise<Blob> {
   const response = await fetch(`${API_URL}${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    credentials: 'include',
+    credentials: credentialsMode(),
   })
   if (!response.ok) {
     throw await apiErrorFromResponse(response, `Export failed with status ${response.status}`)
@@ -217,7 +228,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       method,
       headers,
       // Send/receive the httpOnly refresh cookie (tcglense_refresh) by default.
-      credentials: options.credentials ?? 'include',
+      credentials: credentialsMode(options.credentials),
       cache: options.cache,
       keepalive: options.keepalive,
       signal,
