@@ -1810,7 +1810,8 @@ The remote [Model Context Protocol](https://modelcontextprotocol.io) endpoint `/
   may be worded as contents or as a promise, and `productCounts.ts` words both:
   `expectedValueHeading` ("per pack" vs "per copy", always "on average"), `cardsPerPackLabel`
   (a fractional expectation printed as the range it really is — `14–15 cards per pack` — never
-  a fake decimal), `oddsLabel` ("1 in 24 packs"; "most packs" under 1.5, where a ratio stops
+  a fake decimal — except that a sliver its God Pack explains reads `usually 14 cards per
+  pack`), `oddsLabel` ("1 in 24 packs"; "most packs" under 1.5, where a ratio stops
   informing), `godPackOddsLabel` ("about 1 in 1,000 packs, on average"), `boosterLabel`, `evVersusPrice` / `openingVersusPrice` (a *share of* today's
   price, never a gain), `openingSummary` (past tense, singular to this run). Its spec pins that
   no such string reads as containment and that every money figure keeps its qualifier, and each

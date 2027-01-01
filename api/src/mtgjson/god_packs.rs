@@ -552,7 +552,30 @@ mod tests {
         let land = derived(&config, "godPackFoilLand");
         assert!(land.foil);
         assert_eq!(ids(land), vec!["sf-island"], "a nonbasic is not one");
-        assert!(derived(&config, "godPackFoilRareMythic").foil);
+        let default_frame = derived(&config, "godPackFoilRareMythic");
+        assert!(default_frame.foil);
+        assert_eq!(default_frame.cards.len(), 13, "twelve rares and a mythic");
+        assert!(!ids(default_frame).iter().any(|id| id.contains("bf")));
+        for (name, foil) in [
+            ("godPackBoosterFun", false),
+            ("godPackFoilBoosterFun", true),
+        ] {
+            let sheet = derived(&config, name);
+            assert_eq!(sheet.foil, foil, "{name}");
+            assert_eq!(
+                ids(sheet),
+                [
+                    "sf-bf1",
+                    "sf-bf2",
+                    "sf-bf3",
+                    "sf-bf4",
+                    "sf-bf5",
+                    "sf-bf6",
+                    "sf-headliner"
+                ],
+                "{name}"
+            );
+        }
     }
 
     /// Relative scarcity carries over from the ordinary sheets: a mythic stays half as likely
@@ -666,6 +689,36 @@ mod tests {
         upstream["boosters"][1]["contents"]["jackpot"] = json!(14);
         upstream["sheets"]["jackpot"]["cards"]["c1"] = json!(1);
         assert!(!build("NAU", "play", upstream).variants[1].god_pack);
+    }
+
+    /// Upstream would split the pack across its sheets, so the rares are counted over all of
+    /// them — and a collector pack's own land sheet doesn't count towards them.
+    #[test]
+    fn an_upstream_god_pack_split_across_sheets_is_flagged() {
+        let collector = |fun: u32| {
+            let mut upstream = booster();
+            upstream["sheets"]["jackpotRare"] = sheet(true, 1, 0, &[("m1", 1)]);
+            upstream["sheets"]["jackpotFun"] = sheet(false, 0, 1, &[]);
+            upstream["sheets"]["jackpotFoilFun"] = sheet(true, 0, 1, &[]);
+            upstream["sheets"]["jackpotLand"] = sheet(true, 0, 0, &[("island", 1)]);
+            upstream["boosters"]
+                .as_array_mut()
+                .expect("variants")
+                .push(json!({
+                    "contents": {
+                        "jackpotRare": 3, "jackpotFun": 3, "jackpotFoilFun": fun, "jackpotLand": 1
+                    },
+                    "weight": 1
+                }));
+            build("NAU", "collector", upstream)
+        };
+        let whole = collector(5);
+        assert_eq!(whole.variants.len(), 3);
+        assert!(whole.variants[2].god_pack);
+        // Ten rares and the land are eleven cards, but not eleven rares.
+        let short = collector(4);
+        assert_eq!(short.variants.len(), 4);
+        assert!(!short.variants[2].god_pack && short.variants[3].god_pack);
     }
 
     /// Nothing half-done: a slot its sheets can't fill, an overflowing total, an empty

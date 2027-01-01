@@ -77,8 +77,10 @@ const contributors = computed(() => ev.value?.top.slice(0, TOP_CONTRIBUTORS) ?? 
 const { hrefFor, onActivate, warm } = useDetailModalLink()
 
 /** Picks are an expectation over the pack's variants, so a slot that isn't a whole number
- * keeps its decimals rather than rounding to a count it never deals. */
+ * keeps its decimals rather than rounding to a count it never deals. A God Pack's sheets are
+ * drawn so rarely that two decimals would read as never. */
 function picksLabel(picks: number): string {
+  if (picks > 0 && picks < 0.01) return '<0.01'
   return Number.isInteger(picks) ? String(picks) : picks.toFixed(2)
 }
 </script>

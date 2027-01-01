@@ -185,6 +185,24 @@ describe('ProductBoosterValue', () => {
     expect(wrapper.text()).not.toContain('God Pack')
   })
 
+  it('never prints a rarely drawn God Pack sheet as zero picks', async () => {
+    const wrapper = await mountPanel({
+      ev: productEv({
+        packs: [
+          pack({
+            god_pack_one_in: 1000,
+            slots: [slot({ picks: 6.993 }), slot({ sheet: 'godPackBoosterFun', picks: 0.002 })],
+          }),
+        ],
+      }),
+    })
+    await expand(wrapper)
+    const cells = wrapper.findAll('td').map((cell) => cell.text())
+    expect(cells).toContain('6.99')
+    expect(cells).toContain('<0.01')
+    expect(cells).not.toContain('0.00')
+  })
+
   it('names the coverage only when some picks are unpriced', async () => {
     const whole = await mountPanel({ ev: productEv() })
     expect(whole.text()).not.toContain('of picks priced')

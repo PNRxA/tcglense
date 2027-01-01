@@ -3507,8 +3507,8 @@ interesting decisions are the ones *not* taken:
   rare would swamp the expected value. "Booster Fun" is read off the treatment
   (borderless, showcase, extended art, a headliner) as well as MTGJSON's `boosterfun`
   promo type, because upstream has all but stopped stating that one: from Lorwyn Eclipsed
-  (2026-01) on, selecting on it alone finds nothing and the God Pack would silently never
-  appear. The celebration card is left out: it isn't a catalog card. The entry **retires
+  (2026-01) on, selecting on it alone finds at most a stray card, too few to fill a slot, so the
+  God Pack would silently never appear. The celebration card is left out: it isn't a catalog card. The entry **retires
   itself**: a variant upstream states that already deals that many cards off all-rare
   sheets is flagged and keeps its own odds. A full hand-authored Nauctis booster was
   rejected, although MTGJSON had no `booster` map for the set when this was written: every
