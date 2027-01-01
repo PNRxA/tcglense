@@ -14,9 +14,11 @@
 
 mod harness;
 
+mod account_deletion;
 mod alerts;
 mod almanac;
 mod api_keys;
+mod app_sign_in;
 mod art_tags;
 mod artist_stats;
 mod binder_arrange;
@@ -122,6 +124,7 @@ mod printer_slips;
 mod printers;
 mod products;
 mod public_collection;
+mod public_config;
 mod public_wishlist;
 mod rate_limit;
 mod readiness;

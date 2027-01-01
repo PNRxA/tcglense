@@ -47,7 +47,7 @@ onUnmounted(() => {
 <template>
   <div
     v-if="visible"
-    class="fixed top-0 right-0 left-0 z-50 h-[2.5px] overflow-hidden"
+    class="top-safe-0 fixed right-0 left-0 z-50 h-[2.5px] overflow-hidden"
     role="progressbar"
     aria-label="Loading page"
   >

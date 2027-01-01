@@ -34,7 +34,8 @@ const warm = (to: string) => prefetchRouteChunks(router, to)
 </script>
 
 <template>
-  <footer class="border-t">
+  <!-- Below md the shell's own bottom padding (the tab bar's height) holds the inset. -->
+  <footer class="md:pb-safe-0 border-t">
     <div class="mx-auto max-w-page px-4 py-10">
       <!-- Tier 1: link columns. Col 1 is the brand; cols 2–4 sit inside one Footer nav
            landmark (display:contents so the grid still lays them out); Product, the long one, runs in two. -->

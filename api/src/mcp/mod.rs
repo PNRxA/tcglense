@@ -119,7 +119,8 @@ pub fn allowed_hosts(config: &Config) -> Vec<String> {
 /// forwards its page's `Origin` must not be refused here.
 ///
 /// This is **not** browser support. The app has no CORS for this endpoint (the router's one
-/// `CorsLayer` allows only the Vite dev origin), so a web page calling `/api/mcp` — or the
+/// `CorsLayer` allows only the Vite dev origin here; `CORS_ALLOWED_ORIGINS` is for the
+/// first-party app's REST calls and skips it), so a web page calling `/api/mcp` — or the
 /// OAuth discovery, registration and token endpoints — directly from another origin is
 /// blocked by the browser whatever this list says. Browser-based MCP clients that call the
 /// endpoint from a page are unsupported; the MCP Inspector works in CLI mode or through its

@@ -25,6 +25,7 @@
 use chrono::Utc;
 use sea_orm::{ActiveModelTrait, DatabaseTransaction, Set, TransactionTrait};
 
+use crate::auth::refresh::require_live_account;
 use crate::db::is_unique_violation;
 use crate::entities::{play_room, play_seat, user};
 use crate::error::AppError;
@@ -164,6 +165,8 @@ pub(crate) async fn try_seat(
     name: &str,
 ) -> Result<Option<AssistantJoin>, AppError> {
     let txn = state.db.begin().await?;
+    // No foreign key to `users` here either: the account lock, as in the human join.
+    require_live_account(&txn, user.id).await?;
     // Re-read inside the transaction, as the human join does: the lobby gate, the chair count,
     // "still at the table" and "already seated" are decided against the state this insert
     // lands in.

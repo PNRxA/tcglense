@@ -196,10 +196,7 @@ const docsLinkClass =
            Alerts deliberately isn't here any more — account-scoped notification settings
            live in UserMenu (App.vue renders it at every width, outside the `lg` gate), so
            nothing became unreachable. That is a decision, not a regression. -->
-      <div
-        class="mt-auto flex flex-col gap-2 border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
-        @click="onNavClick"
-      >
+      <div class="mt-auto flex flex-col gap-2 border-t p-4 pb-safe-4" @click="onNavClick">
         <Button
           v-if="scan"
           variant="secondary"

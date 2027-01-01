@@ -163,7 +163,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
         </section>
       </div>
 
-      <div class="xl:bg-card xl:sticky xl:top-4 xl:rounded-xl xl:border xl:p-4">
+      <div class="xl:bg-card xl:sticky xl:top-safe-4 xl:rounded-xl xl:border xl:p-4">
         <nav
           aria-label="Previous and next rule"
           class="mt-10 flex items-center justify-between gap-4 border-t pt-6 text-sm xl:mt-0 xl:grid xl:grid-cols-2 xl:gap-x-3 xl:gap-y-2 xl:border-t-0 xl:pt-0"

@@ -182,3 +182,36 @@ async fn logout_revokes_the_refresh_family_and_is_idempotent() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+/// Installed apps branch on the codes and the SPA on the superseded message, so both are pinned
+/// here for the cookie and in `app_sign_in` for the body.
+#[tokio::test]
+async fn each_refusal_carries_its_stable_code() {
+    let app = test_app().await;
+    let (_, t1) = register(&app, "codes@example.com", "password123").await;
+    let (status, _, _) = send(&app, post_with_cookie("/api/auth/refresh", &t1)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let no_cookie = Request::builder()
+        .method("POST")
+        .uri("/api/auth/refresh")
+        .body(Body::empty())
+        .unwrap();
+    for (request, message, code) in [
+        (no_cookie, "missing refresh token", "refresh_missing"),
+        (
+            post_with_cookie("/api/auth/refresh", "nonsense"),
+            "invalid refresh token",
+            "refresh_invalid",
+        ),
+        (
+            post_with_cookie("/api/auth/refresh", &t1),
+            "refresh token superseded",
+            "refresh_superseded",
+        ),
+    ] {
+        let (status, _, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{code}");
+        assert_eq!(body, json!({ "error": message, "code": code }));
+    }
+}

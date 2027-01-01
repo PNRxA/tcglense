@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { Check, Copy, Share2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { siteOrigin } from '@/lib/siteUrl'
 import { playRoomPath } from '@/lib/tools'
 
 // The invite: the room's whole social mechanic in one box.
@@ -16,10 +17,7 @@ import { playRoomPath } from '@/lib/tools'
 // the copy button is always there.
 const props = defineProps<{ game: string; code: string }>()
 
-const url = computed(() => {
-  const path = playRoomPath(props.game, props.code)
-  return typeof window === 'undefined' ? path : `${window.location.origin}${path}`
-})
+const url = computed(() => `${siteOrigin()}${playRoomPath(props.game, props.code)}`)
 
 const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | undefined

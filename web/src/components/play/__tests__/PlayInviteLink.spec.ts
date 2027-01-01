@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { setPublicSiteUrl } from '@/lib/siteUrl'
 import PlayInviteLink from '../PlayInviteLink.vue'
 
 // The invite link is how anybody else gets to the table, so the two things pinned are that the
@@ -19,6 +20,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setPublicSiteUrl(null)
   vi.useRealTimers()
 })
 
@@ -40,6 +42,15 @@ describe('PlayInviteLink', () => {
     )
     // The code is what gets read out loud, so it's on screen as well as inside the link.
     expect(wrapper.text()).toContain('ABC234')
+  })
+
+  it('invites to the public site once the config names it, not the page origin', async () => {
+    const wrapper = mountLink()
+    setPublicSiteUrl('https://cards.example')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('[data-testid="play-invite-url"]').text()).toBe(
+      'https://cards.example/tools/mtg/play/ABC234',
+    )
   })
 
   it('copies the absolute link and confirms it', async () => {

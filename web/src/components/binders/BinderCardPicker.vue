@@ -161,7 +161,7 @@ async function pick(card: Card) {
   <Dialog v-model:open="open">
     <DialogContent
       anchor="top"
-      class="bg-background flex max-h-[calc(min(100dvh,var(--picker-visible-h,100dvh))-max(0.75rem,5svh)-0.75rem)] w-[min(96vw,48rem)] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl border p-5 shadow-xl"
+      class="bg-background flex max-h-[calc(min(100dvh,var(--picker-visible-h,100dvh))-max(0.75rem,5svh,var(--safe-top))-max(0.75rem,var(--safe-bottom)))] w-[min(96vw,48rem)] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl border p-5 shadow-xl"
       :style="panelStyle"
       @open-auto-focus="focusOnOpen"
     >

@@ -86,6 +86,11 @@ interface RequestOptions {
   /** Browser HTTP-cache policy. Runtime config opts out explicitly so focus checks
    * always reach the origin even when the SPA shell/assets came from a cache. */
   cache?: RequestCache
+  /**
+   * Whether the browser may attach and store cookies. `'include'` (the refresh cookie) unless
+   * a caller manages its own refresh token (`appSession.ts`), which passes `'omit'`.
+   */
+  credentials?: RequestCredentials
 }
 
 /**
@@ -211,8 +216,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     const response = await fetch(`${API_URL}${path}`, {
       method,
       headers,
-      // Always send/receive the httpOnly refresh cookie (tcglense_refresh).
-      credentials: 'include',
+      // Send/receive the httpOnly refresh cookie (tcglense_refresh) by default.
+      credentials: options.credentials ?? 'include',
       cache: options.cache,
       keepalive: options.keepalive,
       signal,

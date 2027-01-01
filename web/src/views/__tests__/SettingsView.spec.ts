@@ -12,7 +12,11 @@ function mountSettings() {
   setActivePinia(pinia)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return mount(SettingsView, {
-    global: { plugins: [pinia, [VueQueryPlugin, { queryClient }]] },
+    global: {
+      plugins: [pinia, [VueQueryPlugin, { queryClient }]],
+      // Covered by DeleteAccountDialog.spec (it needs a router).
+      stubs: { DeleteAccountCard: true },
+    },
   })
 }
 

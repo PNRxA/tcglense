@@ -109,7 +109,7 @@ watch(
         <!-- The filter bar wraps to two rows below `sm` (the search box goes full-width),
           so the offset a letter heading has to clear is taller there. -->
         <div
-          class="bg-background/85 sticky top-[6.75rem] z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur sm:top-15"
+          class="bg-background/85 top-safe-27 sticky z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur sm:top-safe-15"
         >
           <h2 class="text-lg font-semibold">{{ section.letter }}</h2>
           <span class="text-muted-foreground text-xs tabular-nums">{{ section.group.length }}</span>

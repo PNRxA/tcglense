@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import {
+  appCallbackRedirectUri,
   loginRedirectQuery,
   loopbackRedirectUri,
   MAX_INTERNAL_PATH_LENGTH,
@@ -120,5 +121,56 @@ describe('loopbackRedirectUri', () => {
     expect(loopbackRedirectUri('')).toBeNull()
     expect(loopbackRedirectUri(undefined)).toBeNull()
     expect(loopbackRedirectUri(['http://127.0.0.1/cb'])).toBeNull()
+  })
+})
+
+describe('appCallbackRedirectUri', () => {
+  const SCHEME = 'app.tcglense.mobile:/auth/callback'
+  const LINK = 'https://link.tcglense.app/auth/callback'
+
+  it('accepts exactly what the server lists', () => {
+    expect(appCallbackRedirectUri(SCHEME, [SCHEME, LINK])).toBe(SCHEME)
+    expect(appCallbackRedirectUri(LINK, [SCHEME, LINK])).toBe(LINK)
+  })
+
+  it('accepts nothing while the list is empty', () => {
+    expect(appCallbackRedirectUri(SCHEME, [])).toBeNull()
+  })
+
+  it.each([
+    'app.tcglense.mobile:/auth/callback/',
+    'app.tcglense.mobile:/auth/Callback',
+    'APP.tcglense.mobile:/auth/callback',
+    'app.tcglense.mobile:/auth/callback?x=1',
+    'app.tcglense.mobile:/auth/callback#x',
+    'app.tcglense.mobile://auth/callback',
+    ' app.tcglense.mobile:/auth/callback',
+    'app.tcglense.mobile.evil:/auth/callback',
+    'https://link.tcglense.app.evil.example/auth/callback',
+    'https://link.tcglense.app@evil.example/auth/callback',
+    'https://evil.example/',
+    '//evil.example/',
+    '',
+  ])('refuses the near miss %j', (raw) => {
+    expect(appCallbackRedirectUri(raw, [SCHEME, LINK])).toBeNull()
+  })
+
+  it('refuses a value that is not a string', () => {
+    expect(appCallbackRedirectUri(undefined, [SCHEME])).toBeNull()
+    expect(appCallbackRedirectUri([SCHEME], [SCHEME])).toBeNull()
+  })
+
+  it.each([
+    'javascript:alert(1)',
+    'javascript://x.y/%0aalert(1)',
+    'data:text/html,x',
+    'blob:https://tcglense.app/x',
+    'file:///etc/passwd',
+    'vbscript:x',
+    'http://evil.example/',
+    'intent://x',
+    'tcglense:/auth/callback',
+  ])('refuses %j even if a server listed it', (raw) => {
+    expect(appCallbackRedirectUri(raw, [raw])).toBeNull()
   })
 })

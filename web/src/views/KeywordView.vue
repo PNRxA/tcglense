@@ -149,7 +149,7 @@ usePageMeta(pageMetaOptions(() => meta.value))
           </section>
         </div>
 
-        <div class="xl:bg-card xl:sticky xl:top-4 xl:rounded-xl xl:border xl:p-4">
+        <div class="xl:bg-card xl:sticky xl:top-safe-4 xl:rounded-xl xl:border xl:p-4">
           <section v-if="related.length" class="mt-10 xl:mt-0 xl:mb-4">
             <h2 class="text-muted-foreground mb-2 text-xs font-semibold tracking-wide uppercase">
               Related keywords

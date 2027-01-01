@@ -25,6 +25,7 @@ use sea_orm::{
 use serde::Serialize;
 
 use crate::auth::extractor::{MaybeUser, SessionUser};
+use crate::auth::refresh::require_live_account;
 use crate::entities::prelude::{PlayRoom, PlaySeat};
 use crate::entities::{play_room, play_seat};
 use crate::error::AppError;
@@ -118,6 +119,9 @@ pub async fn create_room(
     let mut last_err = None;
     for _ in 0..CODE_ATTEMPTS {
         let txn = state.db.begin().await?;
+        // Neither table has a foreign key to `users`, so the account lock is what stops an
+        // account deletion racing this from leaving a room nobody hosts.
+        require_live_account(&txn, user.id).await?;
         let room = play_room::ActiveModel {
             code: Set(generate_code()),
             game: Set(game.clone()),

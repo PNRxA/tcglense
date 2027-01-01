@@ -171,7 +171,7 @@ pub async fn issue_with_cooldown(
     ];
     let insert = Statement::from_sql_and_values(backend, insert_sql, vals);
 
-    let result = match backend {
+    let outcome = match backend {
         DatabaseBackend::Postgres => {
             // Serialise concurrent same-(user, purpose) checks so READ COMMITTED can't
             // let a burst insert two rows before either commit is visible.
@@ -182,12 +182,21 @@ pub async fn issue_with_cooldown(
                 [user_id.into(), purpose.advisory_ordinal().into()],
             ))
             .await?;
-            let r = txn.execute(insert).await?;
-            txn.commit().await?; // releases the xact lock
-            r
+            let inserted = txn.execute(insert).await;
+            if inserted.is_ok() {
+                txn.commit().await?; // releases the xact lock
+            }
+            inserted
         }
         // SQLite: the single writer already serialises, so the bare insert suffices.
-        _ => db.execute(insert).await?,
+        _ => db.execute(insert).await,
+    };
+    let result = match outcome {
+        Ok(result) => result,
+        // The account was deleted between the caller's lookup and this insert. Nothing to
+        // issue — and a 500 here would tell an anonymous caller the address had an account.
+        Err(err) if crate::db::is_foreign_key_violation(&err) => return Ok(None),
+        Err(err) => return Err(err.into()),
     };
     Ok((result.rows_affected() > 0).then_some(plaintext))
 }

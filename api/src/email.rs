@@ -362,6 +362,26 @@ pub fn password_reset_email(to: &str, link: &str) -> OutgoingEmail {
     }
 }
 
+/// The receipt for a deleted account, sent once the deletion has committed. It carries no link:
+/// there is nothing left to act on, and the note tells an owner who did *not* do this that
+/// somebody knew their password.
+pub fn account_deleted_email(to: &str) -> OutgoingEmail {
+    OutgoingEmail {
+        to: to.to_string(),
+        subject: "Your TCGLense account was deleted".to_string(),
+        html: "<p>Your TCGLense account and everything in it have been deleted, as requested \
+               from the account's settings. This can't be undone.</p>\
+               <p>If this wasn't you, someone knew your password: change it anywhere else you \
+               use it. You can create a new account with this address at any time.</p>"
+            .to_string(),
+        text: "Your TCGLense account and everything in it have been deleted, as requested from \
+               the account's settings. This can't be undone.\n\n\
+               If this wasn't you, someone knew your password: change it anywhere else you use \
+               it. You can create a new account with this address at any time.\n"
+            .to_string(),
+    }
+}
+
 /// A price-alert notification email (issue #525). `subject` is the short alert line and
 /// `body` the human-readable message; `link` points at the card/product detail page. Kept
 /// deliberately plain — an alert is transactional, not marketing.

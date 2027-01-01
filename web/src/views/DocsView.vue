@@ -75,6 +75,8 @@ onMounted(async () => {
 /* Let Scalar own the full content width of the page (the app shell's <main> is
    full-bleed); the component brings its own sidebar + scrolling. */
 .docs-page :deep(.scalar-app) {
+  /* Scalar pins its sidebar / mobile header at this offset; keep them below a notch. */
+  --scalar-custom-header-height: var(--safe-top);
   min-height: calc(100vh - 3.5rem);
 }
 

@@ -11,6 +11,7 @@
 // tag set is small, and mutating the live document keeps it testable in jsdom.
 
 import { onScopeDispose, toValue, watchEffect, type MaybeRefOrGetter } from 'vue'
+import { absoluteUrl } from '@/lib/siteUrl'
 
 /** Product/brand name, used as the title suffix and `og:site_name`. */
 export const SITE_NAME = 'TCGLense'
@@ -33,7 +34,7 @@ export interface PageMetaOptions {
   /** Meta/OG description; falls back to [`SITE_DESCRIPTION`]. */
   description?: MaybeRefOrGetter<string | null | undefined>
   /** Canonical URL as a root-relative path (e.g. `/cards/mtg`); made absolute
-   * against the current origin. Omit query params so paginated/search variants
+   * against the site's public origin (`siteOrigin`), like the server-rendered head. Omit query params so paginated/search variants
    * collapse onto one canonical page. */
   canonicalPath?: MaybeRefOrGetter<string | null | undefined>
   /** Preview image: an absolute URL or a root-relative path (made absolute). */
@@ -44,18 +45,6 @@ export interface PageMetaOptions {
   noindex?: MaybeRefOrGetter<boolean | undefined>
   /** JSON-LD structured data (e.g. a `Product`); serialized into a script tag. */
   jsonLd?: MaybeRefOrGetter<Record<string, unknown> | null | undefined>
-}
-
-function currentOrigin(): string {
-  return typeof window === 'undefined' ? '' : window.location.origin
-}
-
-/** Resolve a path or absolute URL to an absolute URL; `undefined` passes through. */
-export function absoluteUrl(pathOrUrl: string | null | undefined): string | undefined {
-  if (!pathOrUrl) return undefined
-  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl
-  const origin = currentOrigin()
-  return `${origin}${pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`}`
 }
 
 // Tags this composable creates (as opposed to the baseline ones already in

@@ -148,13 +148,20 @@ onMounted(() => {
   <div
     class="bg-background text-foreground flex min-h-screen flex-col overflow-x-clip pb-(--app-bottom-offset)"
   >
+    <!-- Backs the status bar on a notched device, so the page doesn't scroll through the
+         clock: above the sticky bars (which stop at its lower edge), below every overlay.
+         Zero-height everywhere else. -->
+    <div
+      class="bg-background pointer-events-none fixed inset-x-0 top-0 z-40 h-(--safe-top)"
+      aria-hidden="true"
+    />
     <MaintenanceMode v-if="maintenanceMode" />
     <template v-else>
       <!-- First in the tab order: from md the sidebar puts every destination ahead of the page. -->
       <a
         v-if="!chromeHidden"
         href="#main-content"
-        class="bg-background text-foreground focus-visible:ring-ring fixed top-2 left-2 z-50 rounded-md border px-4 py-2 text-sm font-medium shadow-md outline-none not-focus:sr-only focus-visible:ring-2"
+        class="bg-background text-foreground focus-visible:ring-ring top-safe-2 left-safe-2 fixed z-50 rounded-md border px-4 py-2 text-sm font-medium shadow-md outline-none not-focus:sr-only focus-visible:ring-2"
         @click.prevent="skipToContent"
       >
         Skip to content
@@ -162,12 +169,15 @@ onMounted(() => {
       <!-- Top-of-page navigation progress bar, shown only when a route change runs long. -->
       <NavigationProgressBar />
       <AppHeader v-if="!chromeHidden" />
-      <div class="flex flex-1">
+      <!-- Side insets: the header, sidebar and tab bar run to the screen's edge and pad
+           themselves, so here the row clears the right edge, and the page column the left one
+           only while there is no sidebar to do it. -->
+      <div class="pr-safe-0 flex flex-1">
         <!-- From md the sidebar (an icon rail until lg); below it the tab bar at the end. -->
         <AppSidebar v-if="!chromeHidden" />
         <!-- min-w-0: a wide child (a table, a chart) scrolls in its own box instead of pushing
              the column wider than the space beside the sidebar. -->
-        <div class="flex min-w-0 flex-1 flex-col">
+        <div class="max-md:pl-safe-0 flex min-w-0 flex-1 flex-col">
           <LibraryTabs v-if="!chromeHidden" />
           <main id="main-content" ref="main" tabindex="-1" class="flex-1 outline-none">
             <RouterView :key="accountKey" />

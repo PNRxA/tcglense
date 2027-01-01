@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { PanelLeftClose, PanelLeftOpen } from '@lucide/vue'
 import AppSidebarNav from '@/components/AppSidebarNav.vue'
 import {
@@ -27,6 +27,11 @@ const top = ref(0)
 watch(open, (isOpen) => {
   if (isOpen) top.value = Math.max(0, column.value?.getBoundingClientRect().top ?? 0)
 })
+// The sheet pads its top past the status bar; the part `top` already clears comes off that.
+const overlayStyle = computed(() => ({
+  '--rail-top': `${top.value}px`,
+  paddingTop: `max(0px, calc(var(--safe-top) - ${top.value}px))`,
+}))
 
 // Only the rail has a button to open the overlay, so leaving its widths closes it. The query is
 // Tailwind's md..lg.
@@ -52,12 +57,12 @@ const toggleClass =
     <!-- The column stretches to the page's full height so its border does too; the box inside is
          what sticks, and in it only the list scrolls, so the toggle stays in reach. `max-h`, not
          `h`: a full-height box under a top bar that scrolls away would make every short page
-         scroll by the bar's height. -->
+         scroll by the bar's height. The column runs under a left notch and pads its rows past it. -->
     <div
       ref="column"
-      class="bg-sidebar text-sidebar-foreground hidden w-16 shrink-0 border-r md:block lg:w-58"
+      class="bg-sidebar text-sidebar-foreground pl-safe-0 hidden w-[calc(4rem+var(--safe-left))] shrink-0 border-r md:block lg:w-[calc(14.5rem+var(--safe-left))]"
     >
-      <div class="sticky top-0 flex max-h-dvh flex-col">
+      <div class="top-safe-0 sticky flex max-h-[calc(100dvh-var(--safe-top))] flex-col">
         <div :class="toggleRowClass" class="lg:hidden">
           <!-- Closing the overlay hands focus back here; after a click that shouldn't pop the
                tooltip. -->
@@ -79,13 +84,13 @@ const toggleClass =
             </TooltipContent>
           </Tooltip>
         </div>
-        <AppSidebarNav aria-label="Main navigation" class="px-3 pt-2 pb-4 lg:pt-4" />
+        <AppSidebarNav aria-label="Main navigation" class="pb-safe-4 px-3 pt-2 lg:pt-4" />
       </div>
     </div>
     <SheetContent
       side="left"
-      class="bg-sidebar text-sidebar-foreground top-(--rail-top) h-auto w-58 gap-0"
-      :style="{ '--rail-top': `${top}px` }"
+      class="bg-sidebar text-sidebar-foreground top-(--rail-top) h-auto w-[calc(14.5rem+var(--safe-left))] gap-0"
+      :style="overlayStyle"
       :show-close-button="false"
     >
       <SheetTitle class="sr-only">Full menu</SheetTitle>
@@ -98,7 +103,12 @@ const toggleClass =
           </button>
         </SheetClose>
       </div>
-      <AppSidebarNav aria-label="Full menu" labelled class="px-3 pt-2 pb-4" @click="onNavClick" />
+      <AppSidebarNav
+        aria-label="Full menu"
+        labelled
+        class="pb-safe-4 px-3 pt-2"
+        @click="onNavClick"
+      />
     </SheetContent>
   </Sheet>
 </template>

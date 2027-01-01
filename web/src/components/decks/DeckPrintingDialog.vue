@@ -89,7 +89,7 @@ async function choose(printing: Card) {
       landing a tap on the printing next to the one that was aimed at. -->
     <DialogContent
       anchor="top"
-      class="bg-background max-h-[90svh] w-[min(94vw,64rem)] max-w-5xl overflow-y-auto rounded-xl border p-6 shadow-xl"
+      class="bg-background max-h-[min(90svh,calc(100svh-max(5svh,var(--safe-top))-var(--safe-bottom)))] w-[min(94vw,64rem)] max-w-5xl overflow-y-auto rounded-xl border p-6 shadow-xl"
     >
       <DialogTitle>Change printing</DialogTitle>
       <DialogDescription>

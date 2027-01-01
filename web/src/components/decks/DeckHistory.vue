@@ -70,7 +70,7 @@ const diffLayout = ref<'sections' | 'deck'>('sections')
 
 <template>
   <Sheet v-model:open="open">
-    <SheetContent class="w-full gap-0 overflow-y-auto sm:max-w-lg">
+    <SheetContent class="pb-safe-0 w-full gap-0 overflow-y-auto sm:max-w-lg">
       <SheetHeader class="border-b pr-12">
         <SheetTitle class="flex items-center gap-2">
           <History class="size-4" aria-hidden="true" /> History

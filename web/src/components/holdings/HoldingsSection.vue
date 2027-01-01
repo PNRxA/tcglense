@@ -170,7 +170,7 @@ const viewAll = computed(() =>
       <div v-else-if="showAllSets" class="space-y-10">
         <section v-for="section in sections" :key="section.key">
           <div
-            class="bg-background/85 sticky top-17 z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur md:top-15"
+            class="bg-background/85 top-safe-17 sticky z-10 -mx-4 mb-3 flex items-baseline gap-2 border-b px-4 py-2 backdrop-blur md:top-safe-15"
           >
             <h3 class="text-xl font-semibold tracking-tight">{{ section.label }}</h3>
             <span class="text-muted-foreground text-sm">

@@ -7,6 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import SetUsernameDialog from '@/components/collection/SetUsernameDialog.vue'
 import { useUpdateBinderMutation } from '@/composables/binderQueries'
 import { ApiError, type BinderDetail } from '@/lib/api'
+import { siteOrigin } from '@/lib/siteUrl'
 import { useAuthStore } from '@/stores/auth'
 
 // The binder's "Share" popover — the deck page's pattern: make public / private, and while
@@ -23,9 +24,7 @@ const usernameOpen = ref(false)
 const publicPath = computed(() =>
   props.binder.handle ? `/u/${props.binder.handle}/binders/${props.binder.id}` : '',
 )
-const shareUrl = computed(() =>
-  publicPath.value ? `${window.location.origin}${publicPath.value}` : '',
-)
+const shareUrl = computed(() => (publicPath.value ? `${siteOrigin()}${publicPath.value}` : ''))
 
 async function setPublic(next: boolean) {
   error.value = ''
